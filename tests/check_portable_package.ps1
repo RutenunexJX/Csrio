@@ -106,10 +106,10 @@ foreach ($command in @('init', 'validate', 'generate')) {
 }
 $status = Invoke-PackagedCommand 'regmapc.exe' @('--json', 'status', $project, '--require-current') 'cli-status'
 $null = $status | ConvertFrom-Json
-foreach ($extension in @('*.xlsx', '*.h', '*.md')) {
-    if (-not (Get-ChildItem -LiteralPath (Split-Path -Parent $project) -Recurse -File -Filter $extension)) {
-        throw "Missing generated output: $extension"
-    }
+$generated = Join-Path (Split-Path -Parent $project) 'generated'
+$outputs = @(Get-ChildItem -LiteralPath $generated -Recurse -File -Force)
+if ($outputs.Count -ne 1 -or $outputs[0].FullName -ne (Join-Path $generated 'register-map.xlsx')) {
+    throw 'Expected exactly one generated file, generated/register-map.xlsx'
 }
 Write-Output "Portable smoke passed: GUI version/help; CLI version/init/validate/generate/current outputs"
 Write-Output "SDK-independent PATH: Windows system directories only; no external Qt plugin paths"

@@ -38,7 +38,6 @@
 void MainWindow::buildWorkflowActions()
 {
     generateButton_->hide();
-    synchronizeButton_->hide();
     fileStateLabel_->hide();
     moreProjectButton_ = WorkbenchControls::toolButton(pageHeader_);
     moreProjectButton_->setObjectName("moreProjectButton");
@@ -49,7 +48,6 @@ void MainWindow::buildWorkflowActions()
     moreProjectButton_->installEventFilter(this);
     auto* more = WorkbenchControls::menu(moreProjectButton_);
     more->addAction(generateAction_);
-    more->addAction(synchronizeAction_);
     moreProjectButton_->setMenu(more);
     qobject_cast<QHBoxLayout*>(pageHeader_->layout())->insertWidget(
         pageHeader_->layout()->count() - 1, moreProjectButton_);

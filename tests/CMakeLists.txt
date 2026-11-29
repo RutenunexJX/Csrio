@@ -37,23 +37,6 @@ set_tests_properties(
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>"
 )
 
-enable_language(C)
-qt_add_executable(regmap_c_header_range_tests c_header_range_tests.cpp)
-set_target_properties(regmap_c_header_range_tests PROPERTIES AUTOMOC ON WIN32_EXECUTABLE OFF)
-target_link_libraries(regmap_c_header_range_tests PRIVATE RegMap::Core Qt6::Test)
-target_compile_definitions(regmap_c_header_range_tests PRIVATE
-    REGMAP_TEST_CMAKE="${CMAKE_COMMAND}"
-    REGMAP_TEST_C_COMPILER="${CMAKE_C_COMPILER}"
-    REGMAP_TEST_GENERATOR="${CMAKE_GENERATOR}"
-    REGMAP_TEST_GENERATOR_PLATFORM="${CMAKE_GENERATOR_PLATFORM}"
-    REGMAP_TEST_GENERATOR_TOOLSET="${CMAKE_GENERATOR_TOOLSET}")
-regmap_enable_warnings(regmap_c_header_range_tests)
-add_test(NAME regmap_c_header_range_tests COMMAND regmap_c_header_range_tests
-    -o "${CMAKE_CURRENT_BINARY_DIR}/c_header_range.log,txt" -o -,txt)
-set_tests_properties(regmap_c_header_range_tests PROPERTIES
-    ENVIRONMENT_MODIFICATION
-        "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:${REGMAP_TEST_TOOLCHAIN_RUNTIME_DIR}")
-
 if(TARGET RegMap::Cli)
     qt_add_executable(
         regmap_cli_tests
@@ -92,7 +75,7 @@ if(TARGET RegMap::Cli)
         regmap_cli_tests)
     add_test(
         NAME regmap_cli_tests
-        COMMAND regmap_cli_tests
+        COMMAND regmap_cli_tests -o "${CMAKE_CURRENT_BINARY_DIR}/regmap_cli_tests.log,txt" -o -,txt
     )
     set_tests_properties(
         regmap_cli_tests
@@ -104,6 +87,25 @@ endif()
 
 if(TARGET RegMap::WorkbenchUi)
     find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets)
+    if(WIN32)
+        find_package(Qt6 6.5 REQUIRED COMPONENTS Network)
+        qt_add_executable(regmap_deskgrid_tests deskgrid_session_tests.cpp)
+        set_target_properties(regmap_deskgrid_tests PROPERTIES AUTOMOC ON WIN32_EXECUTABLE OFF)
+        target_link_libraries(regmap_deskgrid_tests PRIVATE RegMap::Core Qt6::Test Qt6::Widgets Qt6::Network user32 version)
+        target_compile_definitions(regmap_deskgrid_tests PRIVATE
+            REGMAP_GUI_EXECUTABLE="$<TARGET_FILE:regmap_workbench>"
+            REGMAP_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+        add_dependencies(regmap_deskgrid_tests regmap_workbench)
+        if(SuiteApp_FOUND AND TARGET regmapc)
+            target_compile_definitions(regmap_deskgrid_tests PRIVATE REGMAP_CLI_EXECUTABLE="$<TARGET_FILE:regmapc>")
+            add_dependencies(regmap_deskgrid_tests regmapc)
+        endif()
+        regmap_enable_warnings(regmap_deskgrid_tests)
+        add_test(NAME regmap_deskgrid_native COMMAND regmap_deskgrid_tests -o "${CMAKE_CURRENT_BINARY_DIR}/deskgrid_session.log,txt" -o -,txt)
+        set_tests_properties(regmap_deskgrid_native PROPERTIES RUN_SERIAL TRUE TIMEOUT 150
+            ENVIRONMENT "QT_QPA_PLATFORM=windows"
+            ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:${REGMAP_TEST_TOOLCHAIN_RUNTIME_DIR}")
+    endif()
     qt_add_executable(regmap_identity_tests identity_tests.cpp)
     set_target_properties(regmap_identity_tests PROPERTIES AUTOMOC ON)
     target_link_libraries(regmap_identity_tests PRIVATE RegMap::WorkbenchUi Qt6::Test)

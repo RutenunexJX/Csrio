@@ -55,13 +55,12 @@ struct Invocation {
 [[nodiscard]] Invocation invokeExecutable(
     const QStringList& arguments,
     const QProcessEnvironment& environment =
-        QProcessEnvironment::systemEnvironment())
+        QProcessEnvironment::systemEnvironment(),
+    const QString& executable = QString::fromUtf8(REGMAP_CLI_EXECUTABLE))
 {
     Invocation result;
     QProcess process;
-    process.setProgram(
-        QString::fromUtf8(
-            REGMAP_CLI_EXECUTABLE));
+    process.setProgram(executable);
     process.setArguments(arguments);
     QProcessEnvironment processEnvironment = environment;
     QString inheritedPath = processEnvironment.value(QStringLiteral("PATH"));
@@ -1001,10 +1000,7 @@ void CliTests::exposesMachineReadableSchema()
                 QStringLiteral(
                     "allowed_values"))
             .toArray(),
-        (QJsonArray{
-            QStringLiteral("xlsx"),
-            QStringLiteral("c-header"),
-            QStringLiteral("markdown")}));
+        QJsonArray{QStringLiteral("xlsx")});
     QCOMPARE(
         optionByName(
             initArguments
@@ -7461,7 +7457,7 @@ void CliTests::previewsAndWritesReadOnlyOutputs()
                     "artifacts"))
             .toArray()
             .size(),
-        3);
+        1);
     for (const QJsonValue& value :
          previewResult
              .value(
@@ -7493,13 +7489,27 @@ void CliTests::previewsAndWritesReadOnlyOutputs()
     }
     QVERIFY(!QDir(generated).exists());
 
+    for (const QString& kind : {QString("markdown"), QString("c-header"), QString("rtl")}) {
+        for (const QString& command : {QString("status"), QString("generate")}) {
+            QCOMPARE(invoke({"--json", command, project, "--target", kind}).exitCode,
+                     static_cast<int>(regmap::cli::ExitCode::usageError));
+        }
+    }
+    for (const QString& option : {QString("--markdown-file"), QString("--c-header-file")}) {
+        const QString rejected = directory.filePath("rejected.regmap.yaml");
+        QCOMPARE(invoke({"--json", "init", rejected, option, "unused"}).exitCode,
+                 static_cast<int>(regmap::cli::ExitCode::usageError));
+        QVERIFY(!QFileInfo::exists(rejected));
+    }
+    QCOMPARE(currentRevision(project), revision);
+    QVERIFY(!QDir(generated).exists());
     const Invocation targetedGenerate =
         invoke(
             {QStringLiteral("--json"),
              QStringLiteral("generate"),
              project,
              QStringLiteral("--target"),
-             QStringLiteral("markdown"),
+             QStringLiteral("xlsx"),
              QStringLiteral("--expect"),
              revision});
     QCOMPARE(targetedGenerate.exitCode, 0);
@@ -7526,19 +7536,19 @@ void CliTests::previewsAndWritesReadOnlyOutputs()
         targetedArtifact
             .value(QStringLiteral("kind"))
             .toString(),
-        QStringLiteral("markdown"));
+        QStringLiteral("xlsx"));
     QVERIFY(
         targetedArtifact
             .value(
                 QStringLiteral("written"))
             .toBool());
     QVERIFY(
-        QFileInfo::exists(
+        !QFileInfo::exists(
             QDir(generated).filePath(
                 QStringLiteral(
                     "register-map.md"))));
     QVERIFY(
-        !QFileInfo::exists(
+        QFileInfo::exists(
             QDir(generated).filePath(
                 QStringLiteral(
                     "register-map.xlsx"))));
@@ -7554,7 +7564,7 @@ void CliTests::previewsAndWritesReadOnlyOutputs()
              QStringLiteral("status"),
              project,
              QStringLiteral("--target"),
-             QStringLiteral("markdown"),
+             QStringLiteral("xlsx"),
              QStringLiteral(
                  "--require-current")});
     QCOMPARE(targetedStatus.exitCode, 0);
@@ -7590,7 +7600,7 @@ void CliTests::previewsAndWritesReadOnlyOutputs()
                 QStringLiteral("result"))
             .toObject();
     QVERIFY(
-        generatedResult.value(
+        !generatedResult.value(
                            QStringLiteral(
                                "written"))
             .toBool());
@@ -7606,7 +7616,7 @@ void CliTests::previewsAndWritesReadOnlyOutputs()
                     "artifacts"))
             .toArray()
             .size(),
-        3);
+        1);
     QVERIFY(
         std::ranges::any_of(
             generatedResult
@@ -7627,12 +7637,12 @@ void CliTests::previewsAndWritesReadOnlyOutputs()
                 QStringLiteral(
                     "register-map.xlsx"))));
     QVERIFY(
-        QFileInfo::exists(
+        !QFileInfo::exists(
             QDir(generated).filePath(
                 QStringLiteral(
                     "device_regs.h"))));
     QVERIFY(
-        QFileInfo::exists(
+        !QFileInfo::exists(
             QDir(generated).filePath(
                 QStringLiteral(
                     "register-map.md"))));
@@ -7641,20 +7651,8 @@ void CliTests::previewsAndWritesReadOnlyOutputs()
         QDir(generated).filePath(
             QStringLiteral(
                 "register-map.xlsx"));
-    const QString header =
-        QDir(generated).filePath(
-            QStringLiteral(
-                "device_regs.h"));
-    const QString markdown =
-        QDir(generated).filePath(
-            QStringLiteral(
-                "register-map.md"));
     const QByteArray workbookBefore =
         readFile(workbook);
-    const QByteArray headerBefore =
-        readFile(header);
-    const QByteArray markdownBefore =
-        readFile(markdown);
     const Invocation stale =
         invoke(
             {QStringLiteral("--json"),
@@ -7715,12 +7713,6 @@ void CliTests::previewsAndWritesReadOnlyOutputs()
     QCOMPARE(
         readFile(workbook),
         workbookBefore);
-    QCOMPARE(
-        readFile(header),
-        headerBefore);
-    QCOMPARE(
-        readFile(markdown),
-        markdownBefore);
 
     const Invocation invalidRevision =
         invoke(
@@ -7805,7 +7797,7 @@ void CliTests::reportsAndRepairsOutputStatusWithoutRewritingCurrentFiles()
                          QStringLiteral(
                              "output_count"))
             .toInt(),
-        3);
+        1);
     QCOMPARE(
         missingResult.value(
                          QStringLiteral(
@@ -7981,7 +7973,7 @@ void CliTests::reportsAndRepairsOutputStatusWithoutRewritingCurrentFiles()
                               QStringLiteral(
                                   "synchronized_count"))
             .toInt(),
-        3);
+        1);
     QCOMPARE(
         synchronizedResult.value(
                               QStringLiteral(
@@ -8051,28 +8043,6 @@ void CliTests::reportsAndRepairsOutputStatusWithoutRewritingCurrentFiles()
             workbook,
             QFileDevice::ReadOwner |
                 QFileDevice::WriteOwner));
-    QVERIFY(
-        QFile::setPermissions(
-            header,
-            QFileDevice::ReadOwner |
-                QFileDevice::WriteOwner));
-    QFile modifiedHeader(header);
-    QVERIFY(
-        modifiedHeader.open(
-            QIODevice::WriteOnly |
-            QIODevice::Truncate));
-    QCOMPARE(
-        modifiedHeader.write(
-            QByteArrayLiteral(
-                "externally modified\n")),
-        qint64{20});
-    modifiedHeader.close();
-    QVERIFY(
-        QFile::setPermissions(
-            markdown,
-            QFileDevice::ReadOwner |
-                QFileDevice::WriteOwner));
-    QVERIFY(QFile::remove(markdown));
 
     const Invocation attention =
         invoke(
@@ -8095,7 +8065,7 @@ void CliTests::reportsAndRepairsOutputStatusWithoutRewritingCurrentFiles()
                             QStringLiteral(
                                 "attention_count"))
             .toInt(),
-        3);
+        1);
     const QJsonArray attentionArtifacts =
         attentionResult.value(
                            QStringLiteral(
@@ -8109,22 +8079,6 @@ void CliTests::reportsAndRepairsOutputStatusWithoutRewritingCurrentFiles()
                 QStringLiteral("state"))
             .toString(),
         QStringLiteral("writable"));
-    QCOMPARE(
-        artifactForKind(
-            attentionArtifacts,
-            QStringLiteral("c-header"))
-            .value(
-                QStringLiteral("state"))
-            .toString(),
-        QStringLiteral("modified"));
-    QCOMPARE(
-        artifactForKind(
-            attentionArtifacts,
-            QStringLiteral("markdown"))
-            .value(
-                QStringLiteral("state"))
-            .toString(),
-        QStringLiteral("missing"));
 
     const Invocation textStatus =
         invoke(
@@ -8135,7 +8089,7 @@ void CliTests::reportsAndRepairsOutputStatusWithoutRewritingCurrentFiles()
         textStatus.standardOutput
             .contains(
                 QStringLiteral(
-                    "Outputs: 0/3 synchronized")));
+                    "Outputs: 0/1 synchronized")));
     QVERIFY(
         textStatus.standardOutput
             .contains(
@@ -8167,7 +8121,7 @@ void CliTests::reportsAndRepairsOutputStatusWithoutRewritingCurrentFiles()
         strictTextStatus.standardOutput
             .contains(
                 QStringLiteral(
-                    "Outputs: 0/3 synchronized")));
+                    "Outputs: 0/1 synchronized")));
     QVERIFY(
         strictTextStatus.standardError
             .contains(
@@ -8200,14 +8154,6 @@ void CliTests::reportsAndRepairsOutputStatusWithoutRewritingCurrentFiles()
     QVERIFY(
         (QFile::permissions(
              workbook) &
-         QFileDevice::WriteOwner) == 0);
-    QVERIFY(
-        (QFile::permissions(
-             header) &
-         QFileDevice::WriteOwner) == 0);
-    QVERIFY(
-        (QFile::permissions(
-             markdown) &
          QFileDevice::WriteOwner) == 0);
 
     makeGeneratedFilesWritable(
@@ -8340,7 +8286,7 @@ void CliTests::runsCoreCommandsWithoutAPlatformPlugin()
              QStringLiteral("generate"),
              project,
              QStringLiteral("--target"),
-             QStringLiteral("markdown"),
+             QStringLiteral("xlsx"),
              QStringLiteral("--dry-run")},
             environment);
     QCOMPARE(generate.exitCode, 0);
@@ -8361,7 +8307,7 @@ void CliTests::runsCoreCommandsWithoutAPlatformPlugin()
              QStringLiteral("status"),
              project,
              QStringLiteral("--target"),
-             QStringLiteral("markdown")},
+             QStringLiteral("xlsx")},
             environment);
     QCOMPARE(status.exitCode, 0);
     QVERIFY(status.standardError.isEmpty());
@@ -8448,7 +8394,7 @@ void CliTests::supportsUnicodeProjectPathsAcrossProcesses()
                 QStringLiteral(
                     "generation_targets"))
             .toArray();
-    const auto header =
+    const auto workbookTarget =
         std::ranges::find_if(
             targets,
             [](const QJsonValue& value) {
@@ -8458,18 +8404,18 @@ void CliTests::supportsUnicodeProjectPathsAcrossProcesses()
                                    "kind"))
                            .toString() ==
                     QStringLiteral(
-                        "c-header");
+                        "xlsx");
             });
-    QVERIFY(header != targets.end());
+    QVERIFY(workbookTarget != targets.end());
     QCOMPARE(
         QFileInfo(
-            header->toObject()
+            workbookTarget->toObject()
                 .value(
                     QStringLiteral("path"))
                 .toString())
             .fileName(),
         QStringLiteral(
-            "register_map_regs.h"));
+            "register-map.xlsx"));
 
     const QString patchPath =
         QDir(projectDirectory)
@@ -9275,7 +9221,7 @@ void CliTests::previewsAtomicPatchWithoutWriting()
                       "artifacts"))
             .toArray()
             .size(),
-        3);
+        1);
     QCOMPARE(
         readFile(project),
         original);
@@ -9444,12 +9390,12 @@ void CliTests::appliesRevisionGuardedPatchAndRegenerates()
                 QStringLiteral(
                     "register-map.xlsx"))));
     QVERIFY(
-        QFileInfo::exists(
+        !QFileInfo::exists(
             generated.filePath(
                 QStringLiteral(
                     "device_regs.h"))));
     QVERIFY(
-        QFileInfo::exists(
+        !QFileInfo::exists(
             generated.filePath(
                 QStringLiteral(
                     "register-map.md"))));
@@ -10103,50 +10049,16 @@ void CliTests::reportsStructuredPrewriteFailures()
     QCOMPARE(
         modelValidation.exitCode,
         0);
-    const QString generationPatch =
-        directory.filePath(
-            QStringLiteral(
-                "generation-failure.json"));
-    QVERIFY(
-        writePatch(
-            generationPatch,
-            QJsonArray{
-                QJsonObject{
-                    {QStringLiteral("op"),
-                     QStringLiteral("add")},
-                    {QStringLiteral("ref"),
-                     QStringLiteral(
-                         "colliding_register")},
-                    {QStringLiteral("kind"),
-                     QStringLiteral(
-                         "register")},
-                    {QStringLiteral("id"),
-                     QStringLiteral(
-                         "reg-control-lowercase")},
-                    {QStringLiteral(
-                         "parent_id"),
-                     QStringLiteral(
-                         "block-control")},
-                    {QStringLiteral("value"),
-                     QJsonObject{
-                         {QStringLiteral(
-                              "name"),
-                          QStringLiteral(
-                              "control")},
-                         {QStringLiteral(
-                              "offset"),
-                          QStringLiteral(
-                              "auto")},
-                     }},
-                },
-            },
-            generationRevision));
-    const Invocation generation =
-        invokeExecutable(
-            {QStringLiteral("--json"),
-             QStringLiteral("apply"),
-             generationProject,
-             generationPatch});
+    const QString generationPatch = directory.filePath("generation-failure.json");
+    QVERIFY(writePatch(generationPatch, QJsonArray{QJsonObject{
+        {"op", "set"}, {"id", "reg-control"}, {"property", "description"}, {"value", "Render candidate"}
+    }}, generationRevision));
+    // Simulate an incomplete installation without changing the test runner's renderer.
+    const QString originalCli = QString::fromUtf8(REGMAP_CLI_EXECUTABLE);
+    const QString isolatedCli = QDir(generationDirectory).filePath(QFileInfo(originalCli).fileName());
+    QVERIFY(QFile::copy(originalCli, isolatedCli));
+    const Invocation generation = invokeExecutable({"--json", "apply", generationProject, generationPatch},
+        QProcessEnvironment::systemEnvironment(), isolatedCli);
     QCOMPARE(
         generation.exitCode,
         static_cast<int>(
@@ -10198,7 +10110,7 @@ void CliTests::reportsStructuredPrewriteFailures()
             .toArray()
             .contains(
                 QStringLiteral(
-                    "RM4001")));
+                    "RM4100")));
     QVERIFY(
         !generationFailure.value(
                                QStringLiteral(
@@ -11331,12 +11243,12 @@ void CliTests::createsHierarchyWithAutomaticIdsAndReferences()
                 QStringLiteral(
                     "generated/register-map.xlsx"))));
     QVERIFY(
-        QFileInfo::exists(
+        !QFileInfo::exists(
             directory.filePath(
                 QStringLiteral(
                     "generated/register-map.md"))));
     QVERIFY(
-        QFileInfo::exists(
+        !QFileInfo::exists(
             directory.filePath(
                 QStringLiteral(
                     "generated/Batch_Device_regs.h"))));
@@ -17581,15 +17493,8 @@ void CliTests::recoversAfterLockedGeneratedOutput()
         (QFile::permissions(
              workbook) &
          QFileDevice::WriteOwner) == 0);
-    QVERIFY(
-        readFile(
-            QDir(directory.path())
-                .filePath(
-                    QStringLiteral(
-                        "generated/register-map.md")))
-            .contains(
-                QByteArrayLiteral(
-                    "Saved from text mode while XLSX was locked.")));
+    QVERIFY(readFile(project).contains("Saved from text mode while XLSX was locked."));
+    QCOMPARE(invoke({"status", project, "--require-current"}).exitCode, 0);
 
     const QString secondRevision =
         currentRevision(project);
@@ -17649,15 +17554,8 @@ void CliTests::recoversAfterLockedGeneratedOutput()
                         QStringLiteral(
                             "outputs_written"))
             .toBool());
-    QVERIFY(
-        readFile(
-            QDir(directory.path())
-                .filePath(
-                    QStringLiteral(
-                        "generated/register-map.md")))
-            .contains(
-                QByteArrayLiteral(
-                    "Second successful edit.")));
+    QVERIFY(readFile(project).contains("Second successful edit."));
+    QCOMPARE(invoke({"status", project, "--require-current"}).exitCode, 0);
     QVERIFY(
         (QFile::permissions(
              workbook) &
@@ -18188,7 +18086,7 @@ void CliTests::initializesProjectWithoutOverwritingFiles()
                       "artifacts"))
             .toArray()
             .size(),
-        3);
+        1);
     QVERIFY(
         QFileInfo::exists(project));
     const QDir generated(
@@ -18201,12 +18099,12 @@ void CliTests::initializesProjectWithoutOverwritingFiles()
                 QStringLiteral(
                     "register-map.xlsx"))));
     QVERIFY(
-        QFileInfo::exists(
+        !QFileInfo::exists(
             generated.filePath(
                 QStringLiteral(
                     "Fresh_Device_regs.h"))));
     QVERIFY(
-        QFileInfo::exists(
+        !QFileInfo::exists(
             generated.filePath(
                 QStringLiteral(
                     "register-map.md"))));
@@ -18313,12 +18211,8 @@ void CliTests::initializesProjectWithoutOverwritingFiles()
              QStringLiteral("exports"),
              QStringLiteral("--xlsx-file"),
              QStringLiteral("map.xlsx"),
-             QStringLiteral("--c-header-file"),
-             QStringLiteral("registers.h"),
-             QStringLiteral("--markdown-file"),
-             QStringLiteral("map.md"),
              QStringLiteral("--target"),
-             QStringLiteral("markdown")});
+             QStringLiteral("xlsx")});
     QCOMPARE(configured.exitCode, 0);
     const QJsonObject configuredResult =
         json(configured)
@@ -18342,18 +18236,18 @@ void CliTests::initializesProjectWithoutOverwritingFiles()
             .toObject()
             .value(QStringLiteral("kind"))
             .toString(),
-        QStringLiteral("markdown"));
+        QStringLiteral("xlsx"));
     const QDir exports(
         QFileInfo(configuredProject)
             .absoluteDir()
             .filePath(
                 QStringLiteral("exports")));
     QVERIFY(
-        QFileInfo::exists(
+        !QFileInfo::exists(
             exports.filePath(
                 QStringLiteral("map.md"))));
     QVERIFY(
-        !QFileInfo::exists(
+        QFileInfo::exists(
             exports.filePath(
                 QStringLiteral("map.xlsx"))));
     QVERIFY(
@@ -18375,7 +18269,7 @@ void CliTests::initializesProjectWithoutOverwritingFiles()
                 QStringLiteral(
                     "generation_targets"))
             .toArray();
-    QCOMPARE(configuredTargets.size(), 3);
+    QCOMPARE(configuredTargets.size(), 1);
     QSet<QString> configuredNames;
     for (const QJsonValue& target :
          configuredTargets) {
@@ -18387,12 +18281,7 @@ void CliTests::initializesProjectWithoutOverwritingFiles()
                     .toString())
                 .fileName());
     }
-    QCOMPARE(
-        configuredNames,
-        (QSet<QString>{
-            QStringLiteral("map.xlsx"),
-            QStringLiteral("registers.h"),
-            QStringLiteral("map.md")}));
+    QCOMPARE(configuredNames, QSet<QString>{"map.xlsx"});
 
     const QString duplicateTargetProject =
         QDir(directory.path())
@@ -18407,10 +18296,10 @@ void CliTests::initializesProjectWithoutOverwritingFiles()
              QStringLiteral("--output-dir"),
              QStringLiteral("exports"),
              QStringLiteral("--target"),
-             QStringLiteral("markdown"),
+             QStringLiteral("xlsx"),
              QStringLiteral("--xlsx-file"),
              QStringLiteral("same.out"),
-             QStringLiteral("--c-header-file"),
+             QStringLiteral("--xlsx-file"),
              QStringLiteral("same.out")});
     QCOMPARE(
         duplicateTarget.exitCode,
@@ -18422,7 +18311,7 @@ void CliTests::initializesProjectWithoutOverwritingFiles()
             .value(QStringLiteral("error"))
             .toString()
             .contains(
-                QStringLiteral("unique")));
+                QStringLiteral("only once")));
     QVERIFY(
         !QFileInfo::exists(
             duplicateTargetProject));
@@ -18448,7 +18337,7 @@ void CliTests::initializesProjectWithoutOverwritingFiles()
              QStringLiteral("--output-dir"),
              QStringLiteral("."),
              QStringLiteral("--target"),
-             QStringLiteral("markdown"),
+             QStringLiteral("xlsx"),
              QStringLiteral("--xlsx-file"),
              QStringLiteral("device.regmap.yaml")});
     QCOMPARE(

@@ -43,7 +43,7 @@ class Style final : public SuiteUi::ControlStyle {
     bool isPrimary(const QWidget* widget) const override {
         if (!widget) return false;
         const auto name = widget->objectName();
-        return name == "saveSyncButton" || name == "synchronizeButton" || ControlStyle::isPrimary(widget);
+        return name == "saveSyncButton" || ControlStyle::isPrimary(widget);
     }
 };
 }

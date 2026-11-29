@@ -1,6 +1,11 @@
 # Csrio
 
-Current version: `0.4.13`.
+Release 0.4.17 exports a read-only XLSX workbook. Workbench and `regmapc` edit the
+same YAML project. Older schema-v2 projects open directly, and their XLSX settings are retained.
+On Windows, a DeskGrid node can open a project, register, or field and retain unsaved edits
+while the node is collapsed.
+
+## Previous releases
 
 Release 0.4.13 normalizes C header range macros using the same numeric parsing rules as
 model validation. Leading zeroes, explicit base prefixes, digit separators, and signed bounds
@@ -43,24 +48,22 @@ replacement failures within a bounded interval and reject observed external file
 changes. Controlled file-lock regressions pass; the process behind the previously
 observed intermittent RM1103 failure has not been identified.
 
+## Workbench
+
 [Source repository](https://github.com/RutenunexJX/Csrio)
 
-Csrio is a standalone Qt desktop application for FPGA and SystemVerilog
-register-map development. Workbench, guarded `regmapc` property patches, and a controlled region
-in SystemVerilog RTL operate on one internal model, which produces read-only XLSX, C header, and
-Markdown views.
+Csrio is a standalone Qt register-map editor for FPGA projects.
 
 Csrio retains the legacy `RegMapWorkbench` organization and `Register Map Workbench`
 application storage identities, so existing preferences, layout, Favorites, and recent projects
 continue to be read and written in the same location. Only the display name and GUI executable
-change. Project-local recovery drafts remain under `.regmap-workbench`; project formats,
-`regmapc` commands, `regmap://` links, provider IDs, and `REGMAP_*` environment variables remain
-compatible. No data migration or project conversion is required.
+change. Project-local recovery drafts remain under `.regmap-workbench`. Existing project
+identities, `regmap://` links, and preferences are preserved.
 
 ```text
-Workbench / regmapc <-> internal model <-> managed SystemVerilog RTL
-                               |
-                               +-> XLSX / C header / Markdown (read-only)
+Workbench / regmapc <-> .regmap.yaml
+                             |
+                             +-> read-only XLSX
 ```
 
 The model hierarchy is:
@@ -82,7 +85,7 @@ Workspace -> Page -> Register Block -> Register -> Field -> Enum Value
    action to edit the bit layout. Scalar Registers need no Field setup.
 5. Resolve entries shown in **Problems**. Rejected edits leave the previous valid value unchanged
    and identify the affected cell or object.
-6. Choose **Save & Sync**. The state badge must show **Synchronized** before treating outputs as
+6. Choose **Save**. The state badge must show **Synchronized** before treating outputs as
    current.
 7. Open the generated XLSX from **Outputs**. Its first sheet is a Workspace overview; each Page
    has a separate detail sheet.
@@ -192,14 +195,14 @@ contracts.
   were kept; a blocked save keeps the current project open with its pending edits intact. Selecting
   or dropping the project that is already open is a no-op with explicit feedback; it never presents
   a replacement prompt or discards pending edits.
-- One visible **Save & Sync** action and a persistent state badge for unsaved, synchronizing,
+- One visible **Save** action and a persistent state badge for unsaved, synchronizing,
   synchronized, blocked, partial-output-failure, and conflict states. Valid active text and Access
   choice cell editors are committed before saving; rejected edits block the save.
-  **More** groups the separate Generate and Sync RTL commands beside the primary action.
+  **More** includes the Generate command.
   Narrow windows give an open Field/Enum editor the full editing area, with **Back to Registers**
   returning to the selected Register. The address map and implicit Boolean values expand on demand;
   wide windows retain the side-by-side editors and their saved proportions.
-- Per-output status and update time for XLSX, C header, and Markdown, with a direct retry action.
+- Workbook status and last update time, with a direct retry action.
   Unsaved edits keep these rows visible as **Out of date**; Undo back to the saved model restores
   **Synchronized** without rewriting unchanged files.
   External edits or deletion of these read-only files are detected automatically and surfaced in
@@ -276,7 +279,7 @@ contracts.
   locates the current Block while keeping focus on the map.
 - Unsaved edits are written to a project-local recovery draft after a short idle period. A later
   project open offers Restore, Discard, or Not Now; restoring does not modify the project or
-  read-only outputs until **Save & Sync**. Each new draft records the saved-project model it was
+  read-only outputs until **Save**. Each new draft records the saved-project model it was
   based on. If CLI or another process later changes the project, independent disk and draft edits
   are merged. For values changed on both sides, the dialog states the conflict count and requires
   an explicit choice between disk and draft values; disk values are the default.
@@ -287,7 +290,7 @@ contracts.
   it. A changed project or draft invalidates the preview and requires reopening it before restoring.
   A persistent status badge distinguishes a pending crash backup, its last successful update, and
   a backup-write failure. Every state explicitly says that the project itself remains unsaved
-  until **Save & Sync** completes.
+  until **Save** completes.
 - Pages, Blocks, and Registers can be starred as Favorites. The navigation menu keeps Favorites
   and the 12 most recently selected objects per Workspace, displays their complete Page/Block path,
   and opens from **Navigate** or `Ctrl+K`. The star button, View menu, Page/Block/Register context
@@ -296,14 +299,7 @@ contracts.
   has focus. It commits a valid in-place edit before copying, rejects an invalid edit without
   creating a copy, and never acts from Tag/Access popups, search, navigation, Enum, or result
   panes.
-- Managed RTL generation and reverse synchronization through an explicitly marked region.
-- Stable-ID, property-level three-way merge using the last synchronized model as the base.
-- Automatic merge for independent changes and explicit Workbench/RTL conflict resolution from
-  the Diff panel; no conflicting file is overwritten before the user chooses a side. Resolving
-  conflicts reports the affected count and direction, explains which values will be replaced,
-  preserves non-conflicting edits, and defaults to cancel. The same confirmation distinguishes
-  the complete-source choice required when no initial synchronization baseline exists.
-- Deterministic, read-only XLSX, C header, and Markdown generation. XLSX uses one worksheet per
+- Deterministic, read-only XLSX generation uses one worksheet per
   Page, separates Blocks with section bands, and embeds collapsible bitfield details only for
   structure registers.
 - `regmapc` exposes the same project through stable, API-versioned JSON commands for version and
@@ -312,8 +308,8 @@ contracts.
   output synchronization status, generation preview, output generation, and atomic model patches.
   Schema discovery labels each command's project access and file-write behavior, so an embedding
   host can allow only read commands or require a dry run without parsing human-readable help.
-  `status` distinguishes synchronized, missing, modified, writable, and unreadable XLSX/C
-  header/Markdown outputs without changing files. Already synchronized outputs are skipped during
+  `status` distinguishes synchronized, missing, modified, writable, and unreadable workbooks.
+  An already synchronized workbook is skipped during
   generation, preserving timestamps and avoiding a lock failure when an unchanged XLSX is open.
   `status --require-current` keeps the same artifact details but returns a distinct nonzero status
   when any configured output needs regeneration, so CI and embedding hosts need not parse JSON
@@ -413,11 +409,10 @@ contracts.
   Accept or Reject selected changes or all changes. Accept expands required Page/Block/Register/
   Field/Enum dependencies, validates the complete candidate, and applies one undoable Workbench
   transaction without writing disk. Reject keeps Workbench values only for the observed digest;
-  a newer disk revision invalidates those decisions and presents its changes again. Save & Sync
+  a newer disk revision invalidates those decisions and presents its changes again. Save
   remains paused until the user explicitly reloads the disk version or confirms the destructive
   Workbench overwrite action.
-  Active editors, unsaved edits, invalid external files, and managed RTL conflicts remain visible
-  and are never silently replaced.
+  Active editors, unsaved edits and invalid external project revisions retain their protection.
 - Problems rows navigate to their Workbench object before falling back to source navigation.
   `F8` and `Shift+F8` move to the next or previous Problem from anywhere in the window,
   reopen the Results area when needed, and wrap at either end. A successful location reports
@@ -480,10 +475,7 @@ appear under
 confirms that the current project is unchanged; unsaved-edit protection runs before switching to
 a valid recent project. An explicit **Open Project** failure also displays recovery information in
 a modal error instead of relying on the status bar alone. Startup-open failures use the same modal
-recovery feedback and are not added to recent projects. If the project file is created
-successfully but a pre-existing managed RTL file is invalid, the new project still opens as a
-recoverable blocked state instead of being misreported as a creation failure; fix the RTL and
-invoke **Save & Sync**. An existing project can also be passed at startup:
+recovery feedback and are not added to recent projects. An existing project can also be passed at startup:
 
 ```powershell
 Csrio.exe "C:\projects\device.regmap.yaml"
@@ -506,7 +498,7 @@ unsaved edits were kept; disk reload occurs only after choosing **Discard and Re
 Closing the application or opening another project while Workbench has local edits shows the
 pending change count and current project name. **Save** is the default, **Cancel** keeps the
 current project and its Undo history, and **Discard** explains that the edits cannot be recovered
-after the close or successful replacement. If Save & Sync is blocked, the application remains
+after the close or successful replacement. If Save is blocked, the application remains
 open and the same edits remain pending.
 If the application stops before this prompt can complete, the next project open detects a
 different recovery draft. **Restore Draft** returns it to the editable Workbench state,
@@ -647,9 +639,8 @@ bounds that would be removed and defaults to cancel. A confirmed cleanup is one 
 transaction, while multi-cell paste rejects the destructive Type cell. **Add Enum Value** also
 requires the Type cell when conversion would remove a Range.
 
-`Ctrl+S` validates and saves the project, synchronizes managed RTL, advances the merge baseline,
-and regenerates all three read-only outputs. The persistent badge confirms whether the operation
-completed, was blocked by Problems, stopped for an RTL conflict, or saved with an output failure.
+`Ctrl+S` validates and atomically saves the project, then updates its read-only XLSX workbook.
+The status badge reports model validation and workbook generation failures separately.
 The compact **XLSX** button in the main toolbar and **Open XLSX** in the File menu open the
 generated workbook in one step. While Workbench has unsaved edits, the toolbar button uses a
 warning color and the File action changes to **Open Last Saved XLSX**; both tooltips and result
@@ -658,31 +649,21 @@ the File action changes to **Open Existing XLSX** so an older workbook is never 
 current synchronized result. The compact toolbar label stays fixed so the global search remains
 available in narrower windows.
 The Generated view lists each output's path, result, and last update time. If Excel is holding the
-XLSX file open, the model and RTL remain saved, the XLSX row reports failure, and **Retry outputs**
+XLSX file open, the project remains saved, the XLSX row reports failure, and **Retry outputs**
 runs the output step again after the workbook is closed.
 When an output is missing, double-clicking its Generated row reports the exact path and directs
 the user to **Retry outputs** instead of attempting an invalid file launch. **Open File** is
 disabled in that row's context menu while **Open Containing Folder** remains available when the
 directory exists.
-If managed RTL is invalid while Workbench has edits, the state badge explicitly reports that the
-operation is blocked and the changes remain unsaved. The project file and synchronization baseline
-are not advanced. The status message directs the user to fix RTL and invoke **Save & Sync** again;
-the same pending Workbench edit is then saved without re-entry.
 
 Use `Ctrl+F` to focus global search. Press Enter or `F3` for the next result and `Shift+F3` for the
 previous result. Press `F8` or `Shift+F8` to cycle through Problems. Double-clicking a Problem or
 Diff row selects the corresponding Workbench object.
 
-The RTL file is created on the first successful synchronization. Numeric properties are exposed
-as `localparam` declarations carrying `RMW:VALUE` metadata. Text and token properties are stored
-in `RMW:OBJECT` JSON comments. Code outside the `RMW:BEGIN` and `RMW:END` markers is user-owned
-and preserved. Saving a valid RTL edit triggers synchronization. Independent Workbench and RTL
-changes merge automatically; competing edits to the same property appear in **Diff** and must be
-resolved with **Keep Workbench changes** or **Use RTL changes** in the conflict bar.
+Older projects may contain Markdown, C header and RTL settings. Csrio ignores these entries
+on load and omits them on the next project save. Existing files from those formats are preserved.
 
-XLSX, C header, and Markdown files are derivative views. Their filesystem permissions are set
-read-only after generation, they are never imported, and any external changes are replaced by
-the next successful generation. The workbook opens on an **Overview** worksheet containing one
+The generated workbook is read-only. The workbook opens on an **Overview** worksheet containing one
 row per Block, grouped by Page. Page base, mapped span, Block allocation, absolute address range,
 and Register count can therefore be inspected and filtered without expanding detail rows. Each
 Page also has a separate detail worksheet. Page base and address width appear once at the top;
@@ -695,7 +676,7 @@ Field groups cannot be mistaken for data rows. There is no duplicate flat
 `Registers` worksheet.
 
 See [architecture.md](docs/architecture.md), [manifest-schema.md](docs/manifest-schema.md),
-[cli.md](docs/cli.md), [rtl-sync.md](docs/rtl-sync.md), and
+[cli.md](docs/cli.md), and
 [excel-schema.md](docs/excel-schema.md) for the contracts.
 
 ## Suite application protocol

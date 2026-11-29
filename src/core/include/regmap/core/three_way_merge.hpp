@@ -14,7 +14,7 @@ namespace regmap {
 
 enum class MergePreference {
     workbench,
-    rtl,
+    disk,
 };
 
 struct MergeConflict {
@@ -24,7 +24,7 @@ struct MergeConflict {
     std::string property;
     std::optional<std::string> baseValue;
     std::optional<std::string> workbenchValue;
-    std::optional<std::string> rtlValue;
+    std::optional<std::string> diskValue;
 };
 
 struct ThreeWayMergeResult {
@@ -35,7 +35,7 @@ struct ThreeWayMergeResult {
 [[nodiscard]] ThreeWayMergeResult mergeWorkspaces(
     const Workspace& base,
     const Workspace& workbench,
-    const Workspace& rtl,
+    const Workspace& disk,
     MergePreference preference = MergePreference::workbench);
 
 struct BaselineLoadResult {

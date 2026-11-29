@@ -190,7 +190,7 @@ static QString styleSheetImpl(const Mode mode, bool sdkControls, bool elaControl
 {
     const Tokens& token = tokens(mode);
     const QString headerButtons = sdkControls ? QString() : QStringLiteral(R"QSS(
-QToolButton#saveSyncButton, QToolButton#synchronizeButton {
+QToolButton#saveSyncButton {
     min-height: {{primary}}px;
     padding: 0 {{space3}}px;
     color: {{onAccent}};
@@ -199,7 +199,7 @@ QToolButton#saveSyncButton, QToolButton#synchronizeButton {
     border-radius: {{radiusSmall}}px;
     font-weight: 600;
 }
-QToolButton#saveSyncButton:hover, QToolButton#synchronizeButton:hover { border-color: {{focus}}; }
+QToolButton#saveSyncButton:hover { border-color: {{focus}}; }
 QToolButton#generateButton {
     min-height: {{standard}}px;
     padding: 0 {{space3}}px;
@@ -390,7 +390,7 @@ QWidget#registerFeedbackBar, QWidget#fieldFeedbackBar {
     border-radius: {{radiusSmall}}px;
 }
 QLabel#registerFeedbackLabel, QLabel#fieldFeedbackLabel { color: {{error}}; }
-QWidget#conflictBar, QWidget#externalDecisionBar {
+QWidget#externalDecisionBar {
     background: {{panel}};
     border: 1px solid {{warning}};
     border-radius: {{radiusSmall}}px;
@@ -455,7 +455,7 @@ QToolTip { background: {{raised}}; color: {{text}}; border: 1px solid {{border}}
         {QStringLiteral("reset"), token.reset},
         {QStringLiteral("reserved"), token.reserved},
         {QStringLiteral("modified"), token.modified},
-        {QStringLiteral("rtlConflict"), token.rtlConflict},
+        {QStringLiteral("outputError"), token.outputError},
     }};
     for (const auto& [name, value] : replacements) {
         replaceToken(sheet, name, value);

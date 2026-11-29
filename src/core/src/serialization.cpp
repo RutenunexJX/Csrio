@@ -886,9 +886,7 @@ ProjectTextSerializationResult serializeProjectText(
     for (const auto& addressSpace : workspace.addressSpaces) {
         emitAddressSpace(output, addressSpace);
     }
-    output << YAML::EndSeq << YAML::EndMap << YAML::Key << "rtl" << YAML::Value << YAML::BeginMap
-           << YAML::Key << "path" << YAML::Value << manifest.rtl.path.declared.generic_string()
-           << YAML::Key << "module" << YAML::Value << manifest.rtl.moduleName << YAML::EndMap
+    output << YAML::EndSeq << YAML::EndMap
            << YAML::Key << "generation" << YAML::Value << YAML::BeginMap << YAML::Key
            << "output_directory" << YAML::Value
            << manifest.outputDirectory.declared.generic_string() << YAML::Key << "targets"

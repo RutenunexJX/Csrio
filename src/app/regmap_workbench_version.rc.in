@@ -14,6 +14,7 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "CompanyName", "Csrio\0"
+            VALUE "DeskGridSession", "deskgrid.csrio/v1\0"
             VALUE "FileDescription", "Csrio\0"
             VALUE "FileVersion", "@PROJECT_VERSION@\0"
             VALUE "InternalName", "Csrio\0"

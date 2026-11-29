@@ -570,7 +570,7 @@ private slots:
         QVERIFY(state(response).value("located").toBool());
         QCOMPARE(state(response).value("selected_id").toString(),QStringLiteral("block-ch1"));
         QCOMPARE(state(response).value("adopted_revision").toString(),after);
-        QCOMPARE(controller->artifacts().size(),std::size_t(3));
+        QCOMPARE(controller->artifacts().size(),std::size_t(1));
         for (std::size_t i=0; i<controller->artifacts().size(); ++i)
             QVERIFY(controller->generatedArtifactIsCurrent(i));
         QCOMPARE(diskFiles(directory.path()),files);

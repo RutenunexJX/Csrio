@@ -764,11 +764,11 @@ void addFileDiagnostic(std::vector<Diagnostic>& diagnostics, std::string_view co
 } // namespace
 
 ThreeWayMergeResult mergeWorkspaces(const Workspace& base, const Workspace& workbench,
-                                    const Workspace& rtl, MergePreference preference)
+                                    const Workspace& disk, MergePreference preference)
 {
     const FlatWorkspace baseValues = flatten(base);
     const FlatWorkspace leftValues = flatten(workbench);
-    const FlatWorkspace rightValues = flatten(rtl);
+    const FlatWorkspace rightValues = flatten(disk);
     FlatWorkspace mergedValues;
     ThreeWayMergeResult result;
 
@@ -828,7 +828,7 @@ ThreeWayMergeResult mergeWorkspaces(const Workspace& base, const Workspace& work
             }
             appendConflict(result.conflicts, id, kind, leftObject, rightObject, "<presence>",
                            std::string("present"), std::nullopt, std::string("modified"));
-            if (preference == MergePreference::rtl) {
+            if (preference == MergePreference::disk) {
                 mergedValues.insert_or_assign(id, *rightObject);
             }
             continue;

@@ -68,7 +68,7 @@ do {
     if ($window.HasExited -or [DateTime]::UtcNow -gt $deadline) { throw 'GUI session did not open this project.' }
     Start-Sleep -Milliseconds 100
 } while ($true)
-# Opening a project may synchronize RTL; always read the resulting disk revision.
+# Read the current disk revision before applying a guarded patch.
 $before = (Invoke-Cli @('summary',$project)).revision
 $changes = Save-Patch 'copy-and-edit.json' @(
     @{op='copy';id='block-ch0';new_id='block-ch1';parent_id='page-main';value=@{name='Channel 1';base='auto'}},

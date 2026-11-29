@@ -11,11 +11,14 @@ add_library(
     main_window.cpp
     main_window_workflows.cpp
     main_window_collaboration.cpp
+    main_window_deskgrid.cpp
     main_window.hpp
     workspace_inspection.cpp
     workspace_inspection.hpp
     project_controller.cpp
     project_controller.hpp
+    project_target.cpp
+    project_target.hpp
     source_navigation.cpp
     source_navigation.hpp
     startup_options.cpp
@@ -74,6 +77,9 @@ regmap_enable_warnings(regmap_workbench_ui)
 
 qt_add_executable(regmap_workbench WIN32 main.cpp)
 if(WIN32)
+    find_package(Qt6 6.5 REQUIRED COMPONENTS Network)
+    target_sources(regmap_workbench PRIVATE deskgrid_session.cpp deskgrid_session.hpp)
+    target_link_libraries(regmap_workbench PRIVATE Qt6::Network user32)
     configure_file(regmap_workbench_version.rc.in
         "${CMAKE_CURRENT_BINARY_DIR}/regmap_workbench_version.rc" @ONLY)
     target_sources(regmap_workbench PRIVATE regmap_workbench.rc

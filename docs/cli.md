@@ -1,8 +1,7 @@
 # `regmapc` command contract
 
 `regmapc` provides a non-interactive interface to the same project model, validation, persistence,
-and read-only output generators used by Csrio. It does not modify generated XLSX,
-C header, or Markdown content directly, and it exposes no RTL editing command.
+and XLSX workbook generator used by Csrio.
 
 Use `--json` for automation. It may appear anywhere before the optional `--` argument
 terminator. Place `--` immediately before a positional value that itself begins with `--`;
@@ -177,16 +176,13 @@ Use distinct evidence for each step:
 `--adopt` and `--select` require `--expect sha256:<64 lowercase hex digits>`.
 Navigation without adoption rejects a different accepted revision. An unknown
 stable ID is rejected before adoption, so it does not replace the model. Adoption
-does not write project files: it preserves the RTL merge base for the next explicit GUI Save & Sync
-and does not run the ordinary reload path's RTL merge/save operation. Generated
-artifact previews and their current-file checks refresh in memory. `writes_performed`
+refreshes the saved model and workbook status in memory. `writes_performed`
 uses `write_scope: "project_and_outputs"`; normal GUI navigation preferences may be
 updated in the selected profile. A disk change
 during adoption/navigation returns a conflict; inspect `adopted_revision`, `adopted`
 and `located` because an earlier snapshot may already have been accepted.
 
-Exit `3` covers stale revisions, dirty edits, active editors, modal dialogs, and pending recovery or
-synchronization conflicts. Their stable reason is `result.error_code`. Exit `1`
+Exit `3` covers stale revisions, dirty edits, active editors, modal dialogs, and pending recovery drafts. Their stable reason is `result.error_code`. Exit `1`
 covers a wrong project, invalid saved project, unknown ID, or failed view navigation;
 `2` covers invalid arguments; `7` covers unavailable session/transport/SDK support.
 The existing outer JSON envelope and numeric exit codes remain unchanged. Transport
@@ -202,7 +198,7 @@ A complete executable example is installed at
 [`examples/cli-same-session.ps1`](examples/cli-same-session.ps1). It creates a register
 table, opens it in one isolated window, copies Channel 0 to Channel 1, changes a Field
 position and Enum name, validates, adopts and selects the new Block/Register, and
-generates/checks XLSX, C header and Markdown outputs. It also verifies dry-run and
+generates and verifies the XLSX workbook. It also verifies dry-run and
 predictable stale-revision rejection. It needs only the package and PowerShell;
 no platform/hash environment variables or source checkout are required:
 
@@ -221,29 +217,17 @@ in the example directory. Use a new output directory on each run.
   --name "Device Register Map" `
   --workspace-id workspace-device `
   --output-dir exports `
-  --xlsx-file device-map.xlsx `
-  --c-header-file device-regs.h `
-  --markdown-file device-map.md
+  --xlsx-file device-map.xlsx
 ```
 
 `init` creates an empty, valid project with the same defaults as **New Project** in Workbench:
-one stable Workspace ID, a `generated` directory, and XLSX, C header, and Markdown targets. It
-generates those three empty derivative views by default. `--output-dir` and the three `--*-file`
-options customize the saved target paths; every path must remain inside the project directory.
-It does not create or modify the
-configured RTL file.
-
-Repeat `--target xlsx`, `--target c-header`, or `--target markdown` to restrict only the outputs
-created by this `init` invocation. The saved project still configures all three read-only output
-types, so a later `generate` without `--target` produces the remaining files. This keeps the
-project valid for Workbench while avoiding unnecessary initial generation. `--target` and
-`--no-generate` are mutually exclusive.
+one stable Workspace ID and a `generated/register-map.xlsx` workbook. `--output-dir` and
+`--xlsx-file` customize its location inside the project directory. `--target xlsx` is optional.
+`--no-generate` defers workbook creation and is mutually exclusive with `--target`.
 
 The command refuses to overwrite an existing project or an existing target output. Use a new
-directory when those names are already occupied. Before creating any file, `init` also verifies
-that all three saved target paths are distinct and that none can overwrite the project manifest
-or the configured RTL path. This preflight covers targets omitted from the current `--target`
-selection. `--no-generate` creates only the project file
+directory when those names are already occupied. Before creating any file, `init` checks that
+the workbook path is distinct from the project path. `--no-generate` creates only the project file
 when the caller intends to add the initial hierarchy immediately:
 
 ```powershell
@@ -347,7 +331,7 @@ window cancels or discards obsolete results before they can replace outputs.
 The workbook declares Noto Sans SC; spreadsheet viewers may substitute a font if
 it is not installed on the viewing system. Csrio does not change system fonts.
 
-`status` compares each configured XLSX, C header, and Markdown file with the output that the
+`status` compares the configured XLSX workbook with the output that the
 current saved project would produce. It does not modify the project or any output:
 
 ```powershell
@@ -356,8 +340,7 @@ current saved project would produce. It does not modify the project or any outpu
 
 Each artifact reports one of `synchronized`, `missing`, `modified`, `writable`, or `unreadable`.
 It also reports the expected content `sha256`, byte count, existence, read-only state, and content
-comparison result. Repeat `--target xlsx`, `--target c-header`, or `--target markdown` to inspect
-only those outputs. Omitting `--target` checks all configured outputs.
+comparison result. The optional `--target xlsx` selects the same workbook as the default.
 The result also contains `outputs_current`, `output_count`, `synchronized_count`, and
 `attention_count`. Missing or stale outputs are valid status results, so the command succeeds and
 the caller inspects `outputs_current`; project, validation, generation, or concurrent-revision
@@ -930,7 +913,7 @@ An exclusive lock that prevents initial loading returns `failure.stage: load_pro
 
 A clean GUI can remain open across repeated `apply --session` calls or offline
 `apply` / `gui --adopt` calls, including `--defer-generation`. Explicit adoption still requires the expected revision and rejects a dirty GUI,
-an active editor, or an unresolved synchronization conflict. If a lock persists, inspect the
+an active editor, or a pending recovery draft. If a lock persists, inspect the
 reported paths and their permissions, release the conflicting access, obtain the current
 revision, and review the patch before retrying. No holder process is inferred from the error.
 
@@ -1030,13 +1013,11 @@ from `summary`, `list`, `get`, `get-many`, or `validate`:
 
 ```powershell
 .\regmapc.exe --json generate .\device.regmap.yaml `
-  --target xlsx --target markdown `
+  --target xlsx `
   --expect sha256:...
 ```
 
-`--target` is repeatable and accepts `xlsx`, `c-header`, or `markdown`. Only selected artifacts
-are built, inspected, or written; omitted artifacts are left untouched. Without `--target`, all
-configured outputs are processed.
+With or without `--target xlsx`, generation processes the configured workbook.
 
 A mismatch before writing returns exit code 3 and leaves every output untouched. If another
 process saves the project while outputs are being replaced, the command reports the new current
@@ -1307,7 +1288,7 @@ a model change or when recovering from an earlier output-write failure.
 
 Workbench can remain open while an automation client uses `regmapc`. A clean Workbench session
 automatically reloads a valid external project save. Unsaved Workbench edits are never silently
-replaced, and a later Workbench Save & Sync is blocked until the user explicitly chooses the disk
+replaced, and a later Workbench Save is blocked until the user explicitly chooses the disk
 version or the Workbench version. CLI callers must still use `expected_revision`; the Workbench
 guard protects the other direction of the same concurrent-edit workflow. If the user is still
 typing in an active model editor, Workbench defers automatic reload without committing or
@@ -1438,12 +1419,8 @@ writing outputs. `generation_state: deferred`, `pending_outputs`, `saved`, and
 `generation_previewed: false` distinguish this from a generation failure. `outputs_current: null`
 means outputs have not been compared; it does not assert their contents are different.
 
-`apply --target markdown --target c-header` generates selected configured types, preserving
-the complete target configuration in the project. Unselected types appear in `pending_outputs`.
-After generation, the overall state is `partial`; `selected_outputs_current` describes selected
-outputs and the overall `outputs_current` is unknown. Dry-run reports `previewed`; an unchanged
-model with no output writes reports `not_generated`. `--target` and `--defer-generation` are mutually exclusive.
-Dry-run previews the same selection, with no model/output writes. Default apply still generates all.
+`apply --target xlsx` generates the workbook after saving the model. The default does the same.
+Use `--defer-generation` to defer this step.
 
 Finish with `generate <project> --expect <saved-revision>` and inspect `status --require-current`.
 Both use existing revision and per-artifact status contracts. No extra persistent dirty flag is
@@ -1457,9 +1434,8 @@ introduced: output status remains a comparison against what the saved project wo
 
 `reorder` currently supports registers within their existing Block; optional `parent_id` must
 identify that same Block. `before_id: null` means end. IDs and anchors support earlier operation
-references. This persists `display_order` for XLSX/Markdown document order and preserves stable
-IDs, parents, offsets, fixed flags and access. C headers and address allocation retain address
-semantics. Snapshots, undo/redo, comparison and merging preserve the new property.
+references. This persists `display_order` for workbook presentation and preserves stable
+IDs, parents, offsets, fixed flags and access. Snapshots, undo/redo, comparison and merging preserve the new property.
 The Workbench's address-based drag behavior remains represented by `move`, which exchanges
 movable offset slots and rejects fixed-register sources. Help and schema state this distinction.
 
@@ -1471,7 +1447,7 @@ existing first-failure/completed-operation reporting is preserved.
 
 ## Consecutive field enum references
 
-To persist compact enum presentation on configured XLSX and Markdown targets:
+To persist compact enum presentation in the XLSX target:
 
 ```powershell
 '{"api_version":1,"operations":[]}' | .\regmapc.exe --json apply .\device.regmap.yaml - `
@@ -1488,11 +1464,11 @@ Only consecutive sibling fields with adjacent bit ranges, equal type/width and i
 names, numeric values and descriptions share a displayed definition. Enum IDs may differ and
 declaration order does not matter. A gap, another field, a different definition or a parent boundary
 starts a new group. Each field retains its name, bits, access, description and full model enum values.
-Markdown expands the first table and links later fields to its stable anchor. XLSX expands the
+XLSX expands the
 first Range cell; later cells display `枚举定义同 <first field name>` and contain an internal
 hyperlink to that cell. If the name is repeated within the same worksheet, the label uses
 `<register name>.<field name>`. Coordinates are only hyperlink targets; stable IDs are not shown.
-CLI and GUI exports share this rule. C headers and CLI JSON enum objects remain complete. Defaults preserve full expansion and existing document ordering.
+CLI and GUI exports share this rule. CLI JSON enum objects remain complete. The default is full expansion.
 
 ## Optional execution statistics
 

@@ -4,6 +4,9 @@
 #include "suite_integration.hpp"
 #endif
 #include "startup_options.hpp"
+#ifdef Q_OS_WIN
+#include "deskgrid_session.hpp"
+#endif
 #include "workbench_theme.hpp"
 
 #include <QApplication>
@@ -65,7 +68,7 @@ int main(int argumentCount, char* arguments[])
         output.flush();
         return 0;
     }
-    if (startup.action ==
+    if (startup.deskGridEndpoint.isEmpty() && startup.action ==
         regmap::workbench::
             StartupAction::error) {
         QTextStream error(stderr);
@@ -88,8 +91,15 @@ int main(int argumentCount, char* arguments[])
         QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, profile);
     }
     WorkbenchTheme::apply(application);
-    MainWindow window;
-    window.show();
+    const bool managed = !startup.deskGridEndpoint.isEmpty();
+#ifndef Q_OS_WIN
+    if (managed) {
+        qWarning("DeskGrid sessions require Windows.");
+        return 2;
+    }
+#endif
+    MainWindow window(nullptr, managed);
+    if (!managed) window.show();
 
 #ifdef REGMAP_HAS_SUITEAPP
     regmap::workbench::RegMapSuiteIntegration suiteIntegration(
@@ -99,6 +109,13 @@ int main(int argumentCount, char* arguments[])
         QTimer::singleShot(0, &application, [&suiteIntegration] {
             suiteIntegration.start();
         });
+    }
+#endif
+
+#ifdef Q_OS_WIN
+    if (managed) {
+        regmap::workbench::DeskGridSession session(window, startup);
+        return application.exec();
     }
 #endif
 

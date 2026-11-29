@@ -251,7 +251,7 @@ private slots:
         auto* layout = new QVBoxLayout(&host);
         auto* edit = WorkbenchControls::lineEdit(&host);
         auto* button = WorkbenchControls::pushButton("Save", &host);
-        button->setToolTip("Save the project and synchronize managed RTL. Existing errors remain available in diagnostics.");
+        button->setToolTip("Save the project and update the XLSX workbook. Existing errors remain available in diagnostics.");
         layout->addWidget(edit); layout->addWidget(button);
         host.resize(520, 320); host.show(); host.activateWindow(); edit->setFocus();
         QTRY_VERIFY(edit->hasFocus());
@@ -269,7 +269,7 @@ private slots:
             for (bool reduced : {false, true}) {
                 qputenv("QT_REDUCE_MOTION", reduced ? "1" : "0");
                 WorkbenchTheme::apply(*qApp, mode);
-                auto* bar = WorkbenchControls::successMessage(&host, "Saved", "Project, managed RTL, and read-only outputs saved", 2000);
+                auto* bar = WorkbenchControls::successMessage(&host, "Saved", "Project and XLSX workbook saved", 2000);
                 QVERIFY(bar && bar->inherits("ElaMessageBar"));
                 QTest::qWait(reduced ? 5 : 400);
                 QVERIFY(host.rect().contains(bar->geometry())); QVERIFY(edit->hasFocus());

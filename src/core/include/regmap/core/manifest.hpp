@@ -15,15 +15,8 @@ struct ManifestPath {
     std::filesystem::path resolved;
 };
 
-struct RtlSyncConfig {
-    ManifestPath path;
-    std::string moduleName;
-};
-
 enum class GenerationTargetKind {
     xlsx,
-    cHeader,
-    markdown,
 };
 
 struct GenerationTargetConfig {
@@ -39,7 +32,6 @@ struct ProjectManifest {
     std::filesystem::path manifestPath;
     ObjectId workspaceId;
     std::string workspaceName;
-    RtlSyncConfig rtl;
     ManifestPath outputDirectory;
     std::vector<GenerationTargetConfig> targets;
 };

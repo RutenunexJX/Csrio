@@ -43,6 +43,7 @@ public:
     [[nodiscard]] const std::optional<ProjectManifest>& manifest() const noexcept { return manifest_; }
     [[nodiscard]] const std::optional<Workspace>& workspace() const noexcept { return workspace_; }
     [[nodiscard]] const std::vector<Diagnostic>& loadDiagnostics() const noexcept { return loadDiagnostics_; }
+    [[nodiscard]] const std::vector<Diagnostic>& modelDiagnostics() const noexcept { return modelDiagnostics_; }
     [[nodiscard]] const std::string& sourceSha256() const noexcept { return sourceSha256_; }
     [[nodiscard]] const ProjectLoadMetrics& metrics() const noexcept { return metrics_; }
 

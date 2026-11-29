@@ -1,6 +1,6 @@
 # `.regmap.yaml` schema version 2
 
-The project file persists the complete Workbench model and synchronization configuration. It is
+The project file persists the complete Workbench model and workbook configuration. It is
 maintained by the application. All paths are relative to the project file, must remain inside
 the project directory, and are normalized before use.
 
@@ -60,23 +60,11 @@ workspace:
                   write_side_effect: write
                   enum_values: []
 
-rtl:
-  path: rtl/example_registers.sv
-  module: example_registers
-
 generation:
   output_directory: generated
   targets:
     - kind: xlsx
       path: register-map.xlsx
-    - kind: c-header
-      path: example_regs.h
-      options:
-        guard: EXAMPLE_REGS_H
-    - kind: markdown
-      path: register-map.md
-      options:
-        title: Example Register Map
 ```
 
 ## Model fields
@@ -130,30 +118,23 @@ must fit that signedness and width. A `field` type is a compound container whose
 bit positions relative to the container. A `bool` remains displayed as `bool`; when no explicit
 enum values are stored, `FALSE=0` and `TRUE=1` are implicit.
 
-## RTL and generation contract
+## Workbook output
 
-`rtl.path` names the synchronized SystemVerilog file. `rtl.module` must be a valid
-SystemVerilog identifier and is used when the application creates the file.
-
-`generation.targets` must contain exactly one target of each kind: `xlsx`, `c-header`, and
-`markdown`. Target paths are relative to `output_directory`, unique, and may not escape that
-directory or overwrite the project or RTL file. The C header supports the scalar `guard` option;
-Markdown supports `title`. XLSX and Markdown support `enum_tables` as described below.
-
-The synchronization baseline is stored beside the project as
-`<project-file-name>.sync.json`. It is implementation state and is not part of the editable
-project contract.
+`generation.targets` contains one `xlsx` entry. Its path is relative to `output_directory`
+and must resolve within that directory to a file distinct from the project manifest.
+Older schema-v2 projects may include `rtl` and `c-header` or `markdown` targets.
+On the next model save the manifest contains only the workbook configuration.
+Files produced by earlier versions remain in place.
 
 
 ## Optional document presentation
 
 Registers may persist `display_order`, an unsigned integer independent of `offset` and `fixed`.
-CLI `reorder` assigns sibling ranks for XLSX/Markdown presentation. Unranked registers follow
+CLI `reorder` assigns sibling ranks for XLSX presentation. Unranked registers follow
 ranked registers; ties resolve by address and stable ID. With no ranks, existing target order is
-preserved. C header address order is unchanged. Workspace snapshots, diff and merge retain ranks.
+preserved. Workspace snapshots, diff and merge retain ranks.
 
-XLSX and Markdown generation target `options.enum_tables` accepts `full` (default) or
-`consecutive`. CLI `apply --enum-tables` updates both document targets together. Consecutive mode
+The XLSX target option `enum_tables` accepts `full` (default) or `consecutive`.
+CLI `apply --enum-tables` updates this setting. Consecutive mode
 expands the first of adjacent sibling fields with identical enum definitions and references it
-from later fields. The project stores all enum definitions; this option does not create model
-aliases or change C header generation.
+from later fields. Each field retains its complete enum definition in the project.

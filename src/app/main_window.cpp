@@ -4311,12 +4311,13 @@ fieldRangeFromClipboard(
 
 } // namespace
 
-MainWindow::MainWindow(QWidget* parent)
+MainWindow::MainWindow(QWidget* parent, bool deskGridManaged)
     : QMainWindow(parent)
     , controller_(this)
+    , deskGridManaged_(deskGridManaged)
 {
     setStatusBar(WorkbenchControls::statusBar(this));
-    windowChrome_ = WorkbenchControls::installWindowChrome(this);
+    if (!deskGridManaged_) windowChrome_ = WorkbenchControls::installWindowChrome(this);
     buildUi();
     buildActions();
     connectSignals();
@@ -4330,7 +4331,12 @@ MainWindow::MainWindow(QWidget* parent)
     refreshProject();
     statusBar()->setSizeGripEnabled(false);
     statusBar()->showMessage(QStringLiteral("Open a .regmap.yaml project to begin"));
-    setAcceptDrops(true);
+    setAcceptDrops(!deskGridManaged_);
+    if (deskGridManaged_) {
+        newProjectAction_->setEnabled(false);
+        openProjectAction_->setEnabled(false);
+        recentProjectsMenu_->setEnabled(false);
+    }
     setWindowTitle(QStringLiteral("Csrio"));
 }
 
@@ -5643,33 +5649,6 @@ void MainWindow::buildUi()
     }
     externalDecisionBar_->setVisible(false);
     diffLayout->addWidget(externalDecisionBar_);
-    conflictBar_ = new QWidget(diffPanel);
-    conflictBar_->setObjectName(QStringLiteral("conflictBar"));
-    auto* conflictLayout = new QHBoxLayout(conflictBar_);
-    conflictLayout->setContentsMargins(
-        density.panelHeaderHorizontalPadding,
-        density.panelHeaderVerticalPadding,
-        density.panelHeaderHorizontalPadding,
-        density.panelHeaderVerticalPadding);
-    conflictSummaryLabel_ = WorkbenchControls::label(conflictBar_);
-    conflictSummaryLabel_->setObjectName(QStringLiteral("conflictSummaryLabel"));
-    conflictSummaryLabel_->setSizePolicy(
-        QSizePolicy::Ignored,
-        QSizePolicy::Preferred);
-    conflictLayout->addWidget(conflictSummaryLabel_, 1);
-    keepWorkbenchButton_ =
-        WorkbenchControls::pushButton(QStringLiteral("Keep Workbench changes"), conflictBar_);
-    keepWorkbenchButton_->setObjectName(QStringLiteral("keepWorkbenchButton"));
-    keepWorkbenchButton_->setToolTip(
-        QStringLiteral("Use Workbench values for every listed conflict, then synchronize."));
-    conflictLayout->addWidget(keepWorkbenchButton_);
-    useRtlButton_ = WorkbenchControls::pushButton(QStringLiteral("Use RTL changes"), conflictBar_);
-    useRtlButton_->setObjectName(QStringLiteral("useRtlButton"));
-    useRtlButton_->setToolTip(
-        QStringLiteral("Use RTL values for every listed conflict, then synchronize."));
-    conflictLayout->addWidget(useRtlButton_);
-    conflictBar_->setVisible(false);
-    diffLayout->addWidget(conflictBar_);
     diffLayout->addWidget(diffView_, 1);
     tabs_->addTab(diffPanel, QStringLiteral("Diff"));
     tabs_->setMinimumHeight(0);
@@ -5784,7 +5763,7 @@ void MainWindow::buildUi()
         "state", QStringLiteral("idle"));
     syncStateLabel_->setAccessibleName(
         QStringLiteral(
-            "RTL and generated output state"));
+            "Project and XLSX output state"));
     pageHeaderLayout->addWidget(
         syncStateLabel_);
 
@@ -5799,23 +5778,12 @@ void MainWindow::buildUi()
         density.standardControlHeight);
     generateButton_->setToolButtonStyle(
         Qt::ToolButtonTextOnly);
-    synchronizeButton_ =
-        WorkbenchControls::toolButton(pageHeader_);
-    synchronizeButton_->setObjectName(
-        QStringLiteral("synchronizeButton"));
-    synchronizeButton_->setText(
-        QStringLiteral("Sync RTL"));
-    synchronizeButton_->setMinimumWidth(86);
-    synchronizeButton_->setMinimumHeight(
-        density.primaryControlHeight);
-    synchronizeButton_->setToolButtonStyle(
-        Qt::ToolButtonTextOnly);
     saveSyncButton_ =
         WorkbenchControls::toolButton(pageHeader_);
     saveSyncButton_->setObjectName(
         QStringLiteral("saveSyncButton"));
     saveSyncButton_->setText(
-        QStringLiteral("Save & Sync"));
+        QStringLiteral("Save"));
     saveSyncButton_->setMinimumWidth(104);
     saveSyncButton_->setMinimumHeight(
         density.primaryControlHeight);
@@ -5823,8 +5791,6 @@ void MainWindow::buildUi()
         Qt::ToolButtonTextOnly);
     pageHeaderLayout->addWidget(
         generateButton_);
-    pageHeaderLayout->addWidget(
-        synchronizeButton_);
     pageHeaderLayout->addWidget(
         saveSyncButton_);
 
@@ -5920,7 +5886,7 @@ void MainWindow::buildActions()
         }
     });
 
-    saveAction_ = new QAction(QStringLiteral("Save && Sync"), this);
+    saveAction_ = new QAction(QStringLiteral("Save"), this);
     saveAction_->setObjectName(QStringLiteral("saveSyncAction"));
     saveAction_->setShortcut(QKeySequence::Save);
     saveAction_->setEnabled(false);
@@ -5933,10 +5899,10 @@ void MainWindow::buildActions()
     saveSyncButton_->setDefaultAction(
         saveAction_);
     saveSyncButton_->setText(
-        QStringLiteral("Save & Sync"));
+        QStringLiteral("Save"));
     saveSyncButton_->setAccessibleName(
         QStringLiteral(
-            "Save project and synchronize all outputs"));
+            "Save project and update the XLSX workbook"));
 
     openXlsxAction_ =
         new QAction(
@@ -5964,7 +5930,7 @@ void MainWindow::buildActions()
             return;
         }
         if (controller_.isDirty()) {
-            const std::size_t changeCount = controller_.changes().size();
+            const std::size_t changeCount = controller_.savedChanges().size();
             const QString changeSummary =
                 changeCount == 0
                     ? QStringLiteral("the unsaved Workbench edits")
@@ -5984,8 +5950,8 @@ void MainWindow::buildActions()
             dialog.setInformativeText(
                 QStringLiteral(
                     "The current Workbench model will be replaced by the saved "
-                    "project and managed RTL. Undo history for the discarded "
-                    "local edits will be cleared.\n\nUse Save & Sync first if "
+                    "project. Undo history for the discarded "
+                    "local edits will be cleared.\n\nUse Save first if "
                     "you need to keep these edits."));
             auto* reload = dialog.addButton(
                 QStringLiteral("Discard and Reload"),
@@ -6235,35 +6201,6 @@ void MainWindow::buildActions()
     generateButton_->setAccessibleName(
         QStringLiteral(
             "Generate read-only outputs"));
-
-    synchronizeAction_ = new QAction(QStringLiteral("Synchronize RTL"), this);
-    synchronizeAction_->setObjectName(
-        QStringLiteral(
-            "synchronizeAction"));
-    synchronizeAction_->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+S")));
-    synchronizeAction_->setEnabled(false);
-    connect(synchronizeAction_, &QAction::triggered, this, [this] {
-        if (!commitActiveEditor()) {
-            return;
-        }
-        controller_.synchronizeNow();
-    });
-    synchronizeButton_->setDefaultAction(
-        synchronizeAction_);
-    synchronizeButton_->setText(
-        QStringLiteral("Sync RTL"));
-    synchronizeButton_->setAccessibleName(
-        QStringLiteral(
-            "Synchronize managed RTL"));
-
-    useWorkbenchAction_ = new QAction(QStringLiteral("Resolve Conflicts Using Workbench"), this);
-    useWorkbenchAction_->setEnabled(false);
-    connect(useWorkbenchAction_, &QAction::triggered, this,
-            [this] { resolveConflictsWithConfirmation(false); });
-    useRtlAction_ = new QAction(QStringLiteral("Resolve Conflicts Using RTL"), this);
-    useRtlAction_->setEnabled(false);
-    connect(useRtlAction_, &QAction::triggered, this,
-            [this] { resolveConflictsWithConfirmation(true); });
 
     openSourceAction_ = new QAction(QStringLiteral("Open Source"), this);
     openSourceAction_->setShortcut(QKeySequence(QStringLiteral("Ctrl+L")));
@@ -6644,11 +6581,7 @@ void MainWindow::buildActions()
         });
 
     QMenu* projectMenu = WorkbenchControls::addMenu(menuBar(), QStringLiteral("Project"));
-    projectMenu->addAction(synchronizeAction_);
     projectMenu->addAction(generateAction_);
-    projectMenu->addSeparator();
-    projectMenu->addAction(useWorkbenchAction_);
-    projectMenu->addAction(useRtlAction_);
     projectMenu->addAction(openSourceAction_);
 
     QToolBar* toolbar = WorkbenchControls::toolBar(QStringLiteral("Project"), this);
@@ -6935,10 +6868,6 @@ void MainWindow::buildActions()
             }
             controller_.generateNow();
         });
-    connect(keepWorkbenchButton_, &QPushButton::clicked, this,
-            [this] { resolveConflictsWithConfirmation(false); });
-    connect(useRtlButton_, &QPushButton::clicked, this,
-            [this] { resolveConflictsWithConfirmation(true); });
 }
 
 void MainWindow::connectSignals()
@@ -7191,7 +7120,6 @@ void MainWindow::connectSignals()
             if (controller_.hasExternalProjectChange()) QTimer::singleShot(0,this,&MainWindow::adoptExternalRevisionIfClean);
         });
     const auto requestDiff = [this] { requestDerivedRefresh(false, true); };
-    connect(&controller_, &ProjectController::conflictsChanged, this, requestDiff);
     connect(&controller_, &ProjectController::comparisonChanged,
             this, requestDiff);
     connect(&controller_, &ProjectController::syncStatusChanged, this,
@@ -7199,8 +7127,8 @@ void MainWindow::connectSignals()
                 statusBar()->showMessage(text);
                 updateSyncPresentation(text);
                 WorkbenchControls::dismissMessage(centralWidget());
-                if (text == QStringLiteral("Project, managed RTL, and read-only outputs saved")) {
-                    WorkbenchControls::successMessage(centralWidget(), QStringLiteral("Saved"), text);
+                if (text == QStringLiteral("Project saved; generating XLSX")) {
+                    WorkbenchControls::successMessage(centralWidget(), QStringLiteral("Project saved"), text);
                 } else if (text.startsWith(QStringLiteral("Generated ")) &&
                            text.endsWith(QStringLiteral(" read-only artifact(s)"))) {
                     WorkbenchControls::successMessage(centralWidget(), QStringLiteral("Generated"), text);
@@ -8599,6 +8527,7 @@ bool MainWindow::eventFilter(
 void MainWindow::restoreUiState()
 {
     QSettings settings;
+    if (deskGridManaged_) settings.beginGroup(QStringLiteral("DeskGrid"));
     const QByteArray geometry =
         settings.value(
                     QString::fromLatin1(
@@ -8816,11 +8745,7 @@ void MainWindow::updateResponsiveLayout()
             compactLayout_ ? 96 : 112);
         syncStateLabel_->setFixedWidth(compactLayout_ ? 190 : 250);
         saveSyncButton_->setText(
-            QStringLiteral("Save + Sync"));
-        synchronizeButton_->setText(
-            compactLayout_
-                ? QStringLiteral("Sync")
-                : QStringLiteral("Sync RTL"));
+            QStringLiteral("Save"));
     }
     if (fieldPanel_ != nullptr) {
         if (enumOnlyEditorLayout_) {
@@ -8972,7 +8897,7 @@ void MainWindow::updateProjectHeader(
                 QStringLiteral("Dirty · %1")
                     .arg(
                         controller_
-                            .changes()
+                            .savedChanges()
                             .size()));
         } else {
             state =
@@ -9051,6 +8976,7 @@ void MainWindow::updateSelectedFieldSummary()
 void MainWindow::saveUiState() const
 {
     QSettings settings;
+    if (deskGridManaged_) settings.beginGroup(QStringLiteral("DeskGrid"));
     settings.setValue(
         QString::fromLatin1(mainWindowGeometrySettingsKey),
         saveGeometry());
@@ -9241,7 +9167,7 @@ void MainWindow::updateEditorPanelMode(
 MainWindow::UnsavedChoice MainWindow::promptUnsavedChanges(bool closing)
 {
     const QString changeSummary =
-        unsavedChangeSummary(controller_.changes().size());
+        unsavedChangeSummary(controller_.savedChanges().size());
 
     QString projectName =
         QFileInfo(fromPath(controller_.manifestPath())).fileName();
@@ -9263,14 +9189,12 @@ MainWindow::UnsavedChoice MainWindow::promptUnsavedChanges(bool closing)
     dialog.setInformativeText(
         closing
             ? QStringLiteral(
-                  "Save & Sync writes the current Workbench model, "
-                  "synchronizes managed RTL, and updates the read-only "
-                  "outputs.\n\nDiscard closes the application without "
+                  "Save writes the current Workbench model and updates the XLSX workbook.\n\nDiscard closes the application without "
                   "saving these local edits. Their Undo history is cleared, "
                   "and the edits cannot be recovered after the application "
                   "closes.")
             : QStringLiteral(
-                  "Save & Sync writes the current Workbench model before "
+                  "Save writes the current Workbench model before "
                   "the project changes.\n\nDiscard lets the selected project "
                   "replace this one without saving these local edits. If "
                   "replacement succeeds, their Undo history is cleared and "
@@ -9297,12 +9221,14 @@ MainWindow::UnsavedChoice MainWindow::promptUnsavedChanges(bool closing)
 
 bool MainWindow::confirmProjectReplacement()
 {
+    if (deskGridManaged_) return false;
     discardRecoveryAfterReplacement_ = false;
     discardedRecoveryProjectPath_.clear();
     if (!commitActiveEditor()) {
         return false;
     }
     if (!controller_.isDirty()) {
+        controller_.finishPendingWorkbookSave();
         return true;
     }
 
@@ -9311,12 +9237,13 @@ bool MainWindow::confirmProjectReplacement()
         statusBar()->showMessage(
             QStringLiteral(
                 "Project change cancelled · %1 kept")
-                .arg(unsavedChangeSummary(controller_.changes().size())),
+                .arg(unsavedChangeSummary(controller_.savedChanges().size())),
             7000);
         return false;
     }
     if (choice == UnsavedChoice::save) {
         controller_.save();
+        controller_.finishPendingWorkbookSave();
         return !controller_.isDirty();
     }
 
@@ -9489,7 +9416,7 @@ void MainWindow::promptRecoveryDraft()
                 "Independent draft and disk changes will be combined. "
                 "Choose which version wins only for the conflicting values. "
                 "The draft was saved at %1; no project file or read-only "
-                "output changes until Save & Sync.")
+                "output changes until Save.")
                 .arg(savedAt));
         restoreDiskConflicts =
             dialog.addButton(
@@ -9519,7 +9446,7 @@ void MainWindow::promptRecoveryDraft()
             QStringLiteral(
                 "The changes do not conflict and can be combined safely. "
                 "The draft was saved at %1; the project file and read-only "
-                "outputs remain unchanged until Save & Sync.")
+                "outputs remain unchanged until Save.")
                 .arg(savedAt));
         restoreDraft =
             dialog.addButton(
@@ -9541,7 +9468,7 @@ void MainWindow::promptRecoveryDraft()
                 "The project may have changed after this draft was saved "
                 "at %1. Restoring loads the complete draft into Workbench "
                 "and may replace newer disk values in the working model. "
-                "No file changes until Save & Sync.")
+                "No file changes until Save.")
                 .arg(savedAt));
         restoreDraft =
             dialog.addButton(
@@ -9559,7 +9486,7 @@ void MainWindow::promptRecoveryDraft()
             QStringLiteral(
                 "The draft was saved automatically at %1. Restoring changes "
                 "only the Workbench model; the project file and read-only "
-                "outputs remain unchanged until Save & Sync.")
+                "outputs remain unchanged until Save.")
                 .arg(savedAt));
         restoreDraft =
             dialog.addButton(
@@ -9596,7 +9523,7 @@ void MainWindow::promptRecoveryDraft()
         preview << QStringLiteral("CONFLICT: %1 / %2\n  Current: %3\n  Draft: %4\n  Base: %5\n")
             .arg(QString::fromStdString(conflict.objectName),
                  QString::fromStdString(conflict.property),
-                 QString::fromStdString(conflict.rtlValue.value_or("<absent>")),
+                 QString::fromStdString(conflict.diskValue.value_or("<absent>")),
                  QString::fromStdString(conflict.workbenchValue.value_or("<absent>")),
                  QString::fromStdString(conflict.baseValue.value_or("<absent>")));
     }
@@ -9626,7 +9553,7 @@ void MainWindow::promptRecoveryDraft()
         restoreDiskConflicts) {
         if (!controller_.restoreRecoveryDraft(
                 regmap::MergePreference::
-                    rtl, info->revision)) {
+                    disk, info->revision)) {
             QMessageBox::warning(
                 this,
                 QStringLiteral(
@@ -9739,7 +9666,6 @@ QJsonObject MainWindow::guiSession(const QJsonObject& parameters)
         const bool pending = disk != accepted;
         const bool editing = activeEditor();
         const bool modal = QApplication::activeModalWidget() != nullptr;
-        const bool synchronizationConflict = controller_.hasConflicts() || controller_.requiresInitialSyncChoice();
         const bool recovery = controller_.recoveryDraftAvailable();
         const QString selectedId = selectedObjectId();
         QJsonObject result{
@@ -9754,10 +9680,10 @@ QJsonObject MainWindow::guiSession(const QJsonObject& parameters)
             {QStringLiteral("dirty"), controller_.isDirty()},
             {QStringLiteral("active_editor"), editing},
             {QStringLiteral("modal"), modal},
-            {QStringLiteral("synchronization_conflict"), synchronizationConflict},
+            {QStringLiteral("synchronization_conflict"), false},
             {QStringLiteral("recovery_pending"), recovery},
             {QStringLiteral("pending"), pending},
-            {QStringLiteral("status"), !code.isEmpty() || controller_.isDirty() || editing || modal || synchronizationConflict || recovery ? QStringLiteral("conflict")
+            {QStringLiteral("status"), !code.isEmpty() || controller_.isDirty() || editing || modal || recovery ? QStringLiteral("conflict")
                 : pending ? QStringLiteral("pending") : QStringLiteral("ready")},
             {QStringLiteral("adopted"), adopted},
             {QStringLiteral("located"), located},
@@ -12306,8 +12232,7 @@ void MainWindow::refreshDiagnostics()
         resultsPanelAutoOpenedForProblems_) {
         resultsPanelAutoOpenedForProblems_ =
             false;
-        if (generatedOutputsNeedingRetry_ == 0 &&
-            controller_.conflicts().empty()) {
+        if (generatedOutputsNeedingRetry_ == 0) {
             resultsPanelRequested_ =
                 false;
         }
@@ -12358,7 +12283,7 @@ void MainWindow::refreshGenerated()
         QString failure;
         for (const auto& diagnostic : controller_.diagnostics()) {
             if (diagnostic.severity == regmap::DiagnosticSeverity::error &&
-                diagnostic.code == "RM4000" &&
+                (diagnostic.code == "RM4000" || diagnostic.code == "RM4100") &&
                 diagnostic.source.workbook.lexically_normal() == artifact.path.lexically_normal()) {
                 failure = fromUtf8(diagnostic.message);
                 break;
@@ -12369,6 +12294,8 @@ void MainWindow::refreshGenerated()
         if (!failure.isEmpty()) {
             status = QStringLiteral("Failed");
             ++retryCount;
+        } else if (artifact.binaryContent.empty() && controller_.generationPending()) {
+            status = modelDirty ? QStringLiteral("Out of date") : QStringLiteral("Generating");
         } else if (!information.exists()) {
             status = QStringLiteral("Missing");
             ++retryCount;
@@ -12386,7 +12313,7 @@ void MainWindow::refreshGenerated()
                 QStringLiteral("The generated file is missing; use Retry outputs."));
         } else if (status == QStringLiteral("Out of date")) {
             statusItem->setToolTip(
-                QStringLiteral("Save & Sync to update this output."));
+                QStringLiteral("Save to update this output."));
         } else if (status == QStringLiteral("Externally changed")) {
             statusItem->setToolTip(
                 QStringLiteral(
@@ -12397,15 +12324,15 @@ void MainWindow::refreshGenerated()
             status == QStringLiteral("Externally changed")) {
             statusItem->setForeground(
                 WorkbenchTheme::currentTokens()
-                    .rtlStale);
+                    .outputStale);
         } else if (status != QStringLiteral("Synchronized")) {
             statusItem->setForeground(
                 WorkbenchTheme::currentTokens()
-                    .rtlConflict);
+                    .outputError);
         } else {
             statusItem->setForeground(
                 WorkbenchTheme::currentTokens()
-                    .rtlSynced);
+                    .outputCurrent);
         }
         generatedModel_->appendRow(
             {kind, leftItem(fromPath(artifact.path)), statusItem,
@@ -12497,7 +12424,7 @@ void MainWindow::updateOpenXlsxAction()
             false);
         openXlsxAction_->setToolTip(
             QStringLiteral(
-                "XLSX output is missing. Use Save & Sync to create %1")
+                "XLSX output is missing. Use Save to create %1")
                 .arg(
                     QDir::
                         toNativeSeparators(
@@ -12594,7 +12521,7 @@ void MainWindow::openGeneratedXlsx()
         updateOpenXlsxAction();
         statusBar()->showMessage(
             QStringLiteral(
-                "XLSX output is unavailable; use Save & Sync to create it"),
+                "XLSX output is unavailable; use Save to create it"),
             6000);
         return;
     }
@@ -12643,26 +12570,13 @@ void MainWindow::refreshDiff()
          QStringLiteral("Name"), QStringLiteral("Stable ID"),
          QStringLiteral("Summary"), QStringLiteral("Source"),
          QStringLiteral("Origin"), QStringLiteral("Revision")});
-    std::set<QString> displayedChanges;
     const auto appendChanges =
-        [this, &displayedChanges](
+        [this](
             const std::vector<regmap::ModelChange>& changes,
             const QString& origin,
             const QString& originKey) {
             for (std::size_t index = 0; index < changes.size(); ++index) {
                 const auto& change = changes[index];
-                const QString identity =
-                    QStringLiteral("%1:%2:%3:%4")
-                        .arg(
-                            fromUtf8(regmap::toString(change.change)),
-                            fromUtf8(regmap::toString(change.objectKind)),
-                            fromUtf8(change.id),
-                            fromUtf8(change.summary));
-                if (originKey == QStringLiteral("rtl") &&
-                    displayedChanges.contains(identity)) {
-                    continue;
-                }
-                displayedChanges.insert(identity);
                 auto* kind =
                     item(fromUtf8(regmap::toString(change.change)));
                 kind->setData(static_cast<int>(index), rowIndexRole);
@@ -12717,43 +12631,6 @@ void MainWindow::refreshDiff()
     appendChanges(
         controller_.externalChanges(),
         QStringLiteral("Disk / CLI apply"), QStringLiteral("external"));
-    appendChanges(
-        controller_.changes(),
-        QStringLiteral("Managed RTL"), QStringLiteral("rtl"));
-    const auto displayValue = [](const std::optional<std::string>& value) {
-        return value ? fromUtf8(*value) : QStringLiteral("<absent>");
-    };
-    for (const auto& conflict : controller_.conflicts()) {
-        auto* kind = item(QStringLiteral("Conflict"));
-        kind->setData(-1, rowIndexRole);
-        kind->setData(QStringLiteral("conflict"), changeOriginRole);
-        kind->setData(fromUtf8(conflict.objectId), objectIdRole);
-        kind->setData(
-            QStringLiteral(
-                "conflict:%1:%2:%3")
-                .arg(
-                    fromUtf8(
-                        regmap::toString(
-                            conflict.objectKind)),
-                    fromUtf8(
-                        conflict.objectId),
-                    fromUtf8(
-                        conflict.property)),
-            resultKeyRole);
-        const QString summary =
-            QStringLiteral("%1: Workbench=%2; RTL=%3; Base=%4")
-                .arg(fromUtf8(conflict.property), displayValue(conflict.workbenchValue),
-                     displayValue(conflict.rtlValue), displayValue(conflict.baseValue));
-        diffModel_->appendRow({kind, item(fromUtf8(regmap::toString(conflict.objectKind))),
-                               item(fromUtf8(conflict.objectName)),
-                               item(fromUtf8(conflict.objectId)),
-                               leftItem(summary),
-                               leftItem(controller_.manifest() == nullptr
-                                            ? QString{}
-                                            : fromPath(controller_.manifest()->rtl.path.resolved)),
-                               leftItem(QStringLiteral("Managed RTL")),
-                               leftItem(QStringLiteral("—"))});
-    }
     diffView_->resizeColumnsToContents();
     diffView_->setColumnHidden(
         3, true);
@@ -12792,20 +12669,6 @@ void MainWindow::refreshDiff()
     }
     tabs_->setTabText(
         2, QStringLiteral("Diff (%1)").arg(diffModel_->rowCount()));
-    const std::size_t conflictCount = controller_.conflicts().size();
-    conflictBar_->setVisible(conflictCount > 0);
-    if (controller_.requiresInitialSyncChoice()) {
-        conflictSummaryLabel_->setText(
-            QStringLiteral("No synchronization baseline exists and Workbench differs from RTL. "
-                           "Choose one complete source. No file has been overwritten."));
-    } else {
-        conflictSummaryLabel_->setText(
-            QStringLiteral("%1 RTL conflict(s) require a choice. No file is overwritten yet.")
-                .arg(conflictCount));
-    }
-    if (conflictCount > 0) {
-        resultsPanelRequested_ = true;
-    }
     const bool firstExternalPresentation =
         controller_.hasExternalProjectChange() &&
         controller_.externalChangeGeneration() != 0 &&
@@ -12817,7 +12680,7 @@ void MainWindow::refreshDiff()
     }
     updateBottomPanelVisibility();
     // A newly populated Diff tab may still be hidden until visibility is updated.
-    if (conflictCount > 0 || firstExternalPresentation) {
+    if (firstExternalPresentation) {
         tabs_->setCurrentIndex(2);
     }
     if (firstExternalPresentation) {
@@ -12882,12 +12745,8 @@ void MainWindow::updateExternalDecisionBar()
     externalDecisionStatusLabel_->setText(status);
     const bool invalid = status.contains(
         QStringLiteral("invalid"), Qt::CaseInsensitive);
-    const bool blocked = controller_.hasConflicts() ||
-        controller_.requiresInitialSyncChoice();
     externalDecisionStatusLabel_->setProperty(
-        "state", invalid ? QStringLiteral("error")
-                          : blocked ? QStringLiteral("warning")
-                                    : QStringLiteral("pending"));
+        "state", invalid ? QStringLiteral("error") : QStringLiteral("pending"));
     externalDecisionStatusLabel_->style()->unpolish(
         externalDecisionStatusLabel_);
     externalDecisionStatusLabel_->style()->polish(
@@ -12896,10 +12755,10 @@ void MainWindow::updateExternalDecisionBar()
     const bool hasSelection = !selectedExternalChangeIds().empty();
     previewExternalButton_->setEnabled(hasSelection && !invalid);
     acceptExternalButton_->setEnabled(
-        hasSelection && !invalid && !blocked);
+        hasSelection && !invalid);
     rejectExternalButton_->setEnabled(hasSelection && !invalid);
     acceptAllExternalButton_->setEnabled(
-        hasChanges && !invalid && !blocked);
+        hasChanges && !invalid);
     rejectAllExternalButton_->setEnabled(hasChanges && !invalid);
 }
 
@@ -13296,8 +13155,6 @@ void MainWindow::activateDiffIndex(
         changes = &controller_.savedChanges();
     } else if (origin == QStringLiteral("external")) {
         changes = &controller_.externalChanges();
-    } else if (origin == QStringLiteral("rtl")) {
-        changes = &controller_.changes();
     }
     if (changeIndex >= 0 &&
         changes != nullptr &&
@@ -13620,10 +13477,6 @@ void MainWindow::showDiffContextMenu(
             QStringLiteral("Reject All External Changes"));
         rejectAllExternal->setObjectName(
             QStringLiteral("rejectAllExternalContextAction"));
-        const bool acceptEnabled = !controller_.hasConflicts() &&
-            !controller_.requiresInitialSyncChoice();
-        acceptExternal->setEnabled(acceptEnabled);
-        acceptAllExternal->setEnabled(acceptEnabled);
     }
     menu.addSeparator();
     menu.addAction(copyAction_);
@@ -13818,9 +13671,6 @@ void MainWindow::updateSyncPresentation(const QString& message)
                 "conflict");
         text = QStringLiteral(
             "Disk changed · save paused");
-    } else if (controller_.hasConflicts()) {
-        state = QStringLiteral("conflict");
-        text = QStringLiteral("Conflict · %1").arg(controller_.conflicts().size());
     } else if (controller_.generationPending() && !controller_.isDirty()) {
         state = QStringLiteral("busy");
         text = QStringLiteral("Saved · generating outputs…");
@@ -13837,7 +13687,7 @@ void MainWindow::updateSyncPresentation(const QString& message)
     } else if (controller_.hasProjectErrors()) {
         state = QStringLiteral("blocked");
         if (controller_.isDirty()) {
-            const std::size_t changeCount = controller_.changes().size();
+            const std::size_t changeCount = controller_.savedChanges().size();
             text = changeCount == 0
                 ? QStringLiteral("Blocked · unsaved changes")
                 : QStringLiteral("Blocked · %1")
@@ -13852,7 +13702,7 @@ void MainWindow::updateSyncPresentation(const QString& message)
         state = QStringLiteral("dirty");
         text = QStringLiteral("Unsaved · %1%2")
                    .arg(quantityLabel(
-                       controller_.changes().size(),
+                       controller_.savedChanges().size(),
                        QStringLiteral("change"),
                        QStringLiteral("changes")))
                    .arg(
@@ -13886,7 +13736,7 @@ void MainWindow::updateSyncPresentation(const QString& message)
                 hasExternalProjectChange()
             ? QStringLiteral(
                   "The project file changed outside Workbench. "
-                  "Save & Sync will ask whether to reload the disk "
+                  "Save will ask whether to reload the disk "
                   "version or explicitly overwrite it.")
             : generatedOutputsNeedingRetry_ > 0 &&
                 !controller_.isDirty() && !outputFailure
@@ -13987,7 +13837,7 @@ void MainWindow::updateRecoveryPresentation(
         toolTip = message;
     }
     toolTip += QStringLiteral(
-        "\nThis is only a crash backup; the project is not saved until Save & Sync completes.");
+        "\nThis is only a crash backup; the project is not saved until Save completes.");
 
     recoveryStateLabel_->setText(text);
     recoveryStateLabel_->setToolTip(
@@ -14048,7 +13898,7 @@ void MainWindow::resolveExternalProjectSaveConflict()
     if (controller_.isDirty()) {
         impact.prepend(
             unsavedChangeSummary(
-                controller_.changes().size()) +
+                controller_.savedChanges().size()) +
             QStringLiteral(
                 " are still retained in Workbench. "));
     }
@@ -14103,100 +13953,6 @@ void MainWindow::resolveExternalProjectSaveConflict()
         7000);
 }
 
-void MainWindow::resolveConflictsWithConfirmation(bool useRtl)
-{
-    if (!commitActiveEditor() || !controller_.hasConflicts()) {
-        return;
-    }
-
-    const bool initialChoice = controller_.requiresInitialSyncChoice();
-    const std::size_t impactCount =
-        initialChoice
-            ? std::max<std::size_t>(controller_.changes().size(), 1)
-            : controller_.conflicts().size();
-    QMessageBox dialog(this);
-    dialog.setIcon(QMessageBox::Warning);
-    dialog.setWindowTitle(
-        initialChoice
-            ? QStringLiteral("Choose Initial Synchronization Source")
-            : QStringLiteral("Resolve RTL Conflicts"));
-
-    if (initialChoice) {
-        dialog.setText(
-            useRtl
-                ? QStringLiteral(
-                      "Use the complete managed RTL model as the initial "
-                      "synchronization source?")
-                : QStringLiteral(
-                      "Use the complete Workbench model as the initial "
-                      "synchronization source?"));
-        dialog.setInformativeText(
-            useRtl
-                ? QStringLiteral(
-                      "This resolves %1 detected model difference(s). The "
-                      "current Workbench model and project file will be replaced "
-                      "from managed RTL, then the synchronization baseline and "
-                      "read-only outputs will be created.\n\nNo file is changed "
-                      "if you cancel.")
-                      .arg(impactCount)
-                : QStringLiteral(
-                      "This resolves %1 detected model difference(s). The "
-                      "managed RTL region will be replaced from Workbench, then "
-                      "the project file, synchronization baseline, and read-only "
-                      "outputs will be updated.\n\nNo file is changed if you "
-                      "cancel.")
-                      .arg(impactCount));
-    } else {
-        dialog.setText(
-            QStringLiteral("Resolve %1 RTL conflict(s) using %2 values?")
-                .arg(impactCount)
-                .arg(useRtl ? QStringLiteral("RTL")
-                            : QStringLiteral("Workbench")));
-        dialog.setInformativeText(
-            useRtl
-                ? QStringLiteral(
-                      "The current Workbench value for every listed conflict "
-                      "will be replaced by its RTL value. Non-conflicting "
-                      "Workbench edits remain merged. The project, managed RTL, "
-                      "baseline, and outputs will then be saved.\n\nNo file is "
-                      "changed if you cancel.")
-                : QStringLiteral(
-                      "The managed RTL value for every listed conflict will be "
-                      "replaced by its Workbench value. Non-conflicting RTL "
-                      "edits remain merged. The project, managed RTL, baseline, "
-                      "and outputs will then be saved.\n\nNo file is changed if "
-                      "you cancel."));
-    }
-
-    auto* resolve = dialog.addButton(
-        initialChoice
-            ? (useRtl ? QStringLiteral("Use complete RTL")
-                      : QStringLiteral("Use complete Workbench"))
-            : (useRtl ? QStringLiteral("Use RTL values")
-                      : QStringLiteral("Use Workbench values")),
-        QMessageBox::DestructiveRole);
-    resolve->setObjectName(QStringLiteral("confirmConflictResolutionButton"));
-    auto* cancel = dialog.addButton(QMessageBox::Cancel);
-    dialog.setDefaultButton(cancel);
-    dialog.setEscapeButton(cancel);
-    dialog.exec();
-    if (dialog.clickedButton() != resolve) {
-        statusBar()->showMessage(
-            initialChoice
-                ? QStringLiteral(
-                      "Initial synchronization choice cancelled · no file changed")
-                : QStringLiteral(
-                      "Conflict resolution cancelled · no file changed"),
-            7000);
-        return;
-    }
-
-    if (useRtl) {
-        controller_.useRtlForConflicts();
-    } else {
-        controller_.useWorkbenchForConflicts();
-    }
-}
 
 void MainWindow::applyRegisterColumnVisibility()
 {
@@ -26997,14 +26753,11 @@ void MainWindow::updateEditActions()
     saveAction_->setToolTip(
         controller_.hasExternalProjectChange()
             ? QStringLiteral(
-                  "The project changed on disk. Save & Sync will ask "
+                  "The project changed on disk. Save will ask "
                   "which version to keep before writing.")
             : QStringLiteral(
                   "Save the Workbench model and refresh read-only outputs."));
-    synchronizeAction_->setEnabled(hasWorkspace);
     duplicateAction_->setEnabled(hasWorkspace);
-    useWorkbenchAction_->setEnabled(controller_.hasConflicts());
-    useRtlAction_->setEnabled(controller_.hasConflicts());
     undoAction_->setEnabled(controller_.canUndo());
     undoAction_->setToolTip(controller_.historyTrimCount() > 0
         ? QStringLiteral("Undo the latest edit. Oldest history was discarded to keep undo storage bounded.")
@@ -28186,8 +27939,10 @@ void MainWindow::closeEvent(QCloseEvent* event)
         return;
     }
     if (!controller_.isDirty()) {
+        controller_.finishPendingWorkbookSave();
         saveUiState();
         event->accept();
+        emit closeAccepted();
         return;
     }
 
@@ -28196,13 +27951,14 @@ void MainWindow::closeEvent(QCloseEvent* event)
         statusBar()->showMessage(
             QStringLiteral(
                 "Close cancelled · %1 kept")
-                .arg(unsavedChangeSummary(controller_.changes().size())),
+                .arg(unsavedChangeSummary(controller_.savedChanges().size())),
             7000);
         event->ignore();
         return;
     }
     if (choice == UnsavedChoice::save) {
         controller_.save();
+        controller_.finishPendingWorkbookSave();
         if (controller_.isDirty()) {
             event->ignore();
             return;
@@ -28213,6 +27969,7 @@ void MainWindow::closeEvent(QCloseEvent* event)
 
     saveUiState();
     event->accept();
+    emit closeAccepted();
 }
 
 void MainWindow::selectRegister(const std::string& id)

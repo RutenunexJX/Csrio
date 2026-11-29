@@ -19,10 +19,7 @@ using GenerationObserver = std::function<void(std::string_view stage, double mil
 struct GeneratedArtifact {
     GenerationTargetKind kind {GenerationTargetKind::xlsx};
     std::filesystem::path path;
-    std::string content;
     std::vector<std::uint8_t> binaryContent;
-
-    [[nodiscard]] bool isBinary() const noexcept { return !binaryContent.empty(); }
 };
 
 struct GenerationResult {

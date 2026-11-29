@@ -5,6 +5,31 @@
 namespace regmap::workbench {
 namespace {
 
+StartupOptions deskGridOptions(const QStringList& arguments)
+{
+    StartupOptions result;
+    result.startSuiteRuntime = false;
+    result.deskGridEndpoint = arguments.value(1);
+    result.projectPath = arguments.value(2);
+    bool hasLocator = false;
+    if (result.deskGridEndpoint.trimmed().isEmpty() || result.projectPath.trimmed().isEmpty())
+        result.error = QStringLiteral("--deskgrid-session requires an endpoint and an existing project file.");
+    for (qsizetype i = 3; i < arguments.size() && result.error.isEmpty(); ++i) {
+        const auto option = arguments.at(i);
+        if (option == "--deskgrid-locator" && !hasLocator && i + 1 < arguments.size()) {
+            result.deskGridLocator = arguments.at(++i);
+            hasLocator = true;
+        } else if (option == "--profile-dir" && result.profileDirectory.isEmpty() &&
+                   i + 1 < arguments.size() && !arguments.at(i + 1).trimmed().isEmpty()) {
+            result.profileDirectory = arguments.at(++i);
+        } else {
+            result.error = QStringLiteral("Invalid or repeated DeskGrid startup option '%1'.").arg(option);
+        }
+    }
+    if (!result.error.isEmpty()) result.action = StartupAction::error;
+    return result;
+}
+
 [[nodiscard]] StartupOptions
 startupError(QString message)
 {
@@ -21,6 +46,8 @@ startupError(QString message)
 StartupOptions parseStartupOptions(
     const QStringList& arguments)
 {
+    if (arguments.value(0) == QStringLiteral("--deskgrid-session"))
+        return deskGridOptions(arguments);
     for (const QString& token :
          arguments) {
         if (token ==
@@ -215,6 +242,7 @@ QString startupUsage()
         "Usage:\n"
         "  Csrio [project.regmap.yaml]\n"
         "  Csrio --project <project.regmap.yaml> [--select <stable-id>]\n"
+        "  Csrio --deskgrid-session <endpoint> <project> [--deskgrid-locator <JSON>]\n"
         "\n"
         "Options:\n"
         "      --profile-dir <dir> Use isolated INI preferences in this directory.\n"

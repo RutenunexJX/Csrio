@@ -106,7 +106,7 @@ void MainWindow::adoptExternalRevisionIfClean()
 {
     if (pendingGuiCommit_ || !controller_.hasExternalProjectChange() || !controller_.workspace() ||
         controller_.isDirty() || hasActiveGuiEditor() || QApplication::activeModalWidget() ||
-        controller_.hasConflicts() || controller_.requiresInitialSyncChoice() || controller_.recoveryDraftAvailable()) return;
+        controller_.recoveryDraftAvailable()) return;
     const auto revision = controller_.diskRevision();
     if (revision.isEmpty() || revision == blockedAutoRevision_) return;
     QString reason;
@@ -154,8 +154,8 @@ QJsonObject MainWindow::guiCommit(const QJsonObject& parameters)
         if (QApplication::activeModalWidget()) return fail("modal","A modal dialog is active.");
         if (hasActiveGuiEditor()) return fail("active_editor","An uncommitted editor is active.");
         if (controller_.isDirty()) return fail("dirty","Local Workbench edits were retained.");
-        if (controller_.hasConflicts() || controller_.requiresInitialSyncChoice() || controller_.recoveryDraftAvailable())
-            return fail("pending_conflict","Resolve synchronization conflicts or recovery drafts first.");
+        if (controller_.recoveryDraftAvailable())
+            return fail("pending_conflict","Resolve the recovery draft first.");
         return result;
     };
     if (phase == "begin") {

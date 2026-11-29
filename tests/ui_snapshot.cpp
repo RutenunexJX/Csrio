@@ -589,8 +589,6 @@ int main(int argumentCount, char* arguments[])
                         QStringLiteral(
                             "generateButton"),
                         QStringLiteral(
-                            "synchronizeButton"),
-                        QStringLiteral(
                             "saveSyncButton")};
                     QList<QRect> occupied;
                     for (const QString& objectName :

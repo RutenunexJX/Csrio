@@ -1,12 +1,8 @@
 #include "cli_app.hpp"
-#include "cli_runtime.hpp"
 
 #include <QCoreApplication>
-#include <QGuiApplication>
 #include <QStringConverter>
 #include <QTextStream>
-
-#include <memory>
 
 #ifdef Q_OS_WIN
 #include <fcntl.h>
@@ -17,8 +13,7 @@
 
 int main(int argc, char** argv)
 {
-    // QGuiApplication consumes --session as a Qt option. Preserve the CLI's
-    // original arguments, including Unicode Windows paths, before constructing it.
+    // Preserve the original arguments, including Unicode paths on Windows.
     QStringList arguments;
 #ifdef Q_OS_WIN
     int nativeCount = 0;
@@ -45,38 +40,11 @@ int main(int argc, char** argv)
             _fileno(stderr),
             _O_BINARY));
 #endif
-    const bool requiresGui =
-        regmap::cli::commandRequiresGuiApplication(
-            argc,
-            argv);
-#if !defined(Q_OS_MACOS) && !defined(Q_OS_WIN)
-    if (requiresGui &&
-        qEnvironmentVariableIsEmpty(
-            "QT_QPA_PLATFORM") &&
-        qEnvironmentVariableIsEmpty(
-            "DISPLAY") &&
-        qEnvironmentVariableIsEmpty(
-            "WAYLAND_DISPLAY")) {
-        qputenv(
-            "QT_QPA_PLATFORM",
-            QByteArrayLiteral("offscreen"));
-    }
-#endif
-    std::unique_ptr<QCoreApplication> application;
-    if (requiresGui) {
-        application =
-            std::make_unique<QGuiApplication>(
-                argc,
-                argv);
-    } else {
-        application =
-            std::make_unique<QCoreApplication>(
-                argc,
-                argv);
-    }
-    application->setApplicationName(
+    // Workbook rendering and font handling run in the isolated offscreen renderer.
+    QCoreApplication application(argc, argv);
+    application.setApplicationName(
         QStringLiteral("regmapc"));
-    application->setApplicationVersion(
+    application.setApplicationVersion(
         QString::fromLatin1(
             regmap::cli::cliVersion.data(),
             static_cast<qsizetype>(

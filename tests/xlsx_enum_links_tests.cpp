@@ -3,7 +3,6 @@
 #include "workbench_theme.hpp"
 #include "regmap/core/project.hpp"
 #include "regmap/core/serialization.hpp"
-#include "regmap/core/rtl_sync.hpp"
 #include "regmap/core/validation.hpp"
 #include "regmap/core/xlsx_export.hpp"
 
@@ -84,12 +83,11 @@ QStringList layoutDescriptions()
 }
 struct Fixture {
     QTemporaryDir directory;
-    QString path, xlsx, header;
+    QString path, xlsx;
     explicit Fixture(bool ambiguous, bool layout = false)
     {
         path = directory.filePath("project.regmap.yaml");
         xlsx = directory.filePath("out/map.xlsx");
-        header = directory.filePath("out/map.h");
         Workspace workspace;
         workspace.id = "workspace";
         workspace.name = "Enum link acceptance";
@@ -143,22 +141,13 @@ struct Fixture {
         manifest.manifestPath = workspace.manifestPath;
         manifest.workspaceId = workspace.id;
         manifest.workspaceName = workspace.name;
-        manifest.rtl.path.declared = "rtl/map.sv";
-        manifest.rtl.path.resolved = std::filesystem::path(directory.filePath("rtl/map.sv").toStdWString());
-        manifest.rtl.moduleName = "enum_links";
         manifest.outputDirectory.declared = "out";
         manifest.outputDirectory.resolved = std::filesystem::path(directory.filePath("out").toStdWString());
-        for (const auto& [kind, name] : std::vector<std::pair<GenerationTargetKind, std::string>>{
-                 {GenerationTargetKind::xlsx,"map.xlsx"}, {GenerationTargetKind::markdown,"map.md"},
-                 {GenerationTargetKind::cHeader,"map.h"}}) {
-            GenerationTargetConfig target;
-            target.kind = kind;
-            target.path.declared = name;
-            target.path.resolved = manifest.outputDirectory.resolved / name;
-            manifest.targets.push_back(target);
-        }
-        if (!saveProjectFile(manifest, workspace).empty() ||
-            !writeManagedRtl(manifest.rtl.path.resolved, manifest.rtl.moduleName, workspace).empty())
+        GenerationTargetConfig target;
+        target.path.declared = "map.xlsx";
+        target.path.resolved = manifest.outputDirectory.resolved / target.path.declared;
+        manifest.targets.push_back(std::move(target));
+        if (!saveProjectFile(manifest, workspace).empty())
             qFatal("Cannot create isolated enum-link fixture");
     }
     ~Fixture()
@@ -330,13 +319,12 @@ void XlsxEnumLinksTests::exportsNamedLinksThroughCliAndGui()
     Fixture fixture(ambiguous);
     const auto generated = cli({"generate",fixture.path});
     QVERIFY2(generated.code == 0, generated.bytes.constData());
-    const auto fullWorkbook = read(fixture.xlsx), header = read(fixture.header);
+    const auto fullWorkbook = read(fixture.xlsx);
     const auto originalFields = cli({"get",fixture.path,"reg-0"}).root.value("result").toObject().value("fields");
     const auto compact = fixture.setMode("consecutive");
     QVERIFY2(compact.code == 0, compact.bytes.constData());
     const auto cliWorkbook = read(fixture.xlsx);
     QVERIFY(cliWorkbook != fullWorkbook);
-    QCOMPARE(read(fixture.header), header);
     QCOMPARE(cli({"get",fixture.path,"reg-0"}).root.value("result").toObject().value("fields"), originalFields);
 
     QXlsx::Document book(fixture.xlsx);
@@ -376,17 +364,15 @@ void XlsxEnumLinksTests::exportsNamedLinksThroughCliAndGui()
         ProjectController controller;
         QVERIFY(controller.openProject(fixture.path));
         QVERIFY(!controller.hasProjectErrors());
-        QVERIFY(!controller.hasConflicts());
+        QVERIFY(!controller.hasProjectErrors());
         controller.generateNow();
         QTRY_VERIFY_WITH_TIMEOUT(!controller.generationPending(), 30000);
         QVERIFY(!controller.hasProjectErrors());
         QCOMPARE(read(fixture.xlsx), cliWorkbook);
-        QCOMPARE(read(fixture.header), header);
     }
     const auto restored = fixture.setMode("full");
     QVERIFY2(restored.code == 0, restored.bytes.constData());
     QCOMPARE(read(fixture.xlsx), fullWorkbook);
-    QCOMPARE(read(fixture.header), header);
     QCOMPARE(cli({"get",fixture.path,"reg-0"}).root.value("result").toObject().value("fields"), originalFields);
 }
 
@@ -403,12 +389,10 @@ void XlsxEnumLinksTests::laysOutLongContentThroughCliAndGui()
     Fixture fixture(false, true);
     const auto generated = cli({"generate", fixture.path});
     QVERIFY2(generated.code == 0, generated.bytes.constData());
-    const auto header = read(fixture.header);
     const auto fields = cli({"get",fixture.path,"reg-0"}).root.value("result").toObject().value("fields");
     const auto result = fixture.setMode(mode);
     QVERIFY2(result.code == 0, result.bytes.constData());
     const auto cliWorkbook = read(fixture.xlsx);
-    QCOMPARE(read(fixture.header), header);
     QCOMPARE(cli({"get",fixture.path,"reg-0"}).root.value("result").toObject().value("fields"), fields);
     QXlsx::Document book(fixture.xlsx);
     QVERIFY(book.selectSheet(book.sheetNames().at(1)));
@@ -475,7 +459,6 @@ void XlsxEnumLinksTests::laysOutLongContentThroughCliAndGui()
     QTRY_VERIFY_WITH_TIMEOUT(!controller.generationPending(), 30000);
     QVERIFY(!controller.hasProjectErrors());
     QCOMPARE(read(fixture.xlsx), cliWorkbook);
-    QCOMPARE(read(fixture.header), header);
 }
 
 void XlsxEnumLinksTests::comparesWindowAndOffscreenExports()
@@ -496,7 +479,7 @@ void XlsxEnumLinksTests::comparesWindowAndOffscreenExports()
     auto* controller = window.findChild<ProjectController*>();
     QVERIFY(controller);
     QVERIFY(!controller->hasProjectErrors());
-    QVERIFY(!controller->hasConflicts());
+    QVERIFY(!controller->hasProjectErrors());
     QTRY_VERIFY_WITH_TIMEOUT(!controller->generationPending(), 30000);
     // Exercise the production window action and require a newly written output.
     QVERIFY(QFile::setPermissions(fixture.xlsx, QFileDevice::ReadOwner | QFileDevice::WriteOwner));

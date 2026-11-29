@@ -70,8 +70,7 @@ protected:
     void paintEvent(QPaintEvent* event) override
     {
         Control::paintEvent(event);
-        const bool primary = this->objectName() == QStringLiteral("saveSyncButton")
-            || this->objectName() == QStringLiteral("synchronizeButton");
+        const bool primary = this->objectName() == QStringLiteral("saveSyncButton");
         if (!this->isEnabled() || !this->hasFocus()) return;
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
@@ -275,8 +274,7 @@ QToolButton* toolButton(QWidget* parent)
         button->setBorderRadius(WorkbenchTheme::metrics().smallRadius);
         button->setIsTransparent(false);
         QObject::connect(button, &QObject::objectNameChanged, button, [button](const QString& name) {
-            button->setProperty("ElaPrimary", name == QStringLiteral("saveSyncButton")
-                                                || name == QStringLiteral("synchronizeButton"));
+            button->setProperty("ElaPrimary", name == QStringLiteral("saveSyncButton"));
             button->update();
         });
         QObject::connect(button, &QToolButton::toggled, button, &ElaToolButton::setIsSelected);

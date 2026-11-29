@@ -33,10 +33,9 @@ QString revision(const QString& path) { return call({"summary",path}).root.value
 QJsonObject set(const QString& id,const QString& key,const QJsonValue& value) { return {{"op","set"},{"id",id},{"property",key},{"value",value}}; }
 struct Fixture {
     QTemporaryDir directory;
-    QString path, markdown, header, xlsx;
+    QString path, xlsx;
     Fixture() {
-        path=directory.filePath("project.regmap.yaml"); markdown=directory.filePath("out/map.md");
-        header=directory.filePath("out/map.h"); xlsx=directory.filePath("out/map.xlsx");
+        path = directory.filePath("project.regmap.yaml"); xlsx = directory.filePath("out/map.xlsx");
         Workspace workspace; workspace.id="workspace"; workspace.name="CLI enhancements";
         workspace.manifestPath=std::filesystem::path(path.toStdWString());
         for (const auto* suffix : {"a","b"}) {
@@ -58,12 +57,11 @@ struct Fixture {
             block.registers={reg,status}; page.blocks={block}; workspace.addressSpaces.push_back(page);
         }
         ProjectManifest manifest; manifest.manifestPath=workspace.manifestPath; manifest.workspaceId=workspace.id; manifest.workspaceName=workspace.name;
-        manifest.rtl.path.declared="rtl/map.sv"; manifest.rtl.path.resolved=std::filesystem::path(directory.filePath("rtl/map.sv").toStdWString()); manifest.rtl.moduleName="map";
         manifest.outputDirectory.declared="out"; manifest.outputDirectory.resolved=std::filesystem::path(directory.filePath("out").toStdWString());
-        for(const auto& [kind,name] : std::vector<std::pair<GenerationTargetKind,std::string>>{
-            {GenerationTargetKind::xlsx,"map.xlsx"},{GenerationTargetKind::markdown,"map.md"},{GenerationTargetKind::cHeader,"map.h"}}) {
-            GenerationTargetConfig target; target.kind=kind; target.path.declared=name; target.path.resolved=manifest.outputDirectory.resolved/name; manifest.targets.push_back(target);
-        }
+        GenerationTargetConfig target;
+        target.path.declared = "map.xlsx";
+        target.path.resolved = manifest.outputDirectory.resolved / target.path.declared;
+        manifest.targets.push_back(std::move(target));
         const auto errors=saveProjectFile(manifest,workspace);
         if(!errors.empty()) qFatal("Fixture save failed");
     }
@@ -398,15 +396,16 @@ void CliEnhancementsTests::validatesScopedRulesAndExceptions()
 }
 void CliEnhancementsTests::defersAndSelectsOutputsWithRevisionGuards()
 {
-    Fixture f;QCOMPARE(call({"generate",f.path}).code,0);const auto md=read(f.markdown), h=read(f.header), x=read(f.xlsx);const auto previous=revision(f.path);
+    Fixture f; QCOMPARE(call({"generate",f.path}).code,0);
+    const auto x=read(f.xlsx); const auto previous=revision(f.path);
     const auto saved=f.apply({set("version-a","description","changed")},{"--defer-generation","--stats"});
     QCOMPARE(saved.code,0);QVERIFY(saved.result().value("saved").toBool());QCOMPARE(saved.result().value("generation_state").toString(),"deferred");
-    QVERIFY(saved.result().value("outputs_current").isNull());QCOMPARE(saved.result().value("pending_outputs").toArray().size(),3);
-    QCOMPARE(read(f.markdown),md);QCOMPARE(read(f.header),h);QCOMPARE(read(f.xlsx),x);
-    QCOMPARE(call({"generate",f.path,"--expect",previous}).code,3);QCOMPARE(read(f.markdown),md);
-    const auto partial=f.apply({set("version-a","description","changed again")},{"--target","markdown"});
-    QCOMPARE(partial.code,0);QCOMPARE(partial.result().value("generation_state").toString(),"partial");
-    QCOMPARE(partial.result().value("pending_outputs").toArray().size(),2);QVERIFY(read(f.markdown)!=md);QCOMPARE(read(f.xlsx),x);
+    QVERIFY(saved.result().value("outputs_current").isNull());QCOMPARE(saved.result().value("pending_outputs").toArray().size(),1);
+    QCOMPARE(read(f.xlsx),x);
+    QCOMPARE(call({"generate",f.path,"--expect",previous}).code,3); QCOMPARE(read(f.xlsx),x);
+    const auto selected=f.apply({set("version-a","description","changed again")},{"--target","xlsx"});
+    QCOMPARE(selected.code,0); QVERIFY(selected.result().value("pending_outputs").toArray().isEmpty());
+    QVERIFY(read(f.xlsx)!=x);
     QCOMPARE(call({"generate",f.path,"--expect",revision(f.path)}).code,0);
     QCOMPARE(call({"status",f.path,"--require-current"}).code,0);
     QCOMPARE(f.apply({}, {"--defer-generation","--target","xlsx"}).code,2);
@@ -415,29 +414,32 @@ void CliEnhancementsTests::reordersDocumentsAndPreservesHistory()
 {
     Fixture f;const auto base=openProject(std::filesystem::path(f.path.toStdWString()));QVERIFY(base.workspace);
     const QJsonObject reorder{{"op","reorder"},{"id","status-a"},{"before_id","version-a"}};
-    QCOMPARE(f.apply({reorder},{"--target","markdown"}).code,0);
+    QCOMPARE(f.apply({reorder},{"--target","xlsx"}).code,0);
     const auto after=openProject(std::filesystem::path(f.path.toStdWString()));QVERIFY(after.workspace);
     const auto* status=findRegister(*after.workspace,"status-a");QVERIFY(status);QCOMPARE(status->offset,std::uint64_t(4));QVERIFY(status->addressFixed);
     QCOMPARE(documentRegisters(after.workspace->addressSpaces[0].blocks[0])[0]->id,std::string("status-a"));
-    const auto markdown=read(f.markdown);QVERIFY(markdown.indexOf("#### STATUS")<markdown.indexOf("#### VERSION"));
+    QXlsx::Document book(f.xlsx);
+    QVERIFY(book.selectSheet("Page_a"));
+    QStringList names;
+    for (int row=1; row<=book.dimension().lastRow(); ++row) names << book.read(row,3).toString();
+    QVERIFY(names.contains("STATUS")); QVERIFY(names.indexOf("STATUS") < names.indexOf("VERSION"));
     const auto restored=parseWorkspaceState(serializeWorkspaceState(*after.workspace));QVERIFY(restored.workspace);
     QVERIFY(diffWorkspaces(*after.workspace,*restored.workspace).empty());
     WorkspaceStore store(*base.workspace);QVERIFY(store.transact("Reorder",[&](Workspace& workspace){workspace=*after.workspace;}));
     QVERIFY(store.undo());QVERIFY(!findRegister(*store.workspace(),"status-a")->displayOrder);
     QVERIFY(store.redo());QCOMPARE(findRegister(*store.workspace(),"status-a")->displayOrder,std::optional<std::uint64_t>(0));
-    auto rtl=*base.workspace;findRegister(rtl,"version-a")->description="RTL description";
-    const auto merged=mergeWorkspaces(*base.workspace,*after.workspace,rtl);QVERIFY(merged.merged);
+    auto disk=*base.workspace;findRegister(disk,"version-a")->description="Disk description";
+    const auto merged=mergeWorkspaces(*base.workspace,*after.workspace,disk);QVERIFY(merged.merged);
     QCOMPARE(findRegister(*merged.merged,"status-a")->displayOrder,std::optional<std::uint64_t>(0));
     const auto saved=read(f.path);QCOMPARE(f.apply({QJsonObject{{"op","reorder"},{"id","status-a"},{"before_id","version-b"}}},{"--defer-generation"}).code,2);QCOMPARE(read(f.path),saved);
 }
 void CliEnhancementsTests::referencesOnlyConsecutiveIdenticalEnums()
 {
-    Fixture f;QCOMPARE(call({"generate",f.path}).code,0);const auto full=read(f.markdown), header=read(f.header);
+    Fixture f; QCOMPARE(call({"generate",f.path}).code,0); const auto full=read(f.xlsx);
     const auto compact=f.apply({}, {"--enum-tables","consecutive"});QCOMPARE(compact.code,0);QVERIFY(compact.result().value("saved").toBool());
-    const auto markdown=read(f.markdown);QCOMPARE(full.count("| Name | Value | Description |"),12);QCOMPARE(markdown.count("| Name | Value | Description |"),8);
-    QVERIFY(markdown.contains("**F1**: see **F0**"));QVERIFY(markdown.contains("**F2**: see **F0**"));QCOMPARE(read(f.header),header);
+    QVERIFY(read(f.xlsx)!=full);
     const auto project=openProject(std::filesystem::path(f.path.toStdWString()));QVERIFY(project.manifest);
-    for(const auto& target:project.manifest->targets) if(target.kind!=GenerationTargetKind::cHeader) QCOMPARE(target.options.at("enum_tables"),std::string("consecutive"));
+    for(const auto& target:project.manifest->targets) QCOMPARE(target.options.at("enum_tables"),std::string("consecutive"));
     QXlsx::Document book(f.xlsx);bool checked=false;
     for(const auto& sheet:book.sheetNames()) { book.selectSheet(sheet);
         QMap<QString,int> rows;for(int row=1;row<=book.dimension().lastRow();++row) { const auto name=book.read(row,3).toString();if(name.startsWith('F')) rows.insert(name,row); }
@@ -447,12 +449,12 @@ void CliEnhancementsTests::referencesOnlyConsecutiveIdenticalEnums()
         QVERIFY(!book.read(rows["F3"],10).toString().startsWith(QStringLiteral("枚举定义同")));QVERIFY(!book.read(rows["F5"],10).toString().startsWith(QStringLiteral("枚举定义同")));checked=true;
     }
     QVERIFY(checked);QCOMPARE(call({"status",f.path,"--require-current"}).code,0);
-    QCOMPARE(f.apply({}, {"--enum-tables","full"}).code,0);QCOMPARE(read(f.markdown),full);
+    QCOMPARE(f.apply({}, {"--enum-tables","full"}).code,0);QCOMPARE(read(f.xlsx),full);
 }
 void CliEnhancementsTests::reportsStatsForSuccessFailureAndExecutable()
 {
-    Fixture f;const auto ordinary=call({"generate",f.path,"--dry-run","--target","markdown"});
-    const auto measured=call({"generate",f.path,"--dry-run","--target","markdown","--stats"});
+    Fixture f;const auto ordinary=call({"generate",f.path,"--dry-run","--target","xlsx"});
+    const auto measured=call({"generate",f.path,"--dry-run","--target","xlsx","--stats"});
     QCOMPARE(measured.code,0);QCOMPARE(measured.result(),ordinary.result());
     QCOMPARE(measured.root.value("stats").toObject().value("response_bytes").toInteger(),measured.bytes.size());
     QVERIFY(measured.root.value("stats").toObject().value("generated_bytes").toInteger()>0);

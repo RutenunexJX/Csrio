@@ -43,9 +43,9 @@ struct Tokens {
     QColor reset;
     QColor reserved;
     QColor modified;
-    QColor rtlSynced;
-    QColor rtlStale;
-    QColor rtlConflict;
+    QColor outputCurrent;
+    QColor outputStale;
+    QColor outputError;
     std::array<QColor, 6> bitfield;
 };
 

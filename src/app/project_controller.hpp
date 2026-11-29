@@ -16,6 +16,8 @@
 #include <QByteArray>
 #include <QFileSystemWatcher>
 #include <QHash>
+#include <QFutureWatcher>
+#include <QPointer>
 #include <QObject>
 #include <QSet>
 #include <QString>
@@ -51,6 +53,7 @@ public:
     [[nodiscard]] bool generationPending() const noexcept { return generationPending_; }
 
     bool createProject(const QString& manifestPath);
+    bool openProjectSnapshot(regmap::ProjectLoadSnapshot snapshot);
     [[nodiscard]] QString adoptedRevision() const;
     [[nodiscard]] QString diskRevision() const;
     QString adoptDiskRevision(const QString& expectedRevision, const QString& selectedId,
@@ -62,7 +65,6 @@ public:
     [[nodiscard]] const std::vector<regmap::GeneratedArtifact>& artifacts() const noexcept;
     [[nodiscard]] bool generatedArtifactIsCurrent(
         std::size_t index) const;
-    [[nodiscard]] const std::vector<regmap::ModelChange>& changes() const noexcept;
     [[nodiscard]] const std::vector<regmap::ModelChange>&
     savedChanges() const noexcept;
     [[nodiscard]] const std::vector<regmap::ModelChange>&
@@ -75,9 +77,6 @@ public:
     [[nodiscard]] QString undoText() const;
     [[nodiscard]] QString redoText() const;
     [[nodiscard]] std::size_t undoDepth() const noexcept;
-    [[nodiscard]] const std::vector<regmap::MergeConflict>& conflicts() const noexcept;
-    [[nodiscard]] bool hasConflicts() const noexcept;
-    [[nodiscard]] bool requiresInitialSyncChoice() const noexcept;
     [[nodiscard]] bool recoveryDraftAvailable() const;
     [[nodiscard]] std::optional<RecoveryDraftInfo>
     recoveryDraftInfo(bool includePreview = false) const;
@@ -133,12 +132,10 @@ public slots:
     bool openProject(const QString& manifestPath);
     void reload();
     void save();
+    void finishPendingWorkbookSave();
     void saveOverExternalProjectChange();
     void undo();
     void redo();
-    void synchronizeNow();
-    void useWorkbenchForConflicts();
-    void useRtlForConflicts();
     void generateNow();
 
 signals:
@@ -146,7 +143,6 @@ signals:
     void diagnosticsChanged();
     void generationChanged();
     void editStateChanged();
-    void conflictsChanged();
     void comparisonChanged();
     void syncStatusChanged(const QString& message);
     void recoveryDraftStatusChanged(const QString& message);
@@ -178,7 +174,7 @@ private:
     std::optional<regmap::ProjectManifest> manifest_;
     regmap::WorkspaceStore store_;
     std::vector<regmap::Diagnostic> loadDiagnostics_;
-    std::vector<regmap::Diagnostic> syncDiagnostics_;
+    std::vector<regmap::Diagnostic> saveDiagnostics_;
     std::vector<regmap::Diagnostic> generationDiagnostics_;
     std::vector<regmap::Diagnostic> diagnostics_;
     std::vector<regmap::GeneratedArtifact> artifacts_;
@@ -190,8 +186,9 @@ private:
     std::uint64_t generationRequest_{0};
     std::stop_source generationCancellation_;
     bool generationPending_{false};
+    bool generatingLoadedSnapshot_{false};
+    QPointer<QFutureWatcher<regmap::GenerationResult>> savedWorkbookJob_;
     std::optional<GeneratedStateSnapshot> generatedStateSnapshot_;
-    std::vector<regmap::ModelChange> changes_;
     std::vector<regmap::ModelChange> savedChanges_;
     std::vector<regmap::ModelChange> externalChanges_;
     std::optional<regmap::Workspace> externalWorkspace_;
@@ -199,42 +196,33 @@ private:
     std::uint64_t externalChangeGeneration_{0};
     std::set<std::string, std::less<>> rejectedExternalChangeIds_;
     QString externalChangeStatus_;
-    std::vector<regmap::MergeConflict> conflicts_;
-    std::optional<regmap::Workspace> baseline_;
     std::optional<regmap::WorkspaceDiffSnapshot> currentDiffSnapshot_;
     std::optional<regmap::WorkspaceDiffSnapshot> savedDiffSnapshot_;
-    std::optional<regmap::WorkspaceDiffSnapshot> baselineDiffSnapshot_;
     std::optional<regmap::WorkspaceDiffSnapshot> externalDiffSnapshot_;
     std::uint64_t currentDiffRevision_{0};
     std::uint64_t savedDiffRevision_{0};
     std::uint64_t diffSnapshotBuildCount_{0};
     std::optional<regmap::Workspace> recoveryBaseWorkspace_;
     bool lastAcceptedModelWasValid_ {false};
-    bool initialSyncChoicePending_ {false};
     bool externalProjectChangePending_ {false};
     bool externalProjectReloadDeferred_{false};
 
     void reloadImpl(
         bool automatic,
-        regmap::ProjectLoadSnapshot* preloaded = nullptr, bool synchronize = true);
-    void generateImpl(bool automatic, bool writeOutputs = true);
+        regmap::ProjectLoadSnapshot* preloaded = nullptr, bool writeOutputs = true);
+    bool adoptOpenedProject(const std::filesystem::path& requestedPath, regmap::ProjectLoadSnapshot&& loaded);
+    void generateImpl(bool automatic, bool writeOutputs = true, bool loadingSnapshot = false);
     void rebuildDiagnostics();
     void refreshWatchPaths();
     void notifyModelEdited();
     const regmap::WorkspaceDiffSnapshot& currentDiffSnapshot();
-    std::vector<regmap::ModelChange> diffFromBaseline();
     void rebuildSavedChanges();
     void rebuildExternalChanges();
     void clearExternalComparison();
     void refreshExternalChangesFromDisk();
-    void initializeSynchronization();
-    void synchronizeRtl(bool automatic, bool persistWhenClean);
-    void resolveConflicts(regmap::MergePreference preference);
-    [[nodiscard]] bool persistSynchronizedModel(
-        bool preserveDivergentRecoveryDraft = false);
+    void persistProject();
     [[nodiscard]] bool manifestChangedOnDisk() const;
     void setExternalProjectChangePending(bool pending);
-    [[nodiscard]] std::filesystem::path baselinePath() const;
     [[nodiscard]] static std::filesystem::path recoveryDraftPathFor(
         const std::filesystem::path& projectPath);
     [[nodiscard]] static std::filesystem::path recoveryBasePathFor(

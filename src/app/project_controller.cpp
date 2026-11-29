@@ -3,12 +3,12 @@
 
 #include "regmap/core/project.hpp"
 #include "regmap/core/project_creation.hpp"
-#include "regmap/core/rtl_sync.hpp"
 #include "regmap/core/serialization.hpp"
 #include "regmap/core/validation.hpp"
 
 #include <QByteArray>
 #include <QCryptographicHash>
+#include <QCoreApplication>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -16,7 +16,6 @@
 #include <QPointer>
 #include <QSaveFile>
 #include <QVariant>
-#include <QFutureWatcher>
 #include <QtConcurrentRun>
 
 #include <algorithm>
@@ -311,11 +310,6 @@ bool ProjectController::generatedArtifactIsCurrent(
         .synchronized();
 }
 
-const std::vector<regmap::ModelChange>& ProjectController::changes() const noexcept
-{
-    return changes_;
-}
-
 const std::vector<regmap::ModelChange>&
 ProjectController::savedChanges() const noexcept
 {
@@ -328,11 +322,6 @@ ProjectController::externalChanges() const noexcept
     return externalChanges_;
 }
 
-const std::vector<regmap::MergeConflict>& ProjectController::conflicts() const noexcept
-{
-    return conflicts_;
-}
-
 const std::filesystem::path& ProjectController::manifestPath() const noexcept
 {
     return manifestPath_;
@@ -340,18 +329,8 @@ const std::filesystem::path& ProjectController::manifestPath() const noexcept
 
 bool ProjectController::hasProjectErrors() const noexcept
 {
-    return containsErrors(loadDiagnostics_) || containsErrors(syncDiagnostics_)
-        || containsErrors(store_.diagnostics()) || !conflicts_.empty();
-}
-
-bool ProjectController::hasConflicts() const noexcept
-{
-    return !conflicts_.empty();
-}
-
-bool ProjectController::requiresInitialSyncChoice() const noexcept
-{
-    return initialSyncChoicePending_;
+    return containsErrors(loadDiagnostics_) || containsErrors(saveDiagnostics_)
+        || containsErrors(store_.diagnostics());
 }
 
 bool ProjectController::recoveryDraftAvailable() const
@@ -444,8 +423,6 @@ std::vector<regmap::ui::PropertyDifference> ProjectController::changeDetails(
         return regmap::ui::inspectDifferences(*store_.savedWorkspace(), *current, objectId);
     if (origin == "external" && externalWorkspace_)
         return regmap::ui::inspectDifferences(*current, *externalWorkspace_, objectId);
-    if (origin == "rtl" && baseline_)
-        return regmap::ui::inspectDifferences(*baseline_, *current, objectId);
     return {};
 }
 
@@ -509,9 +486,6 @@ regmap::WorkspaceChangePlan ProjectController::previewExternalChanges(
         externalManifestDigest_.isEmpty() ||
         fileDigest(manifestPath_) != externalManifestDigest_) {
         return fail("The external project revision changed; refresh the diff before deciding.");
-    }
-    if (!conflicts_.empty() || initialSyncChoicePending_) {
-        return fail("Resolve managed RTL conflicts before accepting disk or CLI changes.");
     }
     return regmap::planWorkspaceChanges(
         *current, *externalWorkspace_, changeIds);
@@ -698,8 +672,8 @@ bool ProjectController::restoreRecoveryDraft(
     message +=
         QStringLiteral(
             " with %1 pending object change(s); source links now target "
-            "the project file; Save & Sync to make it permanent")
-            .arg(changes_.size());
+            "the project file; Save to make it permanent")
+            .arg(savedChanges_.size());
     emit recoveryDraftStatusChanged(
         message);
     return true;
@@ -887,6 +861,19 @@ bool ProjectController::openProject(const QString& manifestPath)
         const PhaseTimer timer(this, "phaseLoadSnapshotMs");
         return regmap::loadProjectSnapshot(requestedPath);
     }();
+    return adoptOpenedProject(requestedPath, std::move(loaded));
+}
+
+bool ProjectController::openProjectSnapshot(regmap::ProjectLoadSnapshot loaded)
+{
+    if (!loaded.manifest() || !loaded.workspace()) return false;
+    const auto path = loaded.manifest()->manifestPath;
+    return adoptOpenedProject(path, std::move(loaded));
+}
+
+bool ProjectController::adoptOpenedProject(const std::filesystem::path& requestedPath,
+                                          regmap::ProjectLoadSnapshot&& loaded)
+{
     const std::optional<std::string> requestedWorkspaceId =
         loaded.workspace() ? std::optional<std::string>(loaded.workspace()->id)
                          : std::nullopt;
@@ -914,15 +901,11 @@ bool ProjectController::openProject(const QString& manifestPath)
     store_ = regmap::WorkspaceStore {};
     currentDiffSnapshot_.reset();
     savedDiffSnapshot_.reset();
-    baseline_.reset();
-    baselineDiffSnapshot_.reset();
     recoveryBaseWorkspace_.reset();
     recoveryBaseDigest_.clear();
-    initialSyncChoicePending_ = false;
     recoveryDraftDeferred_ = false;
     artifacts_.clear();
     ++artifactsRevision_;
-    changes_.clear();
     savedChanges_.clear();
     externalChanges_.clear();
     externalWorkspace_.reset();
@@ -931,9 +914,8 @@ bool ProjectController::openProject(const QString& manifestPath)
     externalChangeGeneration_ = 0;
     rejectedExternalChangeIds_.clear();
     externalChangeStatus_.clear();
-    conflicts_.clear();
     loadDiagnostics_.clear();
-    syncDiagnostics_.clear();
+    saveDiagnostics_.clear();
     generationDiagnostics_.clear();
     diagnostics_.clear();
     lastAcceptedModelWasValid_ = false;
@@ -980,8 +962,8 @@ QString ProjectController::adoptDiskRevision(const QString& expectedRevision,
     };
     if (isDirty())
         return fail("dirty", QStringLiteral("Save or resolve local Workbench edits before adopting disk data."));
-    if (hasConflicts() || requiresInitialSyncChoice() || recoveryDraftAvailable())
-        return fail("pending_conflict", QStringLiteral("Resolve synchronization conflicts or recovery drafts in Workbench first."));
+    if (recoveryDraftAvailable())
+        return fail("pending_conflict", QStringLiteral("Resolve the recovery draft in Workbench first."));
     if (expectedRevision.isEmpty() || diskRevision() != expectedRevision)
         return fail("revision_conflict", QStringLiteral("The disk revision does not match the expected revision."));
     // A clean saved model and its diagnostics already describe these exact bytes.
@@ -1010,8 +992,6 @@ QString ProjectController::adoptDiskRevision(const QString& expectedRevision,
         return fail("revision_conflict", QStringLiteral("The project changed while its snapshot was loading."));
     if (adoptedRevision() != expectedRevision) {
         recoveryBaseModified_ = QFileInfo(fromPath(manifestPath_)).lastModified();
-        // Adoption is read-only. Keep the existing RTL merge base for the next
-        // explicit Save & Sync; ordinary reload also merges and writes RTL.
         reloadImpl(false, &loaded, false);
     }
     return {};
@@ -1027,7 +1007,7 @@ void ProjectController::reload()
 
 void ProjectController::reloadImpl(
     bool automatic,
-    regmap::ProjectLoadSnapshot* preloaded, bool synchronize)
+    regmap::ProjectLoadSnapshot* preloaded, bool writeOutputs)
 {
     generationCancellation_.request_stop();
     if (manifestPath_.empty()) {
@@ -1054,15 +1034,9 @@ void ProjectController::reloadImpl(
     setProperty("projectFileReadCount", qulonglong(loaded.metrics().fileReads));
     setProperty("projectYamlParseCount", qulonglong(loaded.metrics().yamlParses));
     setProperty("projectValidationCount", qulonglong(loaded.metrics().modelValidations));
-    changes_.clear();
-    conflicts_.clear();
-    initialSyncChoicePending_ = false;
-    syncDiagnostics_.clear();
+    saveDiagnostics_.clear();
 
     if (loaded.manifest().has_value() && loaded.workspace().has_value()) {
-        if (const auto* current = store_.workspace()) {
-            changes_ = regmap::diffWorkspaces(*current, *loaded.workspace());
-        }
         manifest_ = loaded.manifest();
         {
             const PhaseTimer timer(this, "phaseAdoptStoreMs");
@@ -1084,18 +1058,20 @@ void ProjectController::reloadImpl(
         }
         lastAcceptedModelWasValid_ = true;
         artifacts_.clear();
+        for (const auto& target : manifest_->targets) {
+            regmap::GeneratedArtifact workbook;
+            workbook.kind = target.kind;
+            workbook.path = target.path.resolved;
+            artifacts_.push_back(std::move(workbook));
+        }
         ++artifactsRevision_;
         generationDiagnostics_.clear();
-        if (synchronize)
-            initializeSynchronization();
         rebuildDiagnostics();
-        if (!synchronize)
-            generateImpl(true, false);
+        generateImpl(true, writeOutputs, true);
         refreshWatchPaths();
         emit projectChanged();
         emit diagnosticsChanged();
         emit generationChanged();
-        emit conflictsChanged();
         emit comparisonChanged();
         emit editStateChanged();
 
@@ -1104,14 +1080,8 @@ void ProjectController::reloadImpl(
                 QStringLiteral(
                     "Project changed again while it was loading; "
                     "Workbench kept the loaded model and paused saving"));
-        } else if (
-            conflicts_.empty() &&
-            !containsErrors(syncDiagnostics_)) {
-            emit syncStatusChanged(
-                automatic
-                    ? QStringLiteral("Synchronized: %1 object change(s)").arg(changes_.size())
-                    : synchronize ? QStringLiteral("Project and managed RTL loaded")
-                        : QStringLiteral("Project loaded from disk; use Save & Sync to synchronize RTL"));
+        } else {
+            emit syncStatusChanged(QStringLiteral("Project loaded from disk"));
         }
         return;
     }
@@ -1123,8 +1093,6 @@ void ProjectController::reloadImpl(
         store_ = regmap::WorkspaceStore {};
         currentDiffSnapshot_.reset();
         savedDiffSnapshot_.reset();
-        baseline_.reset();
-        baselineDiffSnapshot_.reset();
         emit projectChanged();
         emit editStateChanged();
     }
@@ -1146,81 +1114,6 @@ void ProjectController::reloadImpl(
             ? QStringLiteral("Synchronization rejected; retaining the last loadable model")
             : QStringLiteral("Could not open %1%2; no project loaded")
                   .arg(fileName, detail));
-}
-
-void ProjectController::initializeSynchronization()
-{
-    const PhaseTimer phaseTimer(this, "phaseSynchronizationMs");
-    const auto* current = store_.workspace();
-    if (!manifest_ || current == nullptr) {
-        return;
-    }
-    initialSyncChoicePending_ = false;
-    const std::filesystem::path statePath = baselinePath();
-    if (QFileInfo::exists(fromPath(statePath))) {
-        auto loaded = [&] {
-            const PhaseTimer timer(this, "phaseSyncLoadBaselineMs");
-            return regmap::loadSyncBaseline(statePath);
-        }();
-        syncDiagnostics_ = std::move(loaded.diagnostics);
-        if (!loaded.workspace) {
-            baseline_.reset();
-            baselineDiffSnapshot_.reset();
-            rebuildDiagnostics();
-            emit syncStatusChanged(
-                QStringLiteral("Synchronization baseline is invalid; automatic RTL merge is blocked"));
-            return;
-        }
-        baseline_ = std::move(loaded.workspace);
-        baselineDiffSnapshot_.reset();
-        synchronizeRtl(true, true);
-        return;
-    }
-
-    const std::filesystem::path rtlPath = manifest_->rtl.path.resolved;
-    if (!QFileInfo::exists(fromPath(rtlPath))) {
-        baseline_ = *current;
-        baselineDiffSnapshot_.reset();
-        synchronizeRtl(true, true);
-        return;
-    }
-
-    auto parsed = regmap::parseManagedRtl(rtlPath);
-    syncDiagnostics_ = std::move(parsed.diagnostics);
-    if (!parsed.workspace || containsErrors(syncDiagnostics_)) {
-        baseline_.reset();
-        baselineDiffSnapshot_.reset();
-        rebuildDiagnostics();
-        emit syncStatusChanged(
-            QStringLiteral("Managed RTL is invalid; initial synchronization is blocked"));
-        return;
-    }
-
-    if (regmap::serializeWorkspaceState(*current, false) ==
-        regmap::serializeWorkspaceState(*parsed.workspace, false)) {
-        baseline_ = *current;
-        baselineDiffSnapshot_.reset();
-        synchronizeRtl(true, true);
-        return;
-    }
-
-    baseline_.reset();
-
-    baselineDiffSnapshot_.reset();
-    initialSyncChoicePending_ = true;
-    changes_ = regmap::diffWorkspaces(*current, *parsed.workspace);
-    regmap::MergeConflict conflict;
-    conflict.objectId = current->id;
-    conflict.objectKind = regmap::ObjectKind::workspace;
-    conflict.objectName = current->name;
-    conflict.property = "<initial-sync>";
-    conflict.workbenchValue = "current Workbench model";
-    conflict.rtlValue = "existing managed RTL";
-    conflicts_.push_back(std::move(conflict));
-    rebuildDiagnostics();
-    emit syncStatusChanged(
-        QStringLiteral("Initial synchronization paused: no baseline exists and Workbench differs "
-                       "from managed RTL; choose which source to keep. No file was overwritten."));
 }
 
 void ProjectController::save()
@@ -1248,8 +1141,16 @@ void ProjectController::save()
     }
     setExternalProjectChangePending(
         false);
-    emit syncStatusChanged(QStringLiteral("Merging Workbench and managed RTL..."));
-    synchronizeRtl(false, true);
+    persistProject();
+}
+
+void ProjectController::finishPendingWorkbookSave()
+{
+    if (auto* job = savedWorkbookJob_.data()) {
+        job->waitForFinished();
+        // Deliver the completed workbook to its writer before closing or replacing the project.
+        QCoreApplication::sendPostedEvents(job, QEvent::FutureCallOut);
+    }
 }
 
 void ProjectController::saveOverExternalProjectChange()
@@ -1280,213 +1181,11 @@ void ProjectController::redo()
     }
 }
 
-void ProjectController::synchronizeNow()
-{
-    synchronizeRtl(false, true);
-}
-
-void ProjectController::useWorkbenchForConflicts()
-{
-    resolveConflicts(regmap::MergePreference::workbench);
-}
-
-void ProjectController::useRtlForConflicts()
-{
-    resolveConflicts(regmap::MergePreference::rtl);
-}
-
-void ProjectController::synchronizeRtl(bool automatic, bool persistWhenClean)
-{
-    if (!manifest_ || !store_.workspace()) {
-        return;
-    }
-    if (initialSyncChoicePending_) {
-        emit syncStatusChanged(
-            QStringLiteral("Initial synchronization is paused; choose Workbench or RTL. No file "
-                           "was written."));
-        return;
-    }
-    if (!baseline_) {
-        initializeSynchronization();
-        refreshWatchPaths();
-        emit projectChanged();
-        emit diagnosticsChanged();
-        emit conflictsChanged();
-        emit editStateChanged();
-        return;
-    }
-
-    syncDiagnostics_.clear();
-    const std::filesystem::path rtlPath = manifest_->rtl.path.resolved;
-    regmap::Workspace rtlWorkspace = *store_.workspace();
-    if (QFileInfo::exists(fromPath(rtlPath))) {
-        auto parsed = [&] {
-            const PhaseTimer timer(this, "phaseSyncParseRtlMs");
-            return regmap::parseManagedRtl(rtlPath);
-        }();
-        syncDiagnostics_ = std::move(parsed.diagnostics);
-        if (!parsed.workspace || containsErrors(syncDiagnostics_)) {
-            rebuildDiagnostics();
-            refreshWatchPaths();
-            emit diagnosticsChanged();
-            emit syncStatusChanged(
-                store_.dirty()
-                    ? QStringLiteral(
-                          "Save & Sync blocked: managed RTL contains errors; "
-                          "Workbench edits remain unsaved. Fix RTL, then use "
-                          "Save & Sync again.")
-                    : QStringLiteral(
-                          "Managed RTL contains errors; the last Workbench model "
-                          "is retained. Fix RTL, then retry synchronization."));
-            return;
-        }
-        rtlWorkspace = std::move(*parsed.workspace);
-    }
-
-    auto merge = [&] {
-        const PhaseTimer timer(this, "phaseSyncMergeMs");
-        return regmap::mergeWorkspaces(
-            *baseline_, *store_.workspace(), rtlWorkspace, regmap::MergePreference::workbench);
-    }();
-    conflicts_ = std::move(merge.conflicts);
-    emit conflictsChanged();
-    if (!conflicts_.empty() || !merge.merged) {
-        rebuildDiagnostics();
-        refreshWatchPaths();
-        emit diagnosticsChanged();
-        emit projectChanged();
-        emit syncStatusChanged(
-            QStringLiteral("Synchronization paused: %1 conflict(s) require a resolution")
-                .arg(conflicts_.size()));
-        return;
-    }
-
-    const regmap::Workspace mergedWorkspace = *merge.merged;
-    const bool modelChanged = [&] {
-        const PhaseTimer timer(this, "phaseSyncAdoptMergeMs");
-        return store_.transact("Merge managed RTL", [mergedWorkspace](regmap::Workspace& workspace) {
-            workspace = mergedWorkspace;
-        });
-    }();
-    if (modelChanged) {
-        changes_ = diffFromBaseline();
-        rebuildSavedChanges();
-        emit projectChanged();
-        emit editStateChanged();
-        emit comparisonChanged();
-    }
-
-    if (persistWhenClean) {
-        if (persistSynchronizedModel(automatic)) {
-            emit syncStatusChanged(
-                automatic ? QStringLiteral("Workbench and managed RTL synchronized")
-                          : QStringLiteral("Project and managed RTL saved; read-only outputs are generating"));
-        }
-        return;
-    }
-
-    rebuildDiagnostics();
-    refreshWatchPaths();
-    emit diagnosticsChanged();
-    emit syncStatusChanged(
-        QStringLiteral("Managed RTL changes merged; save to update all synchronized files"));
-}
-
-void ProjectController::resolveConflicts(regmap::MergePreference preference)
-{
-    if (!manifest_ || !store_.workspace()) {
-        return;
-    }
-
-    if (initialSyncChoicePending_) {
-        const std::filesystem::path rtlPath = manifest_->rtl.path.resolved;
-        std::optional<regmap::Workspace> currentRtl;
-        if (QFileInfo::exists(fromPath(rtlPath))) {
-            auto parsed = regmap::parseManagedRtl(rtlPath);
-            syncDiagnostics_ = std::move(parsed.diagnostics);
-            if (!parsed.workspace || containsErrors(syncDiagnostics_)) {
-                rebuildDiagnostics();
-                emit diagnosticsChanged();
-                emit syncStatusChanged(
-                    QStringLiteral("Cannot resolve the initial choice while managed RTL is invalid"));
-                return;
-            }
-            currentRtl = std::move(parsed.workspace);
-        } else if (preference == regmap::MergePreference::rtl) {
-            emit syncStatusChanged(
-                QStringLiteral("Managed RTL no longer exists; choose Workbench or reload"));
-            return;
-        }
-
-        const regmap::Workspace resolved =
-            preference == regmap::MergePreference::rtl ? *currentRtl : *store_.workspace();
-        const regmap::Workspace retryBaseline =
-            currentRtl.has_value() ? *currentRtl : resolved;
-        if (preference == regmap::MergePreference::rtl) {
-            static_cast<void>(store_.transact(
-                "Use managed RTL for initial synchronization",
-                [resolved](regmap::Workspace& workspace) { workspace = resolved; }));
-        }
-        baseline_ = retryBaseline;
-        baselineDiffSnapshot_.reset();
-        initialSyncChoicePending_ = false;
-        conflicts_.clear();
-        changes_ = diffFromBaseline();
-        rebuildSavedChanges();
-        emit conflictsChanged();
-        emit projectChanged();
-        emit editStateChanged();
-        emit comparisonChanged();
-        if (persistSynchronizedModel()) {
-            emit syncStatusChanged(
-                QStringLiteral("Initial choice resolved; Workbench, RTL, and read-only outputs "
-                               "synchronized"));
-        }
-        return;
-    }
-
-    if (!baseline_) {
-        emit syncStatusChanged(
-            QStringLiteral("Synchronization baseline is unavailable; conflicts cannot be resolved"));
-        return;
-    }
-    auto parsed = regmap::parseManagedRtl(manifest_->rtl.path.resolved);
-    syncDiagnostics_ = std::move(parsed.diagnostics);
-    if (!parsed.workspace || containsErrors(syncDiagnostics_)) {
-        rebuildDiagnostics();
-        emit diagnosticsChanged();
-        emit syncStatusChanged(QStringLiteral("Cannot resolve conflicts while managed RTL is invalid"));
-        return;
-    }
-    auto merge = regmap::mergeWorkspaces(
-        *baseline_, *store_.workspace(), *parsed.workspace, preference);
-    if (!merge.merged) {
-        emit syncStatusChanged(QStringLiteral("Conflict resolution could not build a merged model"));
-        return;
-    }
-    const regmap::Workspace resolved = *merge.merged;
-    static_cast<void>(
-        store_.transact(
-            "Resolve synchronization conflicts",
-            [resolved](regmap::Workspace& workspace) { workspace = resolved; }));
-    conflicts_.clear();
-    rebuildSavedChanges();
-    emit conflictsChanged();
-    emit projectChanged();
-    emit editStateChanged();
-    emit comparisonChanged();
-    if (persistSynchronizedModel()) {
-        emit syncStatusChanged(
-            QStringLiteral("Conflicts resolved; Workbench and RTL saved; read-only outputs are generating"));
-    }
-}
-
-bool ProjectController::persistSynchronizedModel(
-    bool preserveDivergentRecoveryDraft)
+void ProjectController::persistProject()
 {
     const PhaseTimer phaseTimer(this, "phaseSyncPersistMs");
     if (!manifest_ || !store_.workspace()) {
-        return false;
+        return;
     }
     if (containsErrors(loadDiagnostics_) || containsErrors(store_.diagnostics())) {
         rebuildDiagnostics();
@@ -1494,8 +1193,8 @@ bool ProjectController::persistSynchronizedModel(
         emit syncStatusChanged(
             containsErrors(loadDiagnostics_)
                 ? QStringLiteral("Save blocked by project migration errors; repair the reported source values first")
-                : QStringLiteral("Save blocked by model validation errors"));
-        return false;
+                : QStringLiteral("Save blocked by model validation errors; Workbench edits remain unsaved"));
+        return;
     }
     if (manifestChangedOnDisk()) {
         setExternalProjectChangePending(
@@ -1504,13 +1203,10 @@ bool ProjectController::persistSynchronizedModel(
         emit diagnosticsChanged();
         emit syncStatusChanged(
             QStringLiteral(
-                "Save paused: the project changed on disk during synchronization; "
+                "Save paused: the project changed on disk during save; "
                 "Workbench edits and the external file were both retained"));
-        return false;
+        return;
     }
-
-    const bool keepRecoveryDraft =
-        preserveDivergentRecoveryDraft && recoveryDraftAvailable();
 
     if (!watcher_.files().isEmpty()) {
         watcher_.removePaths(watcher_.files());
@@ -1518,14 +1214,14 @@ bool ProjectController::persistSynchronizedModel(
     if (!watcher_.directories().isEmpty()) {
         watcher_.removePaths(watcher_.directories());
     }
-    syncDiagnostics_.clear();
+    saveDiagnostics_.clear();
     {
         const PhaseTimer timer(this, "phaseSyncSaveProjectMs");
         appendDiagnostics(
-            syncDiagnostics_, regmap::saveProjectFile(*manifest_, *store_.workspace(),
+            saveDiagnostics_, regmap::saveProjectFile(*manifest_, *store_.workspace(),
                 acceptedManifestDigestKnown_ ? acceptedManifestDigest_.toHex().toStdString() : std::string{}));
     }
-    if (!containsErrors(syncDiagnostics_)) {
+    if (!containsErrors(saveDiagnostics_)) {
         acceptedManifestDigest_ =
             fileDigest(manifestPath_);
         acceptedManifestDigestKnown_ =
@@ -1534,60 +1230,36 @@ bool ProjectController::persistSynchronizedModel(
             false);
         clearExternalComparison();
     }
-    if (!containsErrors(syncDiagnostics_)) {
-        const PhaseTimer timer(this, "phaseSyncWriteRtlMs");
-        appendDiagnostics(
-            syncDiagnostics_,
-            regmap::writeManagedRtl(
-                manifest_->rtl.path.resolved,
-                manifest_->rtl.moduleName,
-                *store_.workspace()));
-    }
-    if (!containsErrors(syncDiagnostics_)) {
-        const PhaseTimer timer(this, "phaseSyncSaveBaselineMs");
-        appendDiagnostics(
-            syncDiagnostics_, regmap::saveSyncBaseline(baselinePath(), *store_.workspace()));
-    }
-    if (containsErrors(syncDiagnostics_)) {
+    if (containsErrors(saveDiagnostics_)) {
         rebuildDiagnostics();
         refreshWatchPaths();
         emit diagnosticsChanged();
-        emit syncStatusChanged(QStringLiteral("Synchronized save failed; baseline was not advanced"));
-        return false;
+        emit syncStatusChanged(QStringLiteral("Project save failed; see Problems for details"));
+        return;
     }
 
-    baseline_ = *store_.workspace();
-
-    baselineDiffSnapshot_.reset();
     store_.markSaved();
     rebuildSavedChanges();
     recoveryBaseWorkspace_ =
         *store_.workspace();
     recoveryBaseDigest_.clear();
     recoveryDraftTimer_.stop();
-    if (!keepRecoveryDraft && !recoveryDraftDeferred_) {
+    if (!recoveryDraftDeferred_) {
         discardRecoveryDraft();
         recoveryBaseModified_ =
             QFileInfo(fromPath(manifestPath_))
                 .lastModified();
     }
-    changes_.clear();
-    conflicts_.clear();
     loadDiagnostics_.clear();
     generationDiagnostics_.clear();
     generateImpl(true);
-    if (containsErrors(generationDiagnostics_)) {
-        emit syncStatusChanged(
-            QStringLiteral("Model and RTL saved; one or more read-only outputs failed"));
-    }
+    emit syncStatusChanged(QStringLiteral("Project saved; generating XLSX"));
     rebuildDiagnostics();
     refreshWatchPaths();
     emit projectChanged();
     emit diagnosticsChanged();
-    emit conflictsChanged();
     emit editStateChanged();
     emit comparisonChanged();
-    return !containsErrors(generationDiagnostics_);
 }
 
 bool ProjectController::manifestChangedOnDisk() const
@@ -1618,7 +1290,8 @@ void ProjectController::setExternalProjectChangePending(
 
 void ProjectController::generateNow()
 {
-    synchronizeRtl(false, true);
+    if (isDirty()) save();
+    else generateImpl(false);
 }
 
 ProjectController::~ProjectController()
@@ -1626,12 +1299,12 @@ ProjectController::~ProjectController()
     generationCancellation_.request_stop();
 }
 
-void ProjectController::generateImpl(bool automatic, bool writeOutputs)
+void ProjectController::generateImpl(bool automatic, bool writeOutputs, bool loadingSnapshot)
 {
     const PhaseTimer phaseTimer(this, "phaseSyncGenerateMs");
     if (!manifest_ || !store_.workspace() || hasProjectErrors()) {
         if (!automatic) {
-            emit syncStatusChanged(QStringLiteral("Generation blocked by project or synchronization errors"));
+            emit syncStatusChanged(QStringLiteral("XLSX generation blocked by project errors"));
         }
         return;
     }
@@ -1647,18 +1320,22 @@ void ProjectController::generateImpl(bool automatic, bool writeOutputs)
     const auto path = manifestPath_;
     const auto digest = acceptedManifestDigest_;
     generationPending_ = true;
+    generatingLoadedSnapshot_ = loadingSnapshot;
     auto* watcher = new QFutureWatcher<regmap::GenerationResult>(this);
+    if (writeOutputs && !loadingSnapshot) savedWorkbookJob_ = watcher;
     connect(watcher, &QFutureWatcher<regmap::GenerationResult>::finished, this,
-        [this, watcher, request, revision, path, digest, cancellation, automatic, writeOutputs] {
+        [this, watcher, request, revision, path, digest, cancellation, automatic, writeOutputs, loadingSnapshot] {
+            if (savedWorkbookJob_ == watcher) savedWorkbookJob_.clear();
             watcher->deleteLater();
             if (request != generationRequest_) return;
             generationPending_ = false;
-            if (cancellation.stop_requested() || revision != store_.revision() || path != manifestPath_ ||
+            generatingLoadedSnapshot_ = false;
+            if (cancellation.stop_requested() || (!loadingSnapshot && revision != store_.revision()) || path != manifestPath_ ||
                 digest != acceptedManifestDigest_ || manifestChangedOnDisk()) {
                 const QPointer<ProjectController> guard(this);
                 emit generationChanged();
                 if (!guard) return;
-                emit syncStatusChanged(QStringLiteral("Generation discarded: project changed; retry generation"));
+                if (!automatic && !store_.dirty()) emit syncStatusChanged(QStringLiteral("Generation discarded: project changed; retry generation"));
                 return;
             }
             auto generation = watcher->result();
@@ -1675,8 +1352,8 @@ void ProjectController::generateImpl(bool automatic, bool writeOutputs)
             emit diagnosticsChanged();
             if (!guard) return;
             if (containsErrors(generationDiagnostics_))
-                emit syncStatusChanged(QStringLiteral("Model state retained; read-only output generation failed"));
-            else if (!automatic || writeOutputs)
+                emit syncStatusChanged(QStringLiteral("Project saved on disk; XLSX generation failed"));
+            else if (!loadingSnapshot && (!automatic || writeOutputs))
                 emit syncStatusChanged(QStringLiteral("Generated %1 read-only artifact(s)").arg(artifacts_.size()));
         });
     watcher->setFuture(QtConcurrent::run([workspace = *store_.workspace(), manifest = *manifest_, cancellation] {
@@ -1688,30 +1365,11 @@ void ProjectController::rebuildDiagnostics()
 {
     diagnostics_ = loadDiagnostics_;
     diagnostics_.insert(
-        diagnostics_.end(), syncDiagnostics_.begin(), syncDiagnostics_.end());
+        diagnostics_.end(), saveDiagnostics_.begin(), saveDiagnostics_.end());
     diagnostics_.insert(
         diagnostics_.end(), store_.diagnostics().begin(), store_.diagnostics().end());
     diagnostics_.insert(
         diagnostics_.end(), generationDiagnostics_.begin(), generationDiagnostics_.end());
-    for (const auto& conflict : conflicts_) {
-        regmap::Diagnostic diagnostic;
-        if (conflict.property == "<initial-sync>") {
-            diagnostic.code = "RM5301";
-            diagnostic.message =
-                "No synchronization baseline exists and Workbench differs from managed RTL. "
-                "Choose which source to keep; no file has been overwritten.";
-        } else {
-            diagnostic.code = "RM5300";
-            diagnostic.message = "Workbench and managed RTL changed property '" +
-                conflict.property + "' differently.";
-        }
-        diagnostic.objectId = conflict.objectId;
-        if (manifest_) {
-            diagnostic.source.workbook = manifest_->rtl.path.resolved;
-            diagnostic.source.sheet = "Managed RTL";
-        }
-        diagnostics_.push_back(std::move(diagnostic));
-    }
 }
 
 void ProjectController::refreshWatchPaths()
@@ -1732,12 +1390,6 @@ void ProjectController::refreshWatchPaths()
         if (QFileInfo(directory).isDir()) {
             directories.push_back(
                 directory);
-        }
-    }
-    if (manifest_) {
-        const QString rtlFile = fromPath(manifest_->rtl.path.resolved);
-        if (QFileInfo::exists(rtlFile) && !files.contains(rtlFile)) {
-            files.push_back(rtlFile);
         }
     }
     for (const auto& artifact : artifacts_) {
@@ -1775,22 +1427,10 @@ const regmap::WorkspaceDiffSnapshot& ProjectController::currentDiffSnapshot()
     return *currentDiffSnapshot_;
 }
 
-std::vector<regmap::ModelChange> ProjectController::diffFromBaseline()
-{
-    if (!baseline_ || !store_.workspace()) return {};
-    if (!baselineDiffSnapshot_) {
-        baselineDiffSnapshot_.emplace(*baseline_);
-        setProperty("diffSnapshotBuildCount", qulonglong(++diffSnapshotBuildCount_));
-    }
-    return regmap::diffWorkspaces(*baselineDiffSnapshot_, currentDiffSnapshot());
-}
-
 void ProjectController::notifyModelEdited()
 {
-    generationCancellation_.request_stop();
-    changes_ = baseline_ && store_.workspace()
-        ? diffFromBaseline()
-        : std::vector<regmap::ModelChange> {};
+    // The initial workbook belongs to the saved disk revision, independently of local edits.
+    if (!generatingLoadedSnapshot_) generationCancellation_.request_stop();
     rebuildSavedChanges();
     rebuildExternalChanges();
     if (store_.dirty()) {
@@ -1833,9 +1473,9 @@ void ProjectController::notifyModelEdited()
         emit syncStatusChanged(
             hasProjectErrors()
                 ? QStringLiteral(
-                      "Model edited; resolve validation/synchronization errors")
+                      "Model edited; resolve validation errors")
                 : QStringLiteral(
-                      "Model edited; save to merge with RTL and update outputs"));
+                      "Model edited; save to update the XLSX workbook"));
     }
 }
 
@@ -1931,15 +1571,6 @@ void ProjectController::refreshExternalChangesFromDisk()
     }
     emit comparisonChanged();
     emit externalProjectChangeChanged();
-}
-
-std::filesystem::path ProjectController::baselinePath() const
-{
-    if (manifestPath_.empty()) {
-        return {};
-    }
-    return manifestPath_.parent_path()
-        / (manifestPath_.filename().generic_string() + ".sync.json");
 }
 
 std::filesystem::path ProjectController::recoveryDraftPathFor(
@@ -2129,7 +1760,7 @@ void ProjectController::refreshGeneratedFileState()
         store_.dirty()
             ? QStringLiteral(
                   "Read-only output changed outside Workbench; "
-                  "Save & Sync will replace it with current Workbench data")
+                  "Save will replace it with current Workbench data")
             : QStringLiteral(
                   "Read-only output changed outside Workbench; "
                   "use Retry outputs to restore it"));
@@ -2194,8 +1825,4 @@ void ProjectController::checkPendingFiles()
         return;
     }
 
-    const QString rtlFile = manifest_ ? fromPath(manifest_->rtl.path.resolved) : QString {};
-    if (!rtlFile.isEmpty() && changedPaths.contains(rtlFile)) {
-        synchronizeRtl(true, !store_.dirty());
-    }
 }

@@ -221,17 +221,8 @@ workspace:
                   write_side_effect: write
                   enum_values:
                     []
-rtl:
-  path: rtl/minimal_registers.sv
-  module: minimal_registers
 generation:
   output_directory: generated
   targets:
     - kind: xlsx
       path: register-map.xlsx
-    - kind: c-header
-      path: minimal_regs.h
-      options:
-        guard: MINIMAL_REGS_H
-    - kind: markdown
-      path: register-map.md

@@ -44,6 +44,7 @@ class QTableView;
 class QToolButton;
 class QTreeView;
 class QWidget;
+namespace regmap::workbench { struct ProjectTarget; }
 
 class MainWindow final : public QMainWindow {
     Q_OBJECT
@@ -53,7 +54,13 @@ class MainWindow final : public QMainWindow {
     Q_PROPERTY(qulonglong diffRefreshCount READ diffRefreshCount)
 
 public:
-    explicit MainWindow(QWidget* parent = nullptr);
+    explicit MainWindow(QWidget* parent = nullptr, bool deskGridManaged = false);
+
+    bool openDeskGridProject(const regmap::workbench::ProjectTarget& target, QString& code, QString& reason);
+    QJsonObject deskGridState() const;
+    QWidget* deskGridFocusTarget() const;
+    void offerDeskGridRecovery();
+    void leaveDeskGrid(bool lostNativeWindow);
 
     bool openProjectPath(const QString& path, bool offerRecovery = true);
     QJsonObject guiSession(const QJsonObject& parameters);
@@ -66,6 +73,9 @@ public:
         const QString& selectedObjectId = {});
     [[nodiscard]] const regmap::Workspace* currentWorkspaceForSuite(
         const QString& projectPath) const;
+
+signals:
+    void closeAccepted();
 
 private:
     [[nodiscard]] bool hasActiveGuiEditor() const;
@@ -112,6 +122,7 @@ private:
     };
 
     ProjectController controller_;
+    bool deskGridManaged_{false};
     QWidget* windowChrome_{nullptr};
 
     QTreeView* hierarchyView_{nullptr};
@@ -179,7 +190,6 @@ private:
     QLabel* projectPathLabel_{nullptr};
     QLabel* fileStateLabel_{nullptr};
     QToolButton* generateButton_{nullptr};
-    QToolButton* synchronizeButton_{nullptr};
     QToolButton* saveSyncButton_{nullptr};
     QToolButton* moreProjectButton_{nullptr};
     QToolButton* allSearchResultsButton_{nullptr};
@@ -195,10 +205,6 @@ private:
     QToolButton* resultsToggleButton_{nullptr};
     QToolButton* openXlsxButton_{nullptr};
     QPushButton* retryOutputsButton_{nullptr};
-    QWidget* conflictBar_{nullptr};
-    QLabel* conflictSummaryLabel_{nullptr};
-    QPushButton* keepWorkbenchButton_{nullptr};
-    QPushButton* useRtlButton_{nullptr};
     QWidget* externalDecisionBar_{nullptr};
     QLabel* externalDecisionStatusLabel_{nullptr};
     QPushButton* previewExternalButton_{nullptr};
@@ -230,9 +236,6 @@ private:
     QAction* undoAction_{nullptr};
     QAction* redoAction_{nullptr};
     QAction* generateAction_{nullptr};
-    QAction* synchronizeAction_{nullptr};
-    QAction* useWorkbenchAction_{nullptr};
-    QAction* useRtlAction_{nullptr};
     QAction* openSourceAction_{nullptr};
     QAction* deleteAction_{nullptr};
     QAction* copyAction_{nullptr};
@@ -445,7 +448,6 @@ private:
     void updateRecoveryPresentation(
         const QString& message = {});
     void resolveExternalProjectSaveConflict();
-    void resolveConflictsWithConfirmation(bool useRtl);
     void applyRegisterColumnVisibility();
     void applyFieldColumnVisibility();
     void updateRegisterEmptyState();

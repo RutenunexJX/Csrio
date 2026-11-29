@@ -19,6 +19,8 @@ struct StartupOptions {
     QString profileDirectory;
     QString projectPath;
     QString selectedObjectId;
+    QString deskGridEndpoint;
+    QString deskGridLocator;
     QString error;
 };
 

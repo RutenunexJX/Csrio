@@ -16,7 +16,6 @@
 #endif
 
 #include "regmap/core/project.hpp"
-#include "regmap/core/rtl_sync.hpp"
 #include "regmap/core/serialization.hpp"
 #include "regmap/core/three_way_merge.hpp"
 #include "regmap/core/validation.hpp"
@@ -157,12 +156,7 @@ private slots:
     void opensDroppedProjectSafely();
     void createsFirstRegisterWithOneAction();
     void guidesEmptyPageAndBlock();
-    void treatsInvalidInitialRtlAsRecoverableAfterCreation();
-    void establishesMissingBaselineForIdenticalSources();
-    void blocksDivergentSourcesWithoutBaseline();
-    void resolvesMissingBaselineWithExplicitChoice();
-    void recoversAfterInvalidInitialRtlIsFixed();
-    void detectsStructuralDifferenceWithoutBaseline();
+    void preservesRetiredOutputsAcrossOpenAndSave();
     void opensProjectAndPopulatesEditableViews();
     void persistsWorkbenchLayoutPreferences();
     void keepsEnumEditorCompact();
@@ -252,7 +246,6 @@ private slots:
     void closesResolvedAutoOpenedProblems();
     void restoresGeneratedStateWhenUndoReturnsToSavedModel();
     void detectsExternallyChangedGeneratedOutputs();
-    void reportsBlockedUnsavedSyncAndRecovers();
     void searchesAndNavigatesProblems();
     void supportsSearchAndResultUtilities();
     void activatesSearchCompletionWithoutReplacingQuery();
@@ -320,13 +313,6 @@ private slots:
     void warnsWhenDeleteShiftAffectsFilteredRegisters();
     void rejectsUnsafeDeleteAndShift();
     void editsUndoesAndSavesProject();
-    void rejectsInvalidManagedRtl();
-    void preservesLocalEditsOnMalformedMultilineRtl();
-    void synchronizesManagedRtlEdits();
-    void synchronizesManagedRtlRegisterOrderWithExistingBaseline();
-    void synchronizesManagedRtlRegisterReparentWithExistingBaseline();
-    void resolvesRtlConflictFromDiffPanel();
-    void reportsAndResolvesRtlConflicts();
 };
 
 namespace {
@@ -808,35 +794,6 @@ bool dropRegisterBefore(
         view, {sourceRow}, targetRow);
 }
 
-void editManagedRtlValue(const QString& path, const QString& objectId, const QString& property,
-                         const QString& literal)
-{
-    QFile file(path);
-    QVERIFY(file.open(QIODevice::ReadOnly | QIODevice::Text));
-    QStringList lines = QString::fromUtf8(file.readAll()).split('\n');
-    file.close();
-    const QString idMarker = QStringLiteral("\"id\":\"") + objectId + QStringLiteral("\"");
-    const QString propertyMarker =
-        QStringLiteral("\"property\":\"") + property + QStringLiteral("\"");
-    bool changed = false;
-    for (QString& line : lines) {
-        if (!line.contains(idMarker) || !line.contains(propertyMarker)) {
-            continue;
-        }
-        const qsizetype equals = line.indexOf('=');
-        const qsizetype semicolon = line.indexOf(';', equals);
-        QVERIFY(equals >= 0 && semicolon > equals);
-        line.replace(equals + 1, semicolon - equals - 1, QStringLiteral(" ") + literal);
-        changed = true;
-        break;
-    }
-    QVERIFY(changed);
-    const QByteArray text = lines.join('\n').toUtf8();
-    QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate));
-    QCOMPARE(file.write(text), text.size());
-    file.close();
-}
-
 class TopLevelDialogHandler final : public QObject {
 public:
     using Handler = std::function<QString(QDialog*)>;
@@ -1075,8 +1032,8 @@ void GuiSmokeTests::appliesWorkbookTheme()
     QVERIFY(light.canvas != dark.canvas);
     QVERIFY(light.diagnosticError !=
             light.diagnosticWarning);
-    QVERIFY(dark.rtlSynced !=
-            dark.rtlConflict);
+    QVERIFY(dark.outputCurrent !=
+            dark.outputError);
     for (const WorkbenchTheme::Tokens* semantic : {&light, &dark}) {
         QVERIFY(WorkbenchTheme::contrastRatio(
                     semantic->text, semantic->canvas) >= 4.5);
@@ -1233,7 +1190,7 @@ void GuiSmokeTests::structuresCompetitionShellResponsively()
     QVERIFY(fileState != nullptr);
     QVERIFY(syncState != nullptr);
     QVERIFY(generate != nullptr);
-    QVERIFY(synchronize != nullptr);
+    QVERIFY(synchronize == nullptr);
     QVERIFY(save != nullptr);
     QVERIFY(editor != nullptr);
     QVERIFY(workspace != nullptr);
@@ -1244,7 +1201,6 @@ void GuiSmokeTests::structuresCompetitionShellResponsively()
     const auto& density = WorkbenchTheme::metrics();
     // QSS min-height excludes the border; verify the rendered control bounds.
     QVERIFY(!generate->isVisible());
-    QVERIFY(!synchronize->isVisible());
     QVERIFY(save->height() >= density.primaryControlHeight);
     for (auto* button : {save}) {
         QVERIFY(button->height() >= button->minimumSizeHint().height());
@@ -1295,7 +1251,6 @@ void GuiSmokeTests::structuresCompetitionShellResponsively()
     QVERIFY(!fileState->isVisible());
     QVERIFY(syncState->isVisible());
     QVERIFY(!generate->isVisible());
-    QVERIFY(!synchronize->isVisible());
     QVERIFY(save->isVisible());
     QVERIFY(summary->isVisible());
     QTRY_COMPARE_WITH_TIMEOUT(editor->sizes()[0], 0, 2000);
@@ -2070,18 +2025,12 @@ void GuiSmokeTests::createsWorkbenchFirstProject()
     QVERIFY(!controller.workspace()->id.empty());
     QVERIFY(QFileInfo::exists(manifestPath));
     const QString baselinePath = manifestPath + QStringLiteral(".sync.json");
-    QVERIFY(QFileInfo::exists(directory.filePath(QStringLiteral("rtl/new_device_registers.sv"))));
-    QVERIFY(QFileInfo::exists(directory.filePath(QStringLiteral("generated/register-map.xlsx"))));
-    QVERIFY(QFileInfo::exists(directory.filePath(QStringLiteral("generated/new_device_regs.h"))));
-    QVERIFY(QFileInfo::exists(directory.filePath(QStringLiteral("generated/register-map.md"))));
-    QVERIFY(QFileInfo::exists(baselinePath));
-    const auto baseline =
-        regmap::loadSyncBaseline(std::filesystem::path(baselinePath.toStdWString()));
-    QVERIFY(baseline.workspace.has_value());
-    QCOMPARE(regmap::serializeWorkspaceState(*baseline.workspace, false),
-             regmap::serializeWorkspaceState(*controller.workspace(), false));
+    QVERIFY(!QFileInfo::exists(directory.filePath("rtl/new_device_registers.sv")));
+    QVERIFY(QFileInfo::exists(directory.filePath("generated/register-map.xlsx")));
+    QVERIFY(!QFileInfo::exists(directory.filePath("generated/new_device_regs.h")));
+    QVERIFY(!QFileInfo::exists(directory.filePath("generated/register-map.md")));
+    QVERIFY(!QFileInfo::exists(baselinePath));
     QVERIFY(!controller.hasProjectErrors());
-    QVERIFY(!controller.hasConflicts());
     QVERIFY(!controller.isDirty());
 
     makeGeneratedFilesWritable(directory.path());
@@ -2122,9 +2071,9 @@ void GuiSmokeTests::createsAndReopensProjectUnderUnicodePath()
             QDir(projectDirectory)
                 .filePath(
                     QStringLiteral(
-                        "generated/register_map_regs.h"))));
+                        "generated/register-map.xlsx"))));
     QVERIFY(
-        QFileInfo::exists(
+        !QFileInfo::exists(
             manifestPath +
             QStringLiteral(
                 ".sync.json")));
@@ -2537,411 +2486,64 @@ void GuiSmokeTests::opensDroppedProjectSafely()
         secondDirectory);
 }
 
-void GuiSmokeTests::treatsInvalidInitialRtlAsRecoverableAfterCreation()
+void GuiSmokeTests::preservesRetiredOutputsAcrossOpenAndSave()
 {
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
-    QDir root(directory.path());
-    QVERIFY(root.mkpath(QStringLiteral("rtl")));
-    const QString manifestPath =
-        directory.filePath(QStringLiteral("created.regmap.yaml"));
-    const QString rtlPath =
-        directory.filePath(QStringLiteral("rtl/created_registers.sv"));
-    const QString baselinePath =
-        manifestPath + QStringLiteral(".sync.json");
-
-    QFile rtlFile(rtlPath);
-    QVERIFY(rtlFile.open(
-        QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate));
-    const QByteArray invalidRtl(
-        "module created_registers;\n"
-        "// RMW:BEGIN\n"
-        "localparam logic [63:0] INVALID = 64'hx;\n");
-    QCOMPARE(rtlFile.write(invalidRtl), invalidRtl.size());
-    rtlFile.close();
-
+    const QString project = directory.filePath("legacy.regmap.yaml");
+    createProject(project);
+    QVERIFY(QDir(directory.path()).mkpath("rtl"));
+    QVERIFY(QDir(directory.path()).mkpath("generated"));
+    const QStringList legacyFiles{directory.filePath("rtl/gui_registers.sv"),
+        directory.filePath("generated/gui_regs.h"), directory.filePath("generated/register-map.md"),
+        project + ".sync.json"};
+    const QByteArray original("User-owned legacy content\r\n");
+    for (const auto& path : legacyFiles) {
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(original), original.size());
+    }
     ProjectController controller;
-    QSignalSpy statusChanged(
-        &controller, &ProjectController::syncStatusChanged);
-    QVERIFY(controller.createProject(manifestPath));
-    QVERIFY(controller.workspace() != nullptr);
-    QVERIFY(controller.manifest() != nullptr);
-    QCOMPARE(controller.manifestPath(),
-             std::filesystem::path(manifestPath.toStdWString()));
-    QCOMPARE(controller.workspace()->name, std::string("created"));
-    QVERIFY(controller.hasProjectErrors());
-    QVERIFY(!controller.isDirty());
-    QVERIFY(!QFileInfo::exists(baselinePath));
-    QVERIFY(std::ranges::any_of(
-        controller.diagnostics(),
-        [](const regmap::Diagnostic& diagnostic) {
-            return diagnostic.severity ==
-                regmap::DiagnosticSeverity::error;
-        }));
-    QVERIFY(!statusChanged.isEmpty());
-    QVERIFY(statusChanged.last().at(0).toString().contains(
-        QStringLiteral("Managed RTL is invalid")));
-    QVERIFY(statusChanged.last().at(0).toString().contains(
-        QStringLiteral("synchronization is blocked")));
-
-    QVERIFY(QFile::remove(rtlPath));
-    controller.synchronizeNow();
+    QVERIFY(controller.openProject(project));
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.generationPending(), 30000);
     QVERIFY(!controller.hasProjectErrors());
-    QVERIFY(!controller.isDirty());
-    QVERIFY(QFileInfo::exists(rtlPath));
-    QVERIFY(QFileInfo::exists(baselinePath));
-
-    makeGeneratedFilesWritable(directory.path());
-}
-
-void GuiSmokeTests::establishesMissingBaselineForIdenticalSources()
-{
-    QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    const QString manifestPath = directory.filePath(QStringLiteral("project.regmap.yaml"));
-    const QString rtlPath = directory.filePath(QStringLiteral("rtl/gui_registers.sv"));
-    const QString baselinePath = manifestPath + QStringLiteral(".sync.json");
-    createProject(manifestPath);
-
-    const auto source =
-        regmap::openProject(std::filesystem::path(manifestPath.toStdWString()));
-    QVERIFY(source.workspace.has_value());
-    QVERIFY(source.manifest.has_value());
-    QVERIFY(regmap::writeManagedRtl(std::filesystem::path(rtlPath.toStdWString()),
-                                    source.manifest->rtl.moduleName,
-                                    *source.workspace)
-                .empty());
-    QVERIFY(!QFileInfo::exists(baselinePath));
-
-    ProjectController controller;
-    controller.openProject(manifestPath);
-
-    QVERIFY(!controller.requiresInitialSyncChoice());
-    QVERIFY(!controller.hasConflicts());
-    QVERIFY(!controller.hasProjectErrors());
-    QVERIFY(!controller.isDirty());
-    QVERIFY(QFileInfo::exists(baselinePath));
-    const auto baseline =
-        regmap::loadSyncBaseline(std::filesystem::path(baselinePath.toStdWString()));
-    QVERIFY(baseline.workspace.has_value());
-    QCOMPARE(regmap::serializeWorkspaceState(*baseline.workspace, false),
-             regmap::serializeWorkspaceState(*controller.workspace(), false));
-    const auto parsedRtl =
-        regmap::parseManagedRtl(std::filesystem::path(rtlPath.toStdWString()));
-    QVERIFY(parsedRtl.workspace.has_value());
-    QCOMPARE(regmap::serializeWorkspaceState(*parsedRtl.workspace, false),
-             regmap::serializeWorkspaceState(*controller.workspace(), false));
-    QVERIFY(QFileInfo::exists(
-        directory.filePath(QStringLiteral("generated/register-map.xlsx"))));
-    QVERIFY(QFileInfo::exists(directory.filePath(QStringLiteral("generated/gui_regs.h"))));
-    QVERIFY(QFileInfo::exists(
-        directory.filePath(QStringLiteral("generated/register-map.md"))));
-
-    makeGeneratedFilesWritable(directory.path());
-}
-
-void GuiSmokeTests::blocksDivergentSourcesWithoutBaseline()
-{
-    QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    const QString manifestPath = directory.filePath(QStringLiteral("project.regmap.yaml"));
-    const QString rtlPath = directory.filePath(QStringLiteral("rtl/gui_registers.sv"));
-    const QString baselinePath = manifestPath + QStringLiteral(".sync.json");
-    createProject(manifestPath);
-
-    auto source = regmap::openProject(std::filesystem::path(manifestPath.toStdWString()));
-    QVERIFY(source.workspace.has_value());
-    QVERIFY(source.manifest.has_value());
-    regmap::findRegister(*source.workspace, "reg-status")->offset = 8;
-    QVERIFY(regmap::writeManagedRtl(std::filesystem::path(rtlPath.toStdWString()),
-                                    source.manifest->rtl.moduleName,
-                                    *source.workspace)
-                .empty());
-    QFile manifestFile(manifestPath);
-    QVERIFY(manifestFile.open(QIODevice::ReadOnly));
-    const QByteArray originalManifest = manifestFile.readAll();
-    manifestFile.close();
-    QFile rtlFile(rtlPath);
-    QVERIFY(rtlFile.open(QIODevice::ReadOnly));
-    const QByteArray originalRtl = rtlFile.readAll();
-    rtlFile.close();
-
-    MainWindow window;
-    window.resize(1200, 760);
-    window.show();
-    window.openProjectPath(manifestPath);
-    QTest::qWait(50);
-
-    auto* controller = window.findChild<ProjectController*>();
-    auto* conflictBar = window.findChild<QWidget*>(QStringLiteral("conflictBar"));
-    auto* conflictSummary = window.findChild<QLabel*>(QStringLiteral("conflictSummaryLabel"));
-    auto* keepWorkbench =
-        window.findChild<QPushButton*>(QStringLiteral("keepWorkbenchButton"));
-    auto* useRtl = window.findChild<QPushButton*>(QStringLiteral("useRtlButton"));
-    auto* diff = window.findChild<QTableView*>(QStringLiteral("diffView"));
-    auto* state = window.findChild<QLabel*>(QStringLiteral("syncStateBadge"));
-    QVERIFY(controller != nullptr);
-    QVERIFY(conflictBar != nullptr);
-    QVERIFY(conflictSummary != nullptr);
-    QVERIFY(keepWorkbench != nullptr);
-    QVERIFY(useRtl != nullptr);
-    QVERIFY(diff != nullptr);
-    QVERIFY(state != nullptr);
-
-    QVERIFY(controller->requiresInitialSyncChoice());
-    QVERIFY(controller->hasConflicts());
-    QVERIFY(controller->hasProjectErrors());
-    QCOMPARE(controller->conflicts().size(), std::size_t{1});
-    QCOMPARE(controller->conflicts().front().property, std::string("<initial-sync>"));
-    QCOMPARE(regmap::findRegister(*controller->workspace(), "reg-status")->offset,
-             std::uint64_t{0});
-    QVERIFY(std::ranges::any_of(
-        controller->diagnostics(), [](const regmap::Diagnostic& diagnostic) {
-            return diagnostic.code == "RM5301";
-        }));
-    QTRY_VERIFY_WITH_TIMEOUT(conflictBar->isVisible(), 1000);
-    QVERIFY(keepWorkbench->isVisible());
-    QVERIFY(useRtl->isVisible());
-    QVERIFY(conflictSummary->text().contains(QStringLiteral("No synchronization baseline")));
-    QVERIFY(conflictSummary->text().contains(QStringLiteral("No file has been overwritten")));
-    QVERIFY(diff->model()->rowCount() >= 2);
-    QVERIFY(state->text().startsWith(QStringLiteral("Conflict")));
-    QVERIFY(!QFileInfo::exists(baselinePath));
-    QVERIFY(!QFileInfo::exists(
-        directory.filePath(QStringLiteral("generated/register-map.xlsx"))));
-
-    bool choiceDialogSeen = false;
-    bool choiceImpactDescribed = false;
-    QTimer::singleShot(0, &window, [&] {
-        auto* dialog =
-            qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
-        if (dialog == nullptr) {
-            return;
-        }
-        choiceDialogSeen = true;
-        auto* resolve = dialog->findChild<QPushButton*>(
-            QStringLiteral("confirmConflictResolutionButton"));
-        choiceImpactDescribed =
-            dialog->windowTitle() ==
-                QStringLiteral("Choose Initial Synchronization Source") &&
-            dialog->text().contains(
-                QStringLiteral("complete managed RTL model")) &&
-            dialog->informativeText().contains(
-                QStringLiteral(
-                    "current Workbench model and project file will be replaced")) &&
-            dialog->informativeText().contains(
-                QStringLiteral("detected model difference(s)")) &&
-            dialog->informativeText().contains(
-                QStringLiteral("No file is changed if you cancel")) &&
-            resolve != nullptr &&
-            resolve->text() == QStringLiteral("Use complete RTL") &&
-            dialog->defaultButton() ==
-                dialog->button(QMessageBox::Cancel);
-        QTest::mouseClick(
-            dialog->button(QMessageBox::Cancel), Qt::LeftButton);
-    });
-    QTest::mouseClick(useRtl, Qt::LeftButton);
-    QVERIFY(choiceDialogSeen);
-    QVERIFY(choiceImpactDescribed);
-    QVERIFY(controller->requiresInitialSyncChoice());
-    QVERIFY(controller->hasConflicts());
-    QVERIFY(window.statusBar()->currentMessage().contains(
-        QStringLiteral("choice cancelled · no file changed")));
-    QVERIFY(!QFileInfo::exists(baselinePath));
-
-    controller->save();
-    controller->synchronizeNow();
-    QCoreApplication::processEvents();
-    QVERIFY(controller->requiresInitialSyncChoice());
-    QVERIFY(!QFileInfo::exists(baselinePath));
-    QVERIFY(manifestFile.open(QIODevice::ReadOnly));
-    QCOMPARE(manifestFile.readAll(), originalManifest);
-    manifestFile.close();
-    QVERIFY(rtlFile.open(QIODevice::ReadOnly));
-    QCOMPARE(rtlFile.readAll(), originalRtl);
-    rtlFile.close();
-}
-
-void GuiSmokeTests::resolvesMissingBaselineWithExplicitChoice()
-{
-    const auto exerciseChoice = [](bool useRtlChoice) {
-        QTemporaryDir directory;
-        QVERIFY(directory.isValid());
-        const QString manifestPath =
-            directory.filePath(QStringLiteral("project.regmap.yaml"));
-        const QString rtlPath = directory.filePath(QStringLiteral("rtl/gui_registers.sv"));
-        const QString baselinePath = manifestPath + QStringLiteral(".sync.json");
-        createProject(manifestPath);
-
-        auto source =
-            regmap::openProject(std::filesystem::path(manifestPath.toStdWString()));
-        QVERIFY(source.workspace.has_value());
-        QVERIFY(source.manifest.has_value());
-        regmap::findRegister(*source.workspace, "reg-status")->offset = 8;
-        QVERIFY(regmap::writeManagedRtl(std::filesystem::path(rtlPath.toStdWString()),
-                                        source.manifest->rtl.moduleName,
-                                        *source.workspace)
-                    .empty());
-
-        ProjectController controller;
-        controller.openProject(manifestPath);
-        QVERIFY(controller.requiresInitialSyncChoice());
-        if (useRtlChoice) {
-            controller.useRtlForConflicts();
-        } else {
-            controller.useWorkbenchForConflicts();
-        }
-
-        const std::uint64_t expected = useRtlChoice ? 8 : 0;
-        QVERIFY(!controller.requiresInitialSyncChoice());
-        QVERIFY(!controller.hasConflicts());
-        QVERIFY(!controller.hasProjectErrors());
-        QVERIFY(!controller.isDirty());
-        QCOMPARE(regmap::findRegister(*controller.workspace(), "reg-status")->offset, expected);
-        QVERIFY(QFileInfo::exists(baselinePath));
-
-        const auto reopened =
-            regmap::openProject(std::filesystem::path(manifestPath.toStdWString()));
-        QVERIFY(reopened.workspace.has_value());
-        QCOMPARE(regmap::findRegister(*reopened.workspace, "reg-status")->offset, expected);
-        const auto parsedRtl =
-            regmap::parseManagedRtl(std::filesystem::path(rtlPath.toStdWString()));
-        QVERIFY(parsedRtl.workspace.has_value());
-        QCOMPARE(regmap::findRegister(*parsedRtl.workspace, "reg-status")->offset, expected);
-        const auto baseline =
-            regmap::loadSyncBaseline(std::filesystem::path(baselinePath.toStdWString()));
-        QVERIFY(baseline.workspace.has_value());
-        QCOMPARE(regmap::findRegister(*baseline.workspace, "reg-status")->offset, expected);
-        QVERIFY(QFileInfo::exists(
-            directory.filePath(QStringLiteral("generated/register-map.xlsx"))));
-        QVERIFY(QFileInfo::exists(directory.filePath(QStringLiteral("generated/gui_regs.h"))));
-        QVERIFY(QFileInfo::exists(
-            directory.filePath(QStringLiteral("generated/register-map.md"))));
-
-        if (useRtlChoice) {
-            QVERIFY(controller.canUndo());
-            controller.undo();
-            QCOMPARE(regmap::findRegister(*controller.workspace(), "reg-status")->offset,
-                     std::uint64_t{0});
-            QVERIFY(controller.isDirty());
-        }
-        makeGeneratedFilesWritable(directory.path());
-    };
-
-    exerciseChoice(false);
-    exerciseChoice(true);
-}
-
-void GuiSmokeTests::recoversAfterInvalidInitialRtlIsFixed()
-{
-    QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    const QString manifestPath = directory.filePath(QStringLiteral("project.regmap.yaml"));
-    const QString rtlPath = directory.filePath(QStringLiteral("rtl/gui_registers.sv"));
-    const QString baselinePath = manifestPath + QStringLiteral(".sync.json");
-    createProject(manifestPath);
-
-    auto source = regmap::openProject(std::filesystem::path(manifestPath.toStdWString()));
-    QVERIFY(source.workspace.has_value());
-    QVERIFY(source.manifest.has_value());
-    regmap::findRegister(*source.workspace, "reg-status")->offset = 8;
-    QVERIFY(regmap::writeManagedRtl(std::filesystem::path(rtlPath.toStdWString()),
-                                    source.manifest->rtl.moduleName,
-                                    *source.workspace)
-                .empty());
-    editManagedRtlValue(rtlPath, QStringLiteral("reg-status"), QStringLiteral("offset"),
-                        QStringLiteral("64'hx"));
-
-    ProjectController controller;
-    controller.openProject(manifestPath);
-    QVERIFY(controller.hasProjectErrors());
-    QVERIFY(!controller.requiresInitialSyncChoice());
-    QVERIFY(!controller.hasConflicts());
-    QCOMPARE(regmap::findRegister(*controller.workspace(), "reg-status")->offset,
-             std::uint64_t{0});
-    QVERIFY(!QFileInfo::exists(baselinePath));
-    QVERIFY(std::ranges::any_of(
-        controller.diagnostics(), [](const regmap::Diagnostic& diagnostic) {
-            return diagnostic.code == "RM5003";
-        }));
-
-    editManagedRtlValue(rtlPath, QStringLiteral("reg-status"), QStringLiteral("offset"),
-                        QStringLiteral("64'h8"));
-
-    controller.synchronizeNow();
-    QVERIFY(controller.requiresInitialSyncChoice());
-    QVERIFY(controller.hasConflicts());
-    QVERIFY(controller.hasProjectErrors());
-    QCOMPARE(regmap::findRegister(*controller.workspace(), "reg-status")->offset,
-             std::uint64_t{0});
-    QVERIFY(!QFileInfo::exists(baselinePath));
-    QVERIFY(std::ranges::any_of(
-        controller.diagnostics(), [](const regmap::Diagnostic& diagnostic) {
-            return diagnostic.code == "RM5301";
-        }));
-}
-
-void GuiSmokeTests::detectsStructuralDifferenceWithoutBaseline()
-{
-    QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    const QString manifestPath = directory.filePath(QStringLiteral("project.regmap.yaml"));
-    const QString rtlPath = directory.filePath(QStringLiteral("rtl/gui_registers.sv"));
-    const QString baselinePath = manifestPath + QStringLiteral(".sync.json");
-    createTwoRegisterProject(manifestPath);
-
-    auto source = regmap::openProject(std::filesystem::path(manifestPath.toStdWString()));
-    QVERIFY(source.workspace.has_value());
-    QVERIFY(source.manifest.has_value());
-    auto& registers = source.workspace->addressSpaces.front().blocks.front().registers;
-    QCOMPARE(registers.size(), std::size_t{2});
-    std::reverse(registers.begin(), registers.end());
-    QVERIFY(regmap::writeManagedRtl(std::filesystem::path(rtlPath.toStdWString()),
-                                    source.manifest->rtl.moduleName,
-                                    *source.workspace)
-                .empty());
-
-    const auto yaml =
-        regmap::openProject(std::filesystem::path(manifestPath.toStdWString()));
-    const auto rtl = regmap::parseManagedRtl(std::filesystem::path(rtlPath.toStdWString()));
-    QVERIFY(yaml.workspace.has_value());
-    QVERIFY(rtl.workspace.has_value());
-    const auto structuralChanges = regmap::diffWorkspaces(*yaml.workspace, *rtl.workspace);
-    QCOMPARE(structuralChanges.size(), std::size_t{2});
-    QVERIFY(std::ranges::all_of(structuralChanges, [](const regmap::ModelChange& change) {
-        return change.objectKind == regmap::ObjectKind::reg &&
-            change.summary == "Moved or reordered";
+    QCOMPARE(controller.artifacts().size(), std::size_t{1});
+    const QByteArray diskEdit("external revision\n");
+    QFile sv(legacyFiles.front());
+    QVERIFY(sv.open(QIODevice::WriteOnly));
+    QCOMPARE(sv.write(diskEdit), diskEdit.size());
+    sv.close();
+    QVERIFY(controller.editWorkspace("Edit field", [](regmap::Workspace& model) {
+        regmap::findField(model, "field-ready")->description = "XLSX only";
     }));
-    QVERIFY(regmap::serializeWorkspaceState(*yaml.workspace, false) !=
-            regmap::serializeWorkspaceState(*rtl.workspace, false));
-
-    ProjectController controller;
-    controller.openProject(manifestPath);
-    QVERIFY(controller.requiresInitialSyncChoice());
-    QVERIFY(controller.hasConflicts());
-    QVERIFY(!QFileInfo::exists(baselinePath));
-    QCOMPARE(controller.workspace()->addressSpaces.front().blocks.front().registers.front().id,
-             std::string("reg-status"));
-
-    controller.useRtlForConflicts();
-    QVERIFY(!controller.requiresInitialSyncChoice());
-    QVERIFY(!controller.hasConflicts());
+    controller.save();
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.generationPending(), 30000);
     QVERIFY(!controller.isDirty());
-    QVERIFY(controller.canUndo());
-    QVERIFY(QFileInfo::exists(baselinePath));
-    QCOMPARE(controller.workspace()->addressSpaces.front().blocks.front().registers.front().id,
-             std::string("reg-control"));
-    controller.undo();
-    QVERIFY(controller.isDirty());
-    QCOMPARE(controller.changes().size(), std::size_t{2});
-    QVERIFY(std::ranges::all_of(
-        controller.changes(), [](const regmap::ModelChange& change) {
-            return change.objectKind == regmap::ObjectKind::reg &&
-                change.summary == "Moved or reordered";
-        }));
-    QCOMPARE(controller.workspace()->addressSpaces.front().blocks.front().registers.front().id,
-             std::string("reg-status"));
-
+    QVERIFY(controller.generatedArtifactIsCurrent(0));
+    QVERIFY(controller.openProject(project));
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.generationPending(), 30000);
+    QCOMPARE(regmap::findField(*controller.workspace(), "field-ready")->description, std::string("XLSX only"));
+    QFile yaml(project);
+    QVERIFY(yaml.open(QIODevice::ReadOnly));
+    const auto bytes = yaml.readAll();
+    yaml.close();
+    QVERIFY(!bytes.contains("rtl:") && !bytes.contains("c-header") && !bytes.contains("markdown"));
+    for (const auto& path : legacyFiles) {
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), path == sv.fileName() ? diskEdit : original);
+    }
+    QVERIFY(controller.editWorkspace("Final field edit", [](regmap::Workspace& model) {
+        regmap::findField(model, "field-ready")->description = "Saved on close";
+    }));
+    controller.save();
+    controller.finishPendingWorkbookSave();
+    QVERIFY(!controller.isDirty());
+    QVERIFY(!controller.generationPending());
+    const auto disk = regmap::openProject(std::filesystem::path(project.toStdWString()));
+    QVERIFY(disk.workspace);
+    QCOMPARE(regmap::findField(*disk.workspace, "field-ready")->description, std::string("Saved on close"));
+    QVERIFY(controller.generatedArtifactIsCurrent(0));
     makeGeneratedFilesWritable(directory.path());
 }
 
@@ -3020,7 +2622,7 @@ void GuiSmokeTests::opensProjectAndPopulatesEditableViews()
         registers->isColumnHidden(12));
     QCOMPARE(fields->model()->columnCount(), 14);
     QCOMPARE(problems->model()->rowCount(), 0);
-    QCOMPARE(generated->model()->rowCount(), 3);
+    QCOMPARE(generated->model()->rowCount(), 1);
     QVERIFY(registers->model()->flags(registers->model()->index(0, 0)) & Qt::ItemIsEditable);
     QVERIFY(!(registers->model()->flags(registers->model()->index(0, 2)) & Qt::ItemIsEditable));
     QVERIFY(fields->model()->flags(fields->model()->index(0, 0)) & Qt::ItemIsEditable);
@@ -3944,7 +3546,7 @@ void GuiSmokeTests::navigatesHierarchyAndOpensFieldsExplicitly()
     QVERIFY(std::ranges::any_of(toolbarCommands,
                                [](const QString& text) { return text.startsWith("Open Project"); }));
     QVERIFY(!toolbarCommands.contains(
-        QStringLiteral("Save && Sync")));
+        QStringLiteral("Save")));
     auto* saveSyncButton =
         window.findChild<QToolButton*>(
             QStringLiteral(
@@ -3959,10 +3561,10 @@ void GuiSmokeTests::navigatesHierarchyAndOpensFieldsExplicitly()
                 "synchronizeButton"));
     QVERIFY(saveSyncButton != nullptr);
     QVERIFY(generateButton != nullptr);
-    QVERIFY(synchronizeButton != nullptr);
+    QVERIFY(synchronizeButton == nullptr);
     QVERIFY(saveSyncButton->isVisible());
     QCOMPARE(saveSyncButton->text(),
-             QStringLiteral("Save + Sync"));
+             QStringLiteral("Save"));
     QVERIFY(openXlsxButton->isVisible());
     QCOMPARE(
         openXlsxButton->text(),
@@ -5276,7 +4878,7 @@ void GuiSmokeTests::invalidatesDiffSnapshotsWhenReplacingProject()
     QVERIFY(controller.openProject(firstManifest));
     QVERIFY(!controller.hasProjectErrors());
     QVERIFY(controller.savedChanges().empty());
-    QVERIFY(controller.changes().empty());
+    QVERIFY(controller.savedChanges().empty());
     const auto firstRevision = controller.modelRevision();
     const auto snapshotsBeforeReplacement =
         controller.property("diffSnapshotBuildCount").toULongLong();
@@ -5292,7 +4894,7 @@ void GuiSmokeTests::invalidatesDiffSnapshotsWhenReplacingProject()
     QCOMPARE(controller.modelRevision(), firstRevision);
     QVERIFY(controller.property("diffSnapshotBuildCount").toULongLong() >
             snapshotsBeforeReplacement);
-    QVERIFY(controller.changes().empty());
+    QVERIFY(controller.savedChanges().empty());
     QVERIFY(controller.savedChanges().empty());
 
     const std::string workspaceId = controller.workspace()->id;
@@ -5301,7 +4903,8 @@ void GuiSmokeTests::invalidatesDiffSnapshotsWhenReplacingProject()
         QStringLiteral("Rename replacement project"), [](regmap::Workspace& workspace) {
             workspace.name += " edited";
         }));
-    for (const auto* changes : {&controller.changes(), &controller.savedChanges()}) {
+    {
+        const auto* changes = &controller.savedChanges();
         QCOMPARE(changes->size(), std::size_t{1});
         QCOMPARE(changes->front().id, workspaceId);
         QVERIFY(changes->front().objectKind == regmap::ObjectKind::workspace);
@@ -5311,7 +4914,7 @@ void GuiSmokeTests::invalidatesDiffSnapshotsWhenReplacingProject()
     controller.undo();
     QCOMPARE(controller.workspace()->name, originalName);
     QVERIFY(!controller.isDirty());
-    QVERIFY(controller.changes().empty());
+    QVERIFY(controller.savedChanges().empty());
     QVERIFY(controller.savedChanges().empty());
 
     makeGeneratedFilesWritable(root.filePath(QStringLiteral("first")));
@@ -5492,7 +5095,7 @@ void GuiSmokeTests::retainsCurrentProjectWhenCreationFails()
             workspace.name = "Unsaved Workspace Kept";
         }));
     QVERIFY(controller->isDirty());
-    QCOMPARE(controller->changes().size(), std::size_t{1});
+    QCOMPARE(controller->savedChanges().size(), std::size_t{1});
     const std::size_t undoDepth = controller->undoDepth();
     const std::filesystem::path originalManifest =
         controller->manifestPath();
@@ -6053,7 +5656,7 @@ void GuiSmokeTests::confirmsDiscardBeforeReloadingDirtyProject()
             workspace.name = "Local Unsaved Workspace";
         }));
     QVERIFY(controller->isDirty());
-    QCOMPARE(controller->changes().size(), std::size_t{1});
+    QCOMPARE(controller->savedChanges().size(), std::size_t{1});
     const std::size_t dirtyUndoDepth = controller->undoDepth();
     QVERIFY(dirtyUndoDepth > 0);
 
@@ -6099,7 +5702,7 @@ void GuiSmokeTests::confirmsDiscardBeforeReloadingDirtyProject()
                     dialog->informativeText().contains(
                         QStringLiteral("Undo history")) &&
                     dialog->informativeText().contains(
-                        QStringLiteral("Use Save & Sync first")) &&
+                        QStringLiteral("Use Save first")) &&
                     proceed != nullptr &&
                     proceed->text() ==
                         QStringLiteral("Discard and Reload") &&
@@ -7005,8 +6608,6 @@ void GuiSmokeTests::protectsUnsavedChangesWhenClosing()
     QVERIFY(directory.isValid());
     const QString manifest =
         directory.filePath(QStringLiteral("close-protection.regmap.yaml"));
-    const QString rtlPath =
-        directory.filePath(QStringLiteral("rtl/gui_registers.sv"));
     createProject(manifest);
 
     MainWindow window;
@@ -7027,7 +6628,7 @@ void GuiSmokeTests::protectsUnsavedChangesWhenClosing()
                 "Unsaved close description";
         }));
     QVERIFY(controller->isDirty());
-    QCOMPARE(controller->changes().size(), std::size_t{1});
+    QCOMPARE(controller->savedChanges().size(), std::size_t{1});
     const std::size_t undoDepth = controller->undoDepth();
 
     struct CloseInvocation {
@@ -7061,7 +6662,7 @@ void GuiSmokeTests::protectsUnsavedChangesWhenClosing()
                         QStringLiteral("close-protection.regmap.yaml")) &&
                     dialog->text().contains(QStringLiteral("before closing")) &&
                     dialog->informativeText().contains(
-                        QStringLiteral("Save & Sync")) &&
+                        QStringLiteral("Save")) &&
                     dialog->informativeText().contains(
                         QStringLiteral("Undo history")) &&
                     dialog->informativeText().contains(
@@ -7093,11 +6694,10 @@ void GuiSmokeTests::protectsUnsavedChangesWhenClosing()
     QVERIFY(window.statusBar()->currentMessage().contains(
         QStringLiteral("1 unsaved Workbench change kept")));
 
-    editManagedRtlValue(
-        rtlPath, QStringLiteral("reg-status"),
-        QStringLiteral("offset"), QStringLiteral("64'hx"));
-    const CloseInvocation blockedSave =
-        invokeClose(QMessageBox::Save);
+    QVERIFY(controller->editWorkspace("Invalid register width", [](regmap::Workspace& workspace) {
+        regmap::findRegister(workspace, "reg-status")->width = 0;
+    }));
+    const CloseInvocation blockedSave = invokeClose(QMessageBox::Save);
     QVERIFY(blockedSave.dialogSeen);
     QVERIFY(blockedSave.impactDescribed);
     QVERIFY(!blockedSave.closed);
@@ -7171,7 +6771,7 @@ void GuiSmokeTests::confirmsUnsavedChangesBeforeReplacingProject()
             workspace.name = "Unsaved Current Workspace";
         }));
     QVERIFY(controller->isDirty());
-    QCOMPARE(controller->changes().size(), std::size_t{1});
+    QCOMPARE(controller->savedChanges().size(), std::size_t{1});
     const std::size_t undoDepth = controller->undoDepth();
 
     struct ReplacementInvocation {
@@ -7217,7 +6817,7 @@ void GuiSmokeTests::confirmsUnsavedChangesBeforeReplacingProject()
                         dialog->text().contains(
                             QStringLiteral("opening another project")) &&
                         dialog->informativeText().contains(
-                            QStringLiteral("Save & Sync")) &&
+                            QStringLiteral("Save")) &&
                         dialog->informativeText().contains(
                             QStringLiteral("Undo history")) &&
                         dialog->informativeText().contains(
@@ -16794,14 +16394,6 @@ void GuiSmokeTests::updatesEveryInlineDiagnosticRowWithDuplicateIds()
     QCOMPARE(file.write(bytes), bytes.size());
     file.close();
 
-    // Keep the deliberately invalid identities out of initial RTL reconciliation,
-    // which matches objects by ID. The loaded model must stay available for repair.
-    QVERIFY(QDir().mkpath(directory.filePath("rtl")));
-    QFile rtl(directory.filePath("rtl/gui_registers.sv"));
-    QVERIFY(rtl.open(QIODevice::WriteOnly));
-    const QByteArray unmanagedRtl("module gui_registers (); endmodule\n");
-    QCOMPARE(rtl.write(unmanagedRtl), unmanagedRtl.size());
-    rtl.close();
 
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest)); // Duplicate IDs remain loadable for repair.
@@ -17251,7 +16843,7 @@ void GuiSmokeTests::showsUnifiedSyncStateAndGeneratedResults()
     QVERIFY(nextProblem != nullptr);
 
     QTRY_VERIFY_WITH_TIMEOUT(state->text().startsWith(QStringLiteral("Synchronized")), 2000);
-    QCOMPARE(generated->model()->rowCount(), 3);
+    QCOMPARE(generated->model()->rowCount(), 1);
     QCOMPARE(generated->model()->columnCount(), 4);
     for (int row = 0; row < generated->model()->rowCount(); ++row) {
         QCOMPARE(generated->model()->index(row, 2).data().toString(),
@@ -17273,7 +16865,7 @@ void GuiSmokeTests::showsUnifiedSyncStateAndGeneratedResults()
     QVERIFY(
         resultsToggle->toolTip().contains(
             QStringLiteral(
-                "0 problems, 3 generated outputs, 0 pending changes")));
+                "0 problems, 1 generated output, 0 pending changes")));
     toggleResults->trigger();
     QTRY_VERIFY_WITH_TIMEOUT(tabs->isVisible(), 2000);
     QVERIFY(toggleResults->isChecked());
@@ -17301,7 +16893,7 @@ void GuiSmokeTests::showsUnifiedSyncStateAndGeneratedResults()
     resultsToggle->click();
     QTRY_VERIFY_WITH_TIMEOUT(
         tabs->isHidden(), 2000);
-    QCOMPARE(save->text(), QStringLiteral("Save && Sync"));
+    QCOMPARE(save->text(), QStringLiteral("Save"));
     QVERIFY(save->isEnabled());
     QVERIFY(openXlsx->isEnabled());
     QCOMPARE(
@@ -17339,7 +16931,7 @@ void GuiSmokeTests::showsUnifiedSyncStateAndGeneratedResults()
     QVERIFY(openXlsxButton->isVisible());
     save->trigger();
     QTRY_VERIFY_WITH_TIMEOUT(state->text().startsWith(QStringLiteral("Synchronized")), 4000);
-    QCOMPARE(generated->model()->rowCount(), 3);
+    QCOMPARE(generated->model()->rowCount(), 1);
     QTRY_VERIFY_WITH_TIMEOUT(
         openXlsx->toolTip()
             .contains(
@@ -18272,7 +17864,7 @@ void GuiSmokeTests::preservesGeneratedAndDiffProgressAcrossRefresh()
     QVERIFY(copy != nullptr);
     QTRY_COMPARE_WITH_TIMEOUT(
         generated->model()->rowCount(),
-        3, 2000);
+        1, 2000);
     QCOMPARE(
         generated->horizontalHeader()
             ->sectionResizeMode(1),
@@ -18323,24 +17915,24 @@ void GuiSmokeTests::preservesGeneratedAndDiffProgressAcrossRefresh()
     generated->selectionModel()
         ->select(
             generated->model()
-                ->index(1, 2),
+                ->index(0, 2),
             QItemSelectionModel::
                 ClearAndSelect);
     generated->selectionModel()
         ->select(
             generated->model()
-                ->index(2, 1),
+                ->index(0, 1),
             QItemSelectionModel::
                 Select);
     generated->selectionModel()
         ->setCurrentIndex(
             generated->model()
-                ->index(1, 2),
+                ->index(0, 2),
             QItemSelectionModel::
                 NoUpdate);
     const QString generatedTarget =
         generated->model()
-            ->index(1, 0)
+            ->index(0, 0)
             .data()
             .toString();
     const QStringList expectedGeneratedCells =
@@ -18691,9 +18283,10 @@ void GuiSmokeTests::explainsGeneratedArtifactFreshnessOnOpen()
             QStringLiteral(
                 "generatedView"));
     QVERIFY(controller != nullptr);
+    QTRY_VERIFY_WITH_TIMEOUT(!controller->generationPending(), 30000);
     QVERIFY(generated != nullptr);
 
-    const auto markdownRow =
+    const auto workbookRow =
         [generated] {
             for (int row = 0;
                  row <
@@ -18705,14 +18298,14 @@ void GuiSmokeTests::explainsGeneratedArtifactFreshnessOnOpen()
                         .data()
                         .toString() ==
                     QStringLiteral(
-                        "markdown")) {
+                        "xlsx")) {
                     return row;
                 }
             }
             return -1;
         };
     QTRY_VERIFY_WITH_TIMEOUT(
-        markdownRow() >= 0,
+        workbookRow() >= 0,
         2000);
 
     QVERIFY(controller->editWorkspace(
@@ -18730,7 +18323,7 @@ void GuiSmokeTests::explainsGeneratedArtifactFreshnessOnOpen()
     QTRY_COMPARE_WITH_TIMEOUT(
         generated->model()
             ->index(
-                markdownRow(), 2)
+                workbookRow(), 2)
             .data()
             .toString(),
         QStringLiteral(
@@ -18740,7 +18333,7 @@ void GuiSmokeTests::explainsGeneratedArtifactFreshnessOnOpen()
     FileUrlHandlerScope handler;
     Q_EMIT generated->doubleClicked(
         generated->model()->index(
-            markdownRow(), 0));
+            workbookRow(), 0));
     QTRY_COMPARE_WITH_TIMEOUT(
         handler.probe.openedUrls
             .size(),
@@ -18750,7 +18343,7 @@ void GuiSmokeTests::explainsGeneratedArtifactFreshnessOnOpen()
             ->currentMessage()
             .contains(
                 QStringLiteral(
-                    "Opened last saved markdown")));
+                    "Opened last saved xlsx")));
     QVERIFY(
         window.statusBar()
             ->currentMessage()
@@ -18762,7 +18355,7 @@ void GuiSmokeTests::explainsGeneratedArtifactFreshnessOnOpen()
     QTRY_COMPARE_WITH_TIMEOUT(
         generated->model()
             ->index(
-                markdownRow(), 2)
+                workbookRow(), 2)
             .data()
             .toString(),
         QStringLiteral(
@@ -18772,7 +18365,7 @@ void GuiSmokeTests::explainsGeneratedArtifactFreshnessOnOpen()
         .clear();
     Q_EMIT generated->doubleClicked(
         generated->model()->index(
-            markdownRow(), 0));
+            workbookRow(), 0));
     QTRY_COMPARE_WITH_TIMEOUT(
         handler.probe.openedUrls
             .size(),
@@ -18781,7 +18374,7 @@ void GuiSmokeTests::explainsGeneratedArtifactFreshnessOnOpen()
         window.statusBar()
             ->currentMessage(),
         QStringLiteral(
-            "Opened generated markdown"));
+            "Opened generated xlsx"));
 
     makeGeneratedFilesWritable(
         directory.path());
@@ -18906,9 +18499,10 @@ void GuiSmokeTests::restoresGeneratedStateWhenUndoReturnsToSavedModel()
     QVERIFY(retry != nullptr);
     QVERIFY(registers != nullptr);
     QVERIFY(controller != nullptr);
+    QTRY_VERIFY_WITH_TIMEOUT(!controller->generationPending(), 30000);
 
     QTRY_COMPARE_WITH_TIMEOUT(
-        generated->model()->rowCount(), 3, 2000);
+        generated->model()->rowCount(), 1, 2000);
     QStringList savedUpdateTimes;
     for (int row = 0;
          row < generated->model()->rowCount(); ++row) {
@@ -18920,7 +18514,7 @@ void GuiSmokeTests::restoresGeneratedStateWhenUndoReturnsToSavedModel()
             generated->model()->index(row, 3)
                 .data().toString());
     }
-    QCOMPARE(controller->artifacts().size(), std::size_t{3});
+    QCOMPARE(controller->artifacts().size(), std::size_t{1});
 
     QVERIFY(registers->model()->setData(
         registers->model()->index(0, 11),
@@ -18929,8 +18523,8 @@ void GuiSmokeTests::restoresGeneratedStateWhenUndoReturnsToSavedModel()
     QTRY_VERIFY_WITH_TIMEOUT(
         state->text().startsWith(QStringLiteral("Unsaved")),
         2000);
-    QCOMPARE(controller->artifacts().size(), std::size_t{3});
-    QCOMPARE(generated->model()->rowCount(), 3);
+    QCOMPARE(controller->artifacts().size(), std::size_t{1});
+    QCOMPARE(generated->model()->rowCount(), 1);
     for (int row = 0;
          row < generated->model()->rowCount(); ++row) {
         QCOMPARE(
@@ -18940,7 +18534,7 @@ void GuiSmokeTests::restoresGeneratedStateWhenUndoReturnsToSavedModel()
         QVERIFY(
             generated->model()->index(row, 2)
                 .data(Qt::ToolTipRole).toString()
-                .contains(QStringLiteral("Save & Sync")));
+                .contains(QStringLiteral("Save")));
     }
     QVERIFY(retry->isHidden());
 
@@ -18948,12 +18542,12 @@ void GuiSmokeTests::restoresGeneratedStateWhenUndoReturnsToSavedModel()
     QTRY_VERIFY_WITH_TIMEOUT(!controller->isDirty(), 2000);
     QTRY_COMPARE_WITH_TIMEOUT(
         state->text(),
-        QStringLiteral("Synchronized · 3 outputs"),
+        QStringLiteral("Synchronized · 1 output"),
         2000);
     QVERIFY(state->toolTip().contains(
         QStringLiteral("Saved model restored")));
-    QCOMPARE(controller->artifacts().size(), std::size_t{3});
-    QCOMPARE(generated->model()->rowCount(), 3);
+    QCOMPARE(controller->artifacts().size(), std::size_t{1});
+    QCOMPARE(generated->model()->rowCount(), 1);
     for (int row = 0;
          row < generated->model()->rowCount(); ++row) {
         QCOMPARE(
@@ -19019,60 +18613,59 @@ void GuiSmokeTests::detectsExternallyChangedGeneratedOutputs()
     QVERIFY(controller != nullptr);
 
     QTRY_COMPARE_WITH_TIMEOUT(
-        generated->model()->rowCount(), 3, 2000);
+        generated->model()->rowCount(), 1, 2000);
     QTRY_VERIFY_WITH_TIMEOUT(
         state->text().startsWith(
             QStringLiteral("Synchronized")),
         2000);
 
-    const auto markdown =
+    const auto workbook =
         std::ranges::find_if(
             controller->artifacts(),
             [](const regmap::GeneratedArtifact& artifact) {
                 return artifact.kind ==
-                    regmap::GenerationTargetKind::markdown;
+                    regmap::GenerationTargetKind::xlsx;
             });
-    QVERIFY(markdown != controller->artifacts().end());
-    const QString markdownPath =
-        QString::fromStdWString(markdown->path.wstring());
-    const QByteArray expectedMarkdown(
-        markdown->content.data(),
-        static_cast<qsizetype>(markdown->content.size()));
+    QVERIFY(workbook != controller->artifacts().end());
+    const QString workbookPath =
+        QString::fromStdWString(workbook->path.wstring());
+    const QByteArray expectedWorkbook(reinterpret_cast<const char*>(workbook->binaryContent.data()),
+        static_cast<qsizetype>(workbook->binaryContent.size()));
     QVERIFY(QFile::setPermissions(
-        markdownPath,
-        QFile::permissions(markdownPath) |
+        workbookPath,
+        QFile::permissions(workbookPath) |
             QFileDevice::WriteOwner));
-    QFile modifiedMarkdown(markdownPath);
-    QVERIFY(modifiedMarkdown.open(
+    QFile modifiedWorkbook(workbookPath);
+    QVERIFY(modifiedWorkbook.open(
         QIODevice::WriteOnly |
         QIODevice::Truncate));
     QCOMPARE(
-        modifiedMarkdown.write(
+        modifiedWorkbook.write(
             QByteArrayLiteral("# external edit\n")),
         qint64{16});
-    modifiedMarkdown.close();
+    modifiedWorkbook.close();
 
     QTRY_VERIFY_WITH_TIMEOUT(
         state->text().contains(
             QStringLiteral("1 output needs regeneration")),
         5000);
-    int markdownRow = -1;
+    int workbookRow = -1;
     for (int row = 0;
          row < generated->model()->rowCount(); ++row) {
         if (generated->model()->index(row, 0)
                 .data().toString() ==
-            QStringLiteral("markdown")) {
-            markdownRow = row;
+            QStringLiteral("xlsx")) {
+            workbookRow = row;
             break;
         }
     }
-    QVERIFY(markdownRow >= 0);
+    QVERIFY(workbookRow >= 0);
     QCOMPARE(
-        generated->model()->index(markdownRow, 2)
+        generated->model()->index(workbookRow, 2)
             .data().toString(),
         QStringLiteral("Externally changed"));
     QVERIFY(
-        generated->model()->index(markdownRow, 2)
+        generated->model()->index(workbookRow, 2)
             .data(Qt::ToolTipRole).toString()
             .contains(QStringLiteral("Retry outputs")));
     QTRY_VERIFY_WITH_TIMEOUT(retry->isVisible(), 1000);
@@ -19087,22 +18680,22 @@ void GuiSmokeTests::detectsExternallyChangedGeneratedOutputs()
         5000);
     QTRY_VERIFY_WITH_TIMEOUT(retry->isHidden(), 2000);
     QCOMPARE(
-        generated->model()->index(markdownRow, 2)
+        generated->model()->index(workbookRow, 2)
             .data().toString(),
         QStringLiteral("Synchronized"));
-    QFile restoredMarkdown(markdownPath);
-    QVERIFY(restoredMarkdown.open(
-        QIODevice::ReadOnly | QIODevice::Text));
-    QCOMPARE(restoredMarkdown.readAll(), expectedMarkdown);
-    restoredMarkdown.close();
+    QFile restoredWorkbook(workbookPath);
+    QVERIFY(restoredWorkbook.open(
+        QIODevice::ReadOnly));
+    QCOMPARE(restoredWorkbook.readAll(), expectedWorkbook);
+    restoredWorkbook.close();
 
     QVERIFY(QFile::setPermissions(
-        markdownPath,
-        QFile::permissions(markdownPath) |
+        workbookPath,
+        QFile::permissions(workbookPath) |
             QFileDevice::WriteOwner));
-    QVERIFY(QFile::remove(markdownPath));
+    QVERIFY(QFile::remove(workbookPath));
     QTRY_COMPARE_WITH_TIMEOUT(
-        generated->model()->index(markdownRow, 2)
+        generated->model()->index(workbookRow, 2)
             .data().toString(),
         QStringLiteral("Missing"), 5000);
     QTRY_VERIFY_WITH_TIMEOUT(retry->isVisible(), 2000);
@@ -19112,7 +18705,7 @@ void GuiSmokeTests::detectsExternallyChangedGeneratedOutputs()
         2000);
     const QModelIndex missingIndex =
         generated->model()->index(
-            markdownRow, 0);
+            workbookRow, 0);
     Q_EMIT generated->doubleClicked(
         missingIndex);
     QTRY_VERIFY_WITH_TIMEOUT(
@@ -19172,110 +18765,11 @@ void GuiSmokeTests::detectsExternallyChangedGeneratedOutputs()
 
     QTest::mouseClick(retry, Qt::LeftButton);
     QTRY_VERIFY_WITH_TIMEOUT(
-        generated->model()->index(markdownRow, 2)
+        generated->model()->index(workbookRow, 2)
             .data().toString() ==
             QStringLiteral("Synchronized"),
         5000);
-    QVERIFY(QFileInfo::exists(markdownPath));
-    makeGeneratedFilesWritable(directory.path());
-}
-
-void GuiSmokeTests::reportsBlockedUnsavedSyncAndRecovers()
-{
-    QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    const QString manifest =
-        directory.filePath(QStringLiteral("project.regmap.yaml"));
-    const QString rtlPath =
-        directory.filePath(QStringLiteral("rtl/gui_registers.sv"));
-    createProject(manifest);
-
-    MainWindow window;
-    window.openProjectPath(manifest);
-    window.resize(1200, 760);
-    window.show();
-    QTest::qWait(50);
-
-    auto* state =
-        window.findChild<QLabel*>(QStringLiteral("syncStateBadge"));
-    auto* save =
-        window.findChild<QAction*>(QStringLiteral("saveSyncAction"));
-    auto* registers =
-        window.findChild<QTableView*>(QStringLiteral("registerView"));
-    auto* controller = window.findChild<ProjectController*>();
-    QVERIFY(state != nullptr);
-    QVERIFY(save != nullptr);
-    QVERIFY(registers != nullptr);
-    QVERIFY(controller != nullptr);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        state->text().startsWith(QStringLiteral("Synchronized")), 2000);
-
-    const QString editedDescription =
-        QStringLiteral("Workbench edit waiting for valid RTL.");
-    QVERIFY(registers->model()->setData(
-        registers->model()->index(0, 11), editedDescription));
-    QTRY_VERIFY_WITH_TIMEOUT(controller->isDirty(), 2000);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        state->text().startsWith(QStringLiteral("Unsaved")), 2000);
-
-    editManagedRtlValue(
-        rtlPath, QStringLiteral("reg-status"),
-        QStringLiteral("offset"), QStringLiteral("64'hx"));
-    save->trigger();
-
-    QTRY_VERIFY_WITH_TIMEOUT(controller->hasProjectErrors(), 2000);
-    QVERIFY(controller->isDirty());
-    QTRY_COMPARE_WITH_TIMEOUT(
-        state->text(), QStringLiteral("Blocked · 1 unsaved change"),
-        2000);
-    QVERIFY(state->toolTip().contains(
-        QStringLiteral("Workbench edits remain unsaved")));
-    QVERIFY(state->toolTip().contains(QStringLiteral("Fix RTL")));
-    QVERIFY(state->toolTip().contains(
-        QStringLiteral("Save & Sync again")));
-    QVERIFY(window.statusBar()->currentMessage().contains(
-        QStringLiteral("Workbench edits remain unsaved")));
-    QVERIFY(window.statusBar()->currentMessage().contains(
-        QStringLiteral("Save & Sync again")));
-
-    const auto unchanged =
-        regmap::openProject(
-            std::filesystem::path(manifest.toStdWString()));
-    QVERIFY(unchanged.workspace.has_value());
-    QCOMPARE(
-        regmap::findRegister(*unchanged.workspace, "reg-status")
-            ->description,
-        std::string{});
-
-    const auto validDiskModel =
-        regmap::openProject(
-            std::filesystem::path(manifest.toStdWString()));
-    QVERIFY(validDiskModel.workspace.has_value());
-    const auto restoreDiagnostics = regmap::writeManagedRtl(
-        std::filesystem::path(rtlPath.toStdWString()), "gui_registers", *validDiskModel.workspace);
-    QStringList restoreMessages;
-    for (const auto& diagnostic : restoreDiagnostics)
-        restoreMessages.push_back(QString::fromStdString(diagnostic.code + ": " + diagnostic.message));
-    QVERIFY2(restoreDiagnostics.empty(), qPrintable(restoreMessages.join('\n')));
-
-    save->trigger();
-    QTRY_VERIFY_WITH_TIMEOUT(!controller->isDirty(), 4000);
-    QTRY_VERIFY_WITH_TIMEOUT(!controller->hasProjectErrors(), 4000);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        state->text().startsWith(QStringLiteral("Synchronized")), 4000);
-    QVERIFY(state->toolTip().contains(
-        QStringLiteral("Project, managed RTL, and read-only outputs saved")));
-
-    const auto saved =
-        regmap::openProject(
-            std::filesystem::path(manifest.toStdWString()));
-    QVERIFY(saved.workspace.has_value());
-    QCOMPARE(
-        QString::fromStdString(
-            regmap::findRegister(*saved.workspace, "reg-status")
-                ->description),
-        editedDescription);
-
+    QVERIFY(QFileInfo::exists(workbookPath));
     makeGeneratedFilesWritable(directory.path());
 }
 
@@ -19731,7 +19225,7 @@ void GuiSmokeTests::supportsSearchAndResultUtilities()
 
     QTRY_COMPARE_WITH_TIMEOUT(
         generated->model()->rowCount(),
-        3, 2000);
+        1, 2000);
     resultsToggle->click();
     QTRY_VERIFY_WITH_TIMEOUT(
         generated->isVisible(), 2000);
@@ -29542,12 +29036,12 @@ void GuiSmokeTests::doesNotCacheOutputChecksAcrossRefreshes()
     ProjectController controller;
     QVERIFY(controller.openProject(manifest));
     QTRY_VERIFY_WITH_TIMEOUT(!controller.generationPending(), 30000);
-    const auto markdown = std::ranges::find_if(controller.artifacts(), [](const auto& artifact) {
-        return artifact.kind == regmap::GenerationTargetKind::markdown;
+    const auto workbook = std::ranges::find_if(controller.artifacts(), [](const auto& artifact) {
+        return artifact.kind == regmap::GenerationTargetKind::xlsx;
     });
-    QVERIFY(markdown != controller.artifacts().end());
-    const auto index = static_cast<std::size_t>(markdown - controller.artifacts().begin());
-    const QString path = QString::fromStdWString(markdown->path.wstring());
+    QVERIFY(workbook != controller.artifacts().end());
+    const auto index = static_cast<std::size_t>(workbook - controller.artifacts().begin());
+    const QString path = QString::fromStdWString(workbook->path.wstring());
     bool notifiedCurrent = false;
     connect(&controller, &ProjectController::generationChanged, &controller, [&] {
         notifiedCurrent = controller.generatedArtifactIsCurrent(index);
@@ -29687,7 +29181,7 @@ void GuiSmokeTests::recoversAutosavedDrafts()
             QStringLiteral("pending object change")));
     QVERIFY(
         recoveryMessage.contains(
-            QStringLiteral("Save & Sync")));
+            QStringLiteral("Save")));
     QVERIFY(recoveredController.isDirty());
     const auto* recovered =
         regmap::findRegister(*recoveredController.workspace(), "reg-control");
@@ -30018,7 +29512,7 @@ void GuiSmokeTests::mergesRecoveryDraftsAfterExternalChanges()
         mergeController.
             restoreRecoveryDraft(
                 regmap::MergePreference::
-                    rtl));
+                    disk));
     QVERIFY(
         mergeController.isDirty());
     const auto* mergedConflict =
@@ -30192,7 +29686,7 @@ void GuiSmokeTests::mergesRecoveryDraftsAfterExternalChanges()
         diskOnlyController.
             restoreRecoveryDraft(
                 regmap::MergePreference::
-                    rtl));
+                    disk));
     QVERIFY(
         !diskOnlyController.isDirty());
     QVERIFY(
@@ -34712,19 +34206,19 @@ void GuiSmokeTests::editsUndoesAndSavesProject()
         }));
     QVERIFY(controller.isDirty());
     QVERIFY(controller.canUndo());
-    QCOMPARE(controller.changes().size(), std::size_t{1});
+    QCOMPARE(controller.savedChanges().size(), std::size_t{1});
     QCOMPARE(regmap::findRegister(*controller.workspace(), "reg-status")->offset, std::uint64_t{4});
 
     controller.undo();
     QCOMPARE(regmap::findRegister(*controller.workspace(), "reg-status")->offset, std::uint64_t{0});
     QVERIFY(!controller.isDirty());
-    QVERIFY(controller.changes().empty());
+    QVERIFY(controller.savedChanges().empty());
     controller.redo();
     QCOMPARE(regmap::findRegister(*controller.workspace(), "reg-status")->offset, std::uint64_t{4});
-    QCOMPARE(controller.changes().size(), std::size_t{1});
+    QCOMPARE(controller.savedChanges().size(), std::size_t{1});
     controller.save();
     QVERIFY(!controller.isDirty());
-    QVERIFY(controller.changes().empty());
+    QVERIFY(controller.savedChanges().empty());
     QFile savedManifest(manifestPath);
     QVERIFY(savedManifest.open(QIODevice::ReadOnly | QIODevice::Text));
     QVERIFY(!savedManifest.readAll().contains("reset_domain"));
@@ -34733,428 +34227,6 @@ void GuiSmokeTests::editsUndoesAndSavesProject()
     const auto reopened = regmap::openProject(std::filesystem::path(manifestPath.toStdWString()));
     QVERIFY(reopened.workspace.has_value());
     QCOMPARE(regmap::findRegister(*reopened.workspace, "reg-status")->offset, std::uint64_t{4});
-    makeGeneratedFilesWritable(directory.path());
-}
-
-void GuiSmokeTests::rejectsInvalidManagedRtl()
-{
-    QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    const QString manifestPath = directory.filePath(QStringLiteral("project.regmap.yaml"));
-    const QString rtlPath = directory.filePath(QStringLiteral("rtl/gui_registers.sv"));
-    createProject(manifestPath);
-
-    ProjectController controller;
-    controller.openProject(manifestPath);
-    QVERIFY(QFileInfo::exists(rtlPath));
-    editManagedRtlValue(rtlPath, QStringLiteral("reg-status"), QStringLiteral("offset"),
-                        QStringLiteral("64'hx"));
-
-    QTRY_VERIFY_WITH_TIMEOUT(controller.hasProjectErrors(), 8000);
-    QCOMPARE(regmap::findRegister(*controller.workspace(), "reg-status")->offset, std::uint64_t{0});
-    QVERIFY(std::ranges::any_of(controller.diagnostics(), [](const regmap::Diagnostic& diagnostic) {
-        return diagnostic.code == "RM5003";
-    }));
-    QVERIFY(!controller.isDirty());
-
-    QVERIFY(controller.editWorkspace(QStringLiteral("Local description"),
-                                     [](regmap::Workspace& workspace) {
-                                         workspace.name = "Local edit retained";
-                                     }));
-    editManagedRtlValue(rtlPath, QStringLiteral("reg-status"), QStringLiteral("offset"),
-                        QStringLiteral("8'shff"));
-    QTRY_VERIFY_WITH_TIMEOUT(std::ranges::any_of(
-        controller.diagnostics(), [](const regmap::Diagnostic& diagnostic) {
-            return diagnostic.code == "RM5003" &&
-                   diagnostic.message.find("8'shff") != std::string::npos;
-        }), 8000);
-    QCOMPARE(regmap::findRegister(*controller.workspace(), "reg-status")->offset, std::uint64_t{0});
-    QVERIFY(controller.isDirty());
-    editManagedRtlValue(rtlPath, QStringLiteral("reg-status"), QStringLiteral("offset"),
-                        QStringLiteral("8'h108"));
-    QTRY_COMPARE_WITH_TIMEOUT(regmap::findRegister(*controller.workspace(), "reg-status")->offset,
-                              std::uint64_t{8}, 8000);
-    QCOMPARE(controller.workspace()->name, "Local edit retained");
-    QVERIFY(controller.isDirty());
-    controller.save();
-    QVERIFY(!controller.hasProjectErrors());
-    QVERIFY(!controller.isDirty());
-    const auto reopened = regmap::openProject(std::filesystem::path(manifestPath.toStdWString()));
-    QVERIFY(reopened.workspace.has_value());
-    QCOMPARE(reopened.workspace->name, "Local edit retained");
-    QCOMPARE(regmap::findRegister(*reopened.workspace, "reg-status")->offset, std::uint64_t{8});
-    makeGeneratedFilesWritable(directory.path());
-}
-
-void GuiSmokeTests::preservesLocalEditsOnMalformedMultilineRtl()
-{
-    QTemporaryDir directory;
-    const auto manifest = directory.filePath(QStringLiteral("multiline.regmap.yaml"));
-    const auto rtl = directory.filePath(QStringLiteral("rtl/gui_registers.sv"));
-    createProject(manifest);
-    ProjectController controller;
-    QVERIFY(controller.openProject(manifest));
-    const auto read = [](const QString& path) {
-        QFile file(path);
-        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
-    };
-    const auto originalModel = read(manifest);
-    const auto originalRtl = read(rtl);
-    const auto edit = [&](bool valid) {
-        QString text = QString::fromUtf8(originalRtl);
-        auto lines = text.split('\n');
-        for (auto& line : lines) {
-            if (!line.contains("RMW:VALUE") || !line.contains("\"id\":\"reg-status\"") ||
-                !line.contains("\"property\":\"offset\"")) continue;
-            const auto marker = line.mid(line.indexOf("// RMW:VALUE"));
-            line = QStringLiteral("localparam logic [7:0] OFFSET =\n 8'h108%1\n %2")
-                       .arg(valid ? ";" : "", marker);
-        }
-        QFile file(rtl);
-        QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
-        const auto bytes = lines.join('\n').toUtf8();
-        QCOMPARE(file.write(bytes), bytes.size());
-    };
-    QVERIFY(controller.editWorkspace(QStringLiteral("Local edit"), [](regmap::Workspace& workspace) {
-        workspace.name = "Local edit retained";
-    }));
-    edit(false);
-    const auto malformed = read(rtl);
-    QTRY_VERIFY_WITH_TIMEOUT(controller.hasProjectErrors(), 8000);
-    QVERIFY(std::ranges::any_of(controller.diagnostics(), [](const auto& diagnostic) {
-        return diagnostic.code == "RM5003" && diagnostic.objectId == "reg-status";
-    }));
-    QCOMPARE(controller.workspace()->name, "Local edit retained");
-    QCOMPARE(regmap::findRegister(*controller.workspace(), "reg-status")->offset, std::uint64_t{0});
-    QVERIFY(controller.isDirty());
-    QCOMPARE(read(manifest), originalModel);
-    QCOMPARE(read(rtl), malformed);
-    edit(true);
-    QTRY_COMPARE_WITH_TIMEOUT(regmap::findRegister(*controller.workspace(), "reg-status")->offset,
-                              std::uint64_t{8}, 8000);
-    QCOMPARE(controller.workspace()->name, "Local edit retained");
-    QVERIFY(controller.isDirty());
-    controller.save();
-    QVERIFY(!controller.hasProjectErrors());
-    QVERIFY(!controller.isDirty());
-    const auto exported = regmap::parseManagedRtl(std::filesystem::path(rtl.toStdWString()));
-    QVERIFY(!exported.hasErrors());
-    QVERIFY(exported.workspace);
-    QCOMPARE(regmap::findRegister(*exported.workspace, "reg-status")->offset, std::uint64_t{8});
-    makeGeneratedFilesWritable(directory.path());
-}
-
-void GuiSmokeTests::synchronizesManagedRtlEdits()
-{
-    QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    const QString manifestPath = directory.filePath(QStringLiteral("project.regmap.yaml"));
-    const QString rtlPath = directory.filePath(QStringLiteral("rtl/gui_registers.sv"));
-    createProject(manifestPath);
-
-    ProjectController controller;
-    controller.openProject(manifestPath);
-    QVERIFY(QFileInfo::exists(rtlPath));
-    QVERIFY(!controller.isDirty());
-    editManagedRtlValue(rtlPath, QStringLiteral("reg-status"), QStringLiteral("offset"),
-                        QStringLiteral("8'h108"));
-
-    QTRY_COMPARE_WITH_TIMEOUT(regmap::findRegister(*controller.workspace(), "reg-status")->offset,
-                              std::uint64_t{8}, 8000);
-    QVERIFY(!controller.hasConflicts());
-    QVERIFY(!controller.isDirty());
-    const auto reopened = regmap::openProject(std::filesystem::path(manifestPath.toStdWString()));
-    QVERIFY(reopened.workspace.has_value());
-    QCOMPARE(regmap::findRegister(*reopened.workspace, "reg-status")->offset, std::uint64_t{8});
-    const auto exported = regmap::parseManagedRtl(std::filesystem::path(rtlPath.toStdWString()));
-    QVERIFY(!exported.hasErrors());
-    QVERIFY(exported.workspace.has_value());
-    QCOMPARE(regmap::findRegister(*exported.workspace, "reg-status")->offset, std::uint64_t{8});
-    makeGeneratedFilesWritable(directory.path());
-}
-
-void GuiSmokeTests::synchronizesManagedRtlRegisterOrderWithExistingBaseline()
-{
-    QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    const QString manifestPath = directory.filePath(QStringLiteral("project.regmap.yaml"));
-    const QString rtlPath = directory.filePath(QStringLiteral("rtl/gui_registers.sv"));
-    const QString baselinePath = manifestPath + QStringLiteral(".sync.json");
-    createTwoRegisterProject(manifestPath);
-
-    ProjectController controller;
-    controller.openProject(manifestPath);
-    QVERIFY(QFileInfo::exists(rtlPath));
-    QVERIFY(QFileInfo::exists(baselinePath));
-    QVERIFY(!controller.isDirty());
-    QCOMPARE(controller.workspace()->addressSpaces.front().blocks.front().registers.front().id,
-             std::string("reg-status"));
-
-    auto rtlWorkspace = *controller.workspace();
-    auto& rtlRegisters = rtlWorkspace.addressSpaces.front().blocks.front().registers;
-    std::reverse(rtlRegisters.begin(), rtlRegisters.end());
-    QVERIFY(regmap::writeManagedRtl(std::filesystem::path(rtlPath.toStdWString()),
-                                    controller.manifest()->rtl.moduleName, rtlWorkspace)
-                .empty());
-    controller.synchronizeNow();
-
-    QTRY_COMPARE_WITH_TIMEOUT(
-        controller.workspace()->addressSpaces.front().blocks.front().registers.front().id,
-        std::string("reg-control"), 8000);
-    QVERIFY(!controller.hasConflicts());
-    QVERIFY(!controller.hasProjectErrors());
-    QVERIFY(!controller.isDirty());
-
-    const auto reopened =
-        regmap::openProject(std::filesystem::path(manifestPath.toStdWString()));
-    const auto parsedRtl =
-        regmap::parseManagedRtl(std::filesystem::path(rtlPath.toStdWString()));
-    const auto baseline =
-        regmap::loadSyncBaseline(std::filesystem::path(baselinePath.toStdWString()));
-    QVERIFY(reopened.workspace.has_value());
-    QVERIFY(parsedRtl.workspace.has_value());
-    QVERIFY(baseline.workspace.has_value());
-    QCOMPARE(reopened.workspace->addressSpaces.front().blocks.front().registers.front().id,
-             std::string("reg-control"));
-    QCOMPARE(parsedRtl.workspace->addressSpaces.front().blocks.front().registers.front().id,
-             std::string("reg-control"));
-    QCOMPARE(baseline.workspace->addressSpaces.front().blocks.front().registers.front().id,
-             std::string("reg-control"));
-
-    makeGeneratedFilesWritable(directory.path());
-}
-
-void GuiSmokeTests::synchronizesManagedRtlRegisterReparentWithExistingBaseline()
-{
-    QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    const QString manifestPath = directory.filePath(QStringLiteral("project.regmap.yaml"));
-    const QString rtlPath = directory.filePath(QStringLiteral("rtl/gui_registers.sv"));
-    const QString baselinePath = manifestPath + QStringLiteral(".sync.json");
-    createTwoRegisterProject(manifestPath);
-
-    auto source = regmap::openProject(std::filesystem::path(manifestPath.toStdWString()));
-    QVERIFY(source.workspace.has_value());
-    QVERIFY(source.manifest.has_value());
-    regmap::RegisterBlock secondaryBlock;
-    secondaryBlock.id = "block-secondary";
-    secondaryBlock.name = "Secondary";
-    secondaryBlock.baseAddress = 0x1000;
-    secondaryBlock.size = 0x1000;
-    source.workspace->addressSpaces.front().blocks.push_back(secondaryBlock);
-    QVERIFY(regmap::saveProjectFile(*source.manifest, *source.workspace).empty());
-
-    ProjectController controller;
-    controller.openProject(manifestPath);
-    QVERIFY(QFileInfo::exists(rtlPath));
-    QVERIFY(QFileInfo::exists(baselinePath));
-    QVERIFY(!controller.isDirty());
-    QCOMPARE(controller.workspace()->addressSpaces.front().blocks.size(), std::size_t{2});
-    QCOMPARE(controller.workspace()->addressSpaces.front().blocks.front().registers.size(),
-             std::size_t{2});
-    QVERIFY(controller.workspace()->addressSpaces.front().blocks.back().registers.empty());
-
-    auto rtlWorkspace = *controller.workspace();
-    auto& sourceRegisters = rtlWorkspace.addressSpaces.front().blocks.front().registers;
-    auto& targetRegisters = rtlWorkspace.addressSpaces.front().blocks.back().registers;
-    targetRegisters.push_back(sourceRegisters.back());
-    sourceRegisters.pop_back();
-    QVERIFY(regmap::writeManagedRtl(std::filesystem::path(rtlPath.toStdWString()),
-                                    controller.manifest()->rtl.moduleName, rtlWorkspace)
-                .empty());
-    controller.synchronizeNow();
-
-    QTRY_COMPARE_WITH_TIMEOUT(
-        controller.workspace()->addressSpaces.front().blocks.back().registers.size(),
-        std::size_t{1}, 8000);
-    QCOMPARE(controller.workspace()->addressSpaces.front().blocks.front().registers.size(),
-             std::size_t{1});
-    QCOMPARE(controller.workspace()->addressSpaces.front().blocks.back().registers.front().id,
-             std::string("reg-control"));
-    QVERIFY(!controller.hasConflicts());
-    QVERIFY(!controller.hasProjectErrors());
-    QVERIFY(!controller.isDirty());
-
-    const auto reopened =
-        regmap::openProject(std::filesystem::path(manifestPath.toStdWString()));
-    const auto parsedRtl =
-        regmap::parseManagedRtl(std::filesystem::path(rtlPath.toStdWString()));
-    const auto baseline =
-        regmap::loadSyncBaseline(std::filesystem::path(baselinePath.toStdWString()));
-    QVERIFY(reopened.workspace.has_value());
-    QVERIFY(parsedRtl.workspace.has_value());
-    QVERIFY(baseline.workspace.has_value());
-    QCOMPARE(reopened.workspace->addressSpaces.front().blocks.back().registers.front().id,
-             std::string("reg-control"));
-    QCOMPARE(parsedRtl.workspace->addressSpaces.front().blocks.back().registers.front().id,
-             std::string("reg-control"));
-    QCOMPARE(baseline.workspace->addressSpaces.front().blocks.back().registers.front().id,
-             std::string("reg-control"));
-
-    makeGeneratedFilesWritable(directory.path());
-}
-
-void GuiSmokeTests::resolvesRtlConflictFromDiffPanel()
-{
-    QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    const QString manifestPath = directory.filePath(QStringLiteral("project.regmap.yaml"));
-    const QString rtlPath = directory.filePath(QStringLiteral("rtl/gui_registers.sv"));
-    createProject(manifestPath);
-
-    MainWindow window;
-    window.openProjectPath(manifestPath);
-    window.resize(1200, 760);
-    window.show();
-    QTest::qWait(50);
-    auto* registers = window.findChild<QTableView*>(QStringLiteral("registerView"));
-    auto* diff = window.findChild<QTableView*>(QStringLiteral("diffView"));
-    auto* conflictBar = window.findChild<QWidget*>(QStringLiteral("conflictBar"));
-    auto* conflictSummary = window.findChild<QLabel*>(QStringLiteral("conflictSummaryLabel"));
-    auto* keepWorkbench =
-        window.findChild<QPushButton*>(QStringLiteral("keepWorkbenchButton"));
-    auto* useRtl = window.findChild<QPushButton*>(QStringLiteral("useRtlButton"));
-    auto* state = window.findChild<QLabel*>(QStringLiteral("syncStateBadge"));
-    auto* controller = window.findChild<ProjectController*>();
-    QVERIFY(registers != nullptr);
-    QVERIFY(diff != nullptr);
-    QVERIFY(conflictBar != nullptr);
-    QVERIFY(conflictSummary != nullptr);
-    QVERIFY(keepWorkbench != nullptr);
-    QVERIFY(useRtl != nullptr);
-    QVERIFY(state != nullptr);
-    QVERIFY(controller != nullptr);
-    QVERIFY(!conflictBar->isVisible());
-
-    QVERIFY(registers->model()->setData(registers->model()->index(0, 1),
-                                        QStringLiteral("0x4")));
-    QTRY_VERIFY_WITH_TIMEOUT(state->text().startsWith(QStringLiteral("Unsaved")), 2000);
-    editManagedRtlValue(rtlPath, QStringLiteral("reg-status"), QStringLiteral("offset"),
-                        QStringLiteral("8'h108"));
-
-    QTRY_VERIFY_WITH_TIMEOUT(conflictBar->isVisible(), 8000);
-    QCOMPARE(controller->conflicts().front().rtlValue, std::optional<std::string>("0x8"));
-    QVERIFY(conflictSummary->text().contains(QStringLiteral("1 RTL conflict")));
-    QVERIFY(keepWorkbench->isVisible());
-    QVERIFY(useRtl->isVisible());
-    QVERIFY(diff->model()->rowCount() >= 1);
-    QTRY_VERIFY_WITH_TIMEOUT(state->text().startsWith(QStringLiteral("Conflict")), 2000);
-
-    bool cancelDialogSeen = false;
-    bool cancelImpactDescribed = false;
-    QTimer::singleShot(0, &window, [&] {
-        auto* dialog =
-            qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
-        if (dialog == nullptr) {
-            return;
-        }
-        cancelDialogSeen = true;
-        auto* resolve = dialog->findChild<QPushButton*>(
-            QStringLiteral("confirmConflictResolutionButton"));
-        cancelImpactDescribed =
-            dialog->windowTitle() ==
-                QStringLiteral("Resolve RTL Conflicts") &&
-            dialog->text().contains(
-                QStringLiteral("Resolve 1 RTL conflict(s) using RTL values")) &&
-            dialog->informativeText().contains(
-                QStringLiteral(
-                    "Workbench value for every listed conflict will be replaced")) &&
-            dialog->informativeText().contains(
-                QStringLiteral("Non-conflicting Workbench edits remain merged")) &&
-            dialog->informativeText().contains(
-                QStringLiteral("No file is changed if you cancel")) &&
-            resolve != nullptr &&
-            resolve->text() == QStringLiteral("Use RTL values") &&
-            dialog->defaultButton() ==
-                dialog->button(QMessageBox::Cancel);
-        QTest::mouseClick(
-            dialog->button(QMessageBox::Cancel), Qt::LeftButton);
-    });
-    QTest::mouseClick(useRtl, Qt::LeftButton);
-    QVERIFY(cancelDialogSeen);
-    QVERIFY(cancelImpactDescribed);
-    QVERIFY(conflictBar->isVisible());
-    QVERIFY(controller->hasConflicts());
-    QCOMPARE(registers->model()->index(0, 1).data().toString(),
-             QStringLiteral("0x4"));
-    QVERIFY(state->text().startsWith(QStringLiteral("Conflict")));
-    QVERIFY(window.statusBar()->currentMessage().contains(
-        QStringLiteral("Conflict resolution cancelled")));
-    QVERIFY(window.statusBar()->currentMessage().contains(
-        QStringLiteral("no file changed")));
-
-    bool confirmDialogSeen = false;
-    bool confirmImpactDescribed = false;
-    QTimer::singleShot(0, &window, [&] {
-        auto* dialog =
-            qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
-        if (dialog == nullptr) {
-            return;
-        }
-        confirmDialogSeen = true;
-        auto* resolve = dialog->findChild<QPushButton*>(
-            QStringLiteral("confirmConflictResolutionButton"));
-        confirmImpactDescribed =
-            dialog->windowTitle() ==
-                QStringLiteral("Resolve RTL Conflicts") &&
-            dialog->text().contains(
-                QStringLiteral("1 RTL conflict(s)")) &&
-            resolve != nullptr &&
-            resolve->text() == QStringLiteral("Use RTL values") &&
-            dialog->defaultButton() ==
-                dialog->button(QMessageBox::Cancel);
-        if (resolve != nullptr) {
-            QTest::mouseClick(resolve, Qt::LeftButton);
-        } else {
-            dialog->reject();
-        }
-    });
-    QTest::mouseClick(useRtl, Qt::LeftButton);
-    QVERIFY(confirmDialogSeen);
-    QVERIFY(confirmImpactDescribed);
-    QTRY_VERIFY_WITH_TIMEOUT(!conflictBar->isVisible(), 8000);
-    QTRY_COMPARE_WITH_TIMEOUT(registers->model()->index(0, 1).data().toString(),
-                              QStringLiteral("0x8"), 8000);
-    QTRY_VERIFY_WITH_TIMEOUT(state->text().startsWith(QStringLiteral("Synchronized")), 8000);
-    QVERIFY(state->toolTip().startsWith(QStringLiteral("Generated")));
-    QVERIFY(!state->toolTip().contains(QStringLiteral("paused"), Qt::CaseInsensitive));
-    const auto exported = regmap::parseManagedRtl(std::filesystem::path(rtlPath.toStdWString()));
-    QVERIFY(!exported.hasErrors());
-    QVERIFY(exported.workspace.has_value());
-    QCOMPARE(regmap::findRegister(*exported.workspace, "reg-status")->offset, std::uint64_t{8});
-    makeGeneratedFilesWritable(directory.path());
-}
-
-void GuiSmokeTests::reportsAndResolvesRtlConflicts()
-{
-    QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    const QString manifestPath = directory.filePath(QStringLiteral("project.regmap.yaml"));
-    const QString rtlPath = directory.filePath(QStringLiteral("rtl/gui_registers.sv"));
-    createProject(manifestPath);
-
-    ProjectController controller;
-    controller.openProject(manifestPath);
-    QVERIFY(controller.editWorkspace(QStringLiteral("Workbench offset"),
-                                     [](regmap::Workspace& workspace) {
-                                         regmap::findRegister(workspace, "reg-status")->offset = 4;
-                                     }));
-    QVERIFY(controller.isDirty());
-    editManagedRtlValue(rtlPath, QStringLiteral("reg-status"), QStringLiteral("offset"),
-                        QStringLiteral("64'h8"));
-
-    QTRY_VERIFY_WITH_TIMEOUT(controller.hasConflicts(), 8000);
-    QCOMPARE(controller.conflicts().size(), std::size_t{1});
-    QCOMPARE(controller.conflicts().front().property, std::string("offset"));
-    QCOMPARE(regmap::findRegister(*controller.workspace(), "reg-status")->offset, std::uint64_t{4});
-
-    controller.useRtlForConflicts();
-    QVERIFY(!controller.hasConflicts());
-    QVERIFY(!controller.isDirty());
-    QCOMPARE(regmap::findRegister(*controller.workspace(), "reg-status")->offset, std::uint64_t{8});
-    const auto reopened = regmap::openProject(std::filesystem::path(manifestPath.toStdWString()));
-    QVERIFY(reopened.workspace.has_value());
-    QCOMPARE(regmap::findRegister(*reopened.workspace, "reg-status")->offset, std::uint64_t{8});
     makeGeneratedFilesWritable(directory.path());
 }
 

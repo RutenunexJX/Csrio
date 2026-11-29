@@ -107,7 +107,7 @@ private slots:
         QVERIFY(more && more->menu());
         QVERIFY(more->menu()->actions().contains(window.findChild<QAction*>("generateAction")));
         QVERIFY(!window.findChild<QToolButton*>("generateButton")->isVisible());
-        QVERIFY(!window.findChild<QToolButton*>("synchronizeButton")->isVisible());
+        QVERIFY(window.findChild<QToolButton*>("synchronizeButton") == nullptr);
         QVERIFY(!window.findChild<QLabel*>("fileStateBadge")->isVisible());
         QVERIFY(window.findChild<QLabel*>("syncStateBadge")->isVisible());
         auto* map = window.findChild<QToolButton*>("addressMapToggle");

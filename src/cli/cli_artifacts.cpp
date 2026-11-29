@@ -76,17 +76,8 @@ using PathIdentity = std::filesystem::path;
 [[nodiscard]] QByteArray artifactBytes(
     const GeneratedArtifact& artifact)
 {
-    if (artifact.isBinary()) {
-        return QByteArray(
-            reinterpret_cast<const char*>(
-                artifact.binaryContent.data()),
-            static_cast<qsizetype>(
-                artifact.binaryContent.size()));
-    }
-    return QByteArray(
-        artifact.content.data(),
-        static_cast<qsizetype>(
-            artifact.content.size()));
+    return QByteArray(reinterpret_cast<const char*>(artifact.binaryContent.data()),
+                      static_cast<qsizetype>(artifact.binaryContent.size()));
 }
 
 [[nodiscard]] QString artifactHash(
@@ -214,22 +205,10 @@ void addInspection(
                                     .manifestPath));
             return false;
         }
-        if (!manifest.rtl.path.resolved.empty() &&
-            samePathIdentity(
-                target.path.resolved,
-                manifest.rtl.path.resolved)) {
-            error = QStringLiteral(
-                "A generated output must not overwrite the managed RTL file '%1'.")
-                        .arg(
-                            fromPath(
-                                manifest.rtl.path
-                                    .resolved));
-            return false;
-        }
     }
     if (kinds != allGenerationTargets()) {
         error = QStringLiteral(
-            "Generation targets must configure xlsx, c-header, and markdown exactly once.");
+            "Generation targets must configure xlsx exactly once.");
         return false;
     }
     return true;
@@ -241,8 +220,6 @@ GenerationTargetSet allGenerationTargets()
 {
     return {
         GenerationTargetKind::xlsx,
-        GenerationTargetKind::cHeader,
-        GenerationTargetKind::markdown,
     };
 }
 
@@ -253,12 +230,6 @@ parseGenerationTarget(const QString& token)
         token.trimmed().toLower();
     if (normalized == QStringLiteral("xlsx")) {
         return GenerationTargetKind::xlsx;
-    }
-    if (normalized == QStringLiteral("c-header")) {
-        return GenerationTargetKind::cHeader;
-    }
-    if (normalized == QStringLiteral("markdown")) {
-        return GenerationTargetKind::markdown;
     }
     return std::nullopt;
 }

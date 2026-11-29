@@ -171,10 +171,9 @@ int main(int argc, char** argv)
             {"yamlParses", observedCounter(controller, "projectYamlParseCount")},
             {"modelValidations", observedCounter(controller, "projectValidationCount")}});
         QJsonObject phases;
-        for (const char* name : {"phaseLoadSnapshotMs", "phaseAdoptStoreMs", "phaseSynchronizationMs",
-                 "phaseSyncLoadBaselineMs", "phaseSyncParseRtlMs", "phaseSyncMergeMs",
-                 "phaseSyncAdoptMergeMs", "phaseSyncPersistMs", "phaseSyncSaveProjectMs",
-                 "phaseSyncWriteRtlMs", "phaseSyncSaveBaselineMs", "phaseSyncGenerateMs"}) {
+        for (const char* name : {"phaseLoadSnapshotMs", "phaseAdoptStoreMs",
+                 "phaseSyncPersistMs", "phaseSyncSaveProjectMs",
+                 "phaseSyncGenerateMs"}) {
             const auto value = controller->property(name);
             phases.insert(name, value.isValid() ? QJsonValue(value.toDouble()) : QJsonValue(QJsonValue::Null));
         }

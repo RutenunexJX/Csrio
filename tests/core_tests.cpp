@@ -5,7 +5,6 @@
 #include "regmap/core/model_tokens.hpp"
 #include "regmap/core/project.hpp"
 #include "regmap/core/project_creation.hpp"
-#include "regmap/core/rtl_sync.hpp"
 #include "regmap/core/serialization.hpp"
 #include "regmap/core/sync_diff.hpp"
 #include "regmap/core/unsigned_value.hpp"
@@ -90,15 +89,6 @@ private slots:
     void boundsHistoryMemoryAndPreservesSnapshots();
     void groupsOnlyExplicitContiguousTransactions();
     void diffSnapshotsOwnTheirInput();
-    void roundTripsManagedRtl();
-    void importsManagedRtlLiterals_data();
-    void importsManagedRtlLiterals();
-    void importsMultilineManagedRtl_data();
-    void importsMultilineManagedRtl();
-    void preservesManagedRtlSourceLocations();
-    void rejectsInvalidManagedRtlStructure();
-    void preservesUnmanagedRtlText();
-    void refusesUnmanagedRtlOverwrite();
     void mergesDisjointChangesAndReportsConflicts();
     void roundTripsSynchronizationBaseline();
     void rejectsCorruptSynchronizationBaseline();
@@ -106,7 +96,6 @@ private slots:
     void validatesNumericRangeBoundaries();
     void validatesBlockAllocationRanges();
     void generatesReadOnlyArtifacts();
-    void reportsGeneratedIdentifierCollisions();
     void sanitizesXlsxWorksheetNames();
     void diffsByStableId();
     void plansExternalChangesWithDependenciesAndValidation();
@@ -359,9 +348,6 @@ private:
     manifest.manifestPath = manifestPath;
     manifest.workspaceId = "minimal-example";
     manifest.workspaceName = "Minimal Example";
-    manifest.rtl.path.declared = "rtl/minimal_registers.sv";
-    manifest.rtl.path.resolved = manifestPath.parent_path() / manifest.rtl.path.declared;
-    manifest.rtl.moduleName = "minimal_registers";
     manifest.outputDirectory.declared = "generated";
     manifest.outputDirectory.resolved = manifestPath.parent_path() / "generated";
 
@@ -374,8 +360,6 @@ private:
         manifest.targets.push_back(std::move(target));
     };
     addTarget(regmap::GenerationTargetKind::xlsx, "register-map.xlsx");
-    addTarget(regmap::GenerationTargetKind::cHeader, "minimal_regs.h");
-    addTarget(regmap::GenerationTargetKind::markdown, "register-map.md");
     return manifest;
 }
 
@@ -488,13 +472,8 @@ void CoreTests::createsSharedDefaultProjectDefinition()
         project.manifest.workspaceId,
         project.workspace.id);
     QCOMPARE(
-        project.manifest
-            .rtl.moduleName,
-        std::string(
-            "_42_Device_Map_registers"));
-    QCOMPARE(
         project.manifest.targets.size(),
-        std::size_t{3});
+        std::size_t{1});
     QVERIFY(
         project.manifest.targets[0]
             .kind ==
@@ -505,11 +484,6 @@ void CoreTests::createsSharedDefaultProjectDefinition()
             .path.declared,
         std::filesystem::path(
             "register-map.xlsx"));
-    QCOMPARE(
-        project.manifest.targets[1]
-            .path.declared,
-        std::filesystem::path(
-            "_42_Device_Map_regs.h"));
     QVERIFY(
         regmap::validateWorkspace(
             project.workspace)
@@ -546,12 +520,20 @@ generation:
     QVERIFY(result.manifest.has_value());
     QCOMPARE(result.manifest->schemaVersion, 2);
     QCOMPARE(result.manifest->workspaceId, std::string("test-workspace"));
-    QCOMPARE(result.manifest->rtl.moduleName, std::string("test_registers"));
-    QCOMPARE(result.manifest->rtl.path.resolved,
-             (std::filesystem::path(directory.path().toStdWString()) / "rtl/test_registers.sv")
-                 .lexically_normal());
-    QCOMPARE(result.manifest->targets.size(), std::size_t{3});
+    QCOMPARE(result.manifest->targets.size(), std::size_t{1});
     QVERIFY(result.manifest->targets.front().kind == regmap::GenerationTargetKind::xlsx);
+    const auto original = readFileBytes(path);
+    for (const QByteArray& oldName : {QByteArray("registers.h"), QByteArray("registers.md")}) {
+        auto collision = original;
+        collision.replace("registers.xlsx", oldName);
+        writeTextFile(path, collision);
+        const auto rejected = regmap::loadProjectManifest(path.toStdWString());
+        QVERIFY(rejected.hasErrors());
+    }
+    auto rtlCollision = original;
+    rtlCollision.replace("rtl/test_registers.sv", "output/registers.xlsx");
+    writeTextFile(path, rtlCollision);
+    QVERIFY(regmap::loadProjectManifest(path.toStdWString()).hasErrors());
 }
 
 void CoreTests::reportsInvalidManifest()
@@ -575,7 +557,7 @@ generation:
     const auto result = regmap::loadProjectManifest(path.toStdWString());
     QVERIFY(result.hasErrors());
     QVERIFY(!result.manifest.has_value());
-    QVERIFY(result.diagnostics.size() >= std::size_t{6});
+    QVERIFY(std::ranges::any_of(result.diagnostics, [](const auto& d) { return d.code == "RM1002"; }));
 }
 
 void CoreTests::rejectsUnsafeManifestPaths()
@@ -612,7 +594,7 @@ generation:
         std::ranges::count_if(result.diagnostics, [](const regmap::Diagnostic& diagnostic) {
             return diagnostic.code == "RM1002";
         });
-    QVERIFY(count >= 3);
+    QCOMPARE(count, 2);
 }
 
 void CoreTests::rejectsPlatformOutputPathCollisions()
@@ -634,11 +616,7 @@ generation:
   output_directory: .
   targets:
     - kind: xlsx
-      path: register-map.xlsx
-    - kind: c-header
       path: PROJECT.REGMAP.YAML
-    - kind: markdown
-      path: registers.md
 )";
     writeTextFile(projectPath, projectText);
     QFile original(projectPath);
@@ -677,10 +655,8 @@ generation:
   targets:
     - kind: xlsx
       path: Map.output
-    - kind: c-header
+    - kind: xlsx
       path: map.OUTPUT
-    - kind: markdown
-      path: registers.md
 )");
     const auto duplicateTargets =
         regmap::loadProjectManifest(duplicatePath.toStdWString());
@@ -693,8 +669,8 @@ generation:
                    diagnostic.message.find("paths must be unique") != std::string::npos;
         }));
 #else
-    QVERIFY(!duplicateTargets.hasErrors());
-    QVERIFY(duplicateTargets.manifest.has_value());
+    QVERIFY(duplicateTargets.hasErrors());
+    QVERIFY(!duplicateTargets.manifest.has_value());
 #endif
 
     regmap::Workspace workspace;
@@ -703,10 +679,7 @@ generation:
     regmap::ProjectManifest directManifest;
     directManifest.manifestPath =
         std::filesystem::path(projectPath.toStdWString());
-    directManifest.rtl.path.resolved =
-        directManifest.manifestPath.parent_path() / "rtl/registers.sv";
     regmap::GenerationTargetConfig target;
-    target.kind = regmap::GenerationTargetKind::cHeader;
     target.path.declared = "PROJECT.REGMAP.YAML";
     target.path.resolved =
         directManifest.manifestPath.parent_path() / target.path.declared;
@@ -730,13 +703,10 @@ generation:
 
     regmap::ProjectManifest directDuplicates;
     directDuplicates.manifestPath = directManifest.manifestPath;
-    directDuplicates.rtl.path.resolved = directManifest.rtl.path.resolved;
     regmap::GenerationTargetConfig firstTarget;
-    firstTarget.kind = regmap::GenerationTargetKind::cHeader;
     firstTarget.path.resolved =
         directManifest.manifestPath.parent_path() / "generated/Map.output";
     regmap::GenerationTargetConfig secondTarget;
-    secondTarget.kind = regmap::GenerationTargetKind::markdown;
     secondTarget.path.resolved =
         directManifest.manifestPath.parent_path() / "generated/map.OUTPUT";
     directDuplicates.targets = {std::move(firstTarget), std::move(secondTarget)};
@@ -791,13 +761,6 @@ void CoreTests::loadsStableProjectFixture()
     QCOMPARE(controlBlock->registers.front().propertySources.at("offset").cell,
              std::string("workspace.address_spaces[0].blocks[0].registers[0].offset"));
 
-    const auto rtlPath = std::filesystem::path(
-        directory.filePath(QStringLiteral("minimal_registers.sv")).toStdWString());
-    QVERIFY(regmap::writeManagedRtl(rtlPath, "minimal_registers", *result.workspace).empty());
-    const auto rtl = regmap::parseManagedRtl(rtlPath);
-    QVERIFY(!rtl.hasErrors());
-    QVERIFY(rtl.workspace.has_value());
-    QVERIFY(regmap::diffWorkspaces(*result.workspace, *rtl.workspace).empty());
 }
 
 void CoreTests::loadsOneSnapshotWithEquivalentDiagnostics_data()
@@ -917,8 +880,6 @@ void CoreTests::roundTripsProjectFile()
     auto manifest = *source.manifest;
     manifest.manifestPath = std::filesystem::path(
         directory.filePath(QStringLiteral("project.regmap.yaml")).toStdWString());
-    manifest.rtl.path.declared = "rtl/registers.sv";
-    manifest.rtl.path.resolved = manifest.manifestPath.parent_path() / manifest.rtl.path.declared;
     manifest.outputDirectory.declared = "generated";
     manifest.outputDirectory.resolved = manifest.manifestPath.parent_path() / "generated";
     for (auto& target : manifest.targets) {
@@ -931,7 +892,7 @@ void CoreTests::roundTripsProjectFile()
     QVERIFY(!loaded.hasErrors());
     QVERIFY(loaded.workspace.has_value());
     QVERIFY(regmap::diffWorkspaces(*source.workspace, *loaded.workspace).empty());
-    QCOMPARE(loaded.manifest->rtl.path.declared, std::filesystem::path("rtl/registers.sv"));
+    QCOMPARE(loaded.manifest->targets.size(), std::size_t{1});
 }
 
 void CoreTests::preservesExternalChangesBeforeAtomicCommit_data()
@@ -1185,7 +1146,7 @@ void CoreTests::savesPublicFormatsThroughSharingConflicts_data()
 {
     QTest::addColumn<QString>("format");
     QTest::addColumn<bool>("transient");
-    for (const char* format : {"project", "rtl", "baseline"}) {
+    for (const char* format : {"project", "baseline"}) {
         const QByteArray prefix(format);
         QTest::newRow((prefix + "-transient").constData()) << QString::fromLatin1(format) << true;
         QTest::newRow((prefix + "-permanent").constData()) << QString::fromLatin1(format) << false;
@@ -1204,14 +1165,11 @@ void CoreTests::savesPublicFormatsThroughSharingConflicts()
     const auto manifest = stableManifest(std::filesystem::path(
         directory.filePath(QStringLiteral("project.regmap.yaml")).toStdWString()));
     const auto path = format == QStringLiteral("project") ? manifest.manifestPath
-        : format == QStringLiteral("rtl") ? manifest.rtl.path.resolved
         : manifest.manifestPath.parent_path() / "baseline.sync.json";
     const QString filePath = QString::fromStdWString(path.wstring());
     auto workspace = stableWorkspace();
     const auto save = [&] {
         if (format == QStringLiteral("project")) return regmap::saveProjectFile(manifest, workspace);
-        if (format == QStringLiteral("rtl"))
-            return regmap::writeManagedRtl(path, manifest.rtl.moduleName, workspace);
         return regmap::saveSyncBaseline(path, workspace);
     };
     const auto errors = [](const std::vector<regmap::Diagnostic>& diagnostics) {
@@ -1252,10 +1210,6 @@ void CoreTests::savesPublicFormatsThroughSharingConflicts()
     std::optional<regmap::Workspace> loaded;
     if (format == QStringLiteral("project")) {
         auto result = regmap::openProject(path);
-        QVERIFY(!result.hasErrors());
-        loaded = std::move(result.workspace);
-    } else if (format == QStringLiteral("rtl")) {
-        auto result = regmap::parseManagedRtl(path);
         QVERIFY(!result.hasErrors());
         loaded = std::move(result.workspace);
     } else {
@@ -1392,9 +1346,6 @@ void CoreTests::roundTripsExtendedModel()
     manifest.manifestPath = projectPath;
     manifest.workspaceId = workspace.id;
     manifest.workspaceName = workspace.name;
-    manifest.rtl.path.declared = "rtl/extended.sv";
-    manifest.rtl.path.resolved = projectPath.parent_path() / manifest.rtl.path.declared;
-    manifest.rtl.moduleName = "extended_registers";
     manifest.outputDirectory.declared = "generated";
     manifest.outputDirectory.resolved = projectPath.parent_path() / "generated";
 
@@ -1437,16 +1388,6 @@ void CoreTests::roundTripsExtendedModel()
     QVERIFY(loadedCompound != nullptr);
     QCOMPARE(loadedCompound->members.size(), std::size_t{1});
 
-    const std::filesystem::path rtlPath = projectPath.parent_path() / "extended.sv";
-    QVERIFY(regmap::writeManagedRtl(rtlPath, "extended_registers", workspace).empty());
-    const auto parsedRtl = regmap::parseManagedRtl(rtlPath);
-    QVERIFY(!parsedRtl.hasErrors());
-    QVERIFY(parsedRtl.workspace.has_value());
-    QVERIFY(regmap::diffWorkspaces(workspace, *parsedRtl.workspace).empty());
-    const auto* parsedRtlActive =
-        regmap::findRegister(*parsedRtl.workspace, "reg-active");
-    QVERIFY(parsedRtlActive != nullptr);
-    QVERIFY(parsedRtlActive->addressFixed);
 
     auto invalid = workspace;
     regmap::findField(invalid, "field-count")->maximumValue = "256";
@@ -1545,20 +1486,6 @@ workspace:
     QVERIFY(!serialized.hasErrors());
     QVERIFY(serialized.text.has_value());
     QVERIFY(serialized.text->find("array:") == std::string::npos);
-
-    QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    regmap::GenerationTargetConfig headerTarget;
-    headerTarget.kind = regmap::GenerationTargetKind::cHeader;
-    headerTarget.path.declared = "fixed_slots.h";
-    headerTarget.path.resolved = std::filesystem::path(directory.path().toStdWString()) /
-        headerTarget.path.declared;
-    manifest.targets = {headerTarget};
-    const auto header = regmap::generateArtifacts(ignoredArrayChange, manifest);
-    QVERIFY(!header.hasErrors());
-    QCOMPARE(header.artifacts.size(), std::size_t{1});
-    QVERIFY(header.artifacts.front().content.find("_COUNT") == std::string::npos);
-    QVERIFY(header.artifacts.front().content.find("_STRIDE") == std::string::npos);
 
     auto invalid = *loaded.workspace;
     auto* second = regmap::findRegister(invalid, "reg-second");
@@ -2194,537 +2121,73 @@ void CoreTests::diffSnapshotsOwnTheirInput()
     QVERIFY(regmap::diffWorkspaces(edited, shared).empty());
 }
 
-void CoreTests::roundTripsManagedRtl()
-{
-    const auto workspace = stableWorkspace();
-    QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    const std::filesystem::path rtlPath =
-        std::filesystem::path(directory.filePath(QStringLiteral("registers.sv")).toStdWString());
-
-    QVERIFY(regmap::writeManagedRtl(rtlPath, "test_registers", workspace).empty());
-    auto parsed = regmap::parseManagedRtl(rtlPath);
-    for (const auto& diagnostic : parsed.diagnostics) {
-        qWarning().noquote() << QString::fromStdString(diagnostic.code + ": " + diagnostic.message);
-    }
-    QVERIFY(!parsed.hasErrors());
-    QVERIFY(parsed.workspace.has_value());
-    QVERIFY(regmap::diffWorkspaces(workspace, *parsed.workspace).empty());
-
-    QFile file(QString::fromStdWString(rtlPath.wstring()));
-    QVERIFY(file.open(QIODevice::ReadOnly | QIODevice::Text));
-    QStringList lines = QString::fromUtf8(file.readAll()).split('\n');
-    file.close();
-    bool changed = false;
-    for (QString& line : lines) {
-        if (!line.contains(QStringLiteral("\"id\":\"reg-control\"")) ||
-            !line.contains(QStringLiteral("\"property\":\"offset\""))) {
-            continue;
-        }
-        QVERIFY(line.contains(QStringLiteral("logic [63:0]")));
-        const qsizetype equals = line.indexOf('=');
-        const qsizetype semicolon = line.indexOf(';', equals);
-        QVERIFY(equals >= 0 && semicolon > equals);
-        line.replace(equals + 1, semicolon - equals - 1, QStringLiteral(" 64'h100"));
-        changed = true;
-        break;
-    }
-    QVERIFY(changed);
-    QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate));
-    const QByteArray modified = lines.join('\n').toUtf8();
-    QCOMPARE(file.write(modified), modified.size());
-    file.close();
-
-    parsed = regmap::parseManagedRtl(rtlPath);
-    for (const auto& diagnostic : parsed.diagnostics) {
-        qWarning().noquote() << QString::fromStdString(diagnostic.code + ": " + diagnostic.message);
-    }
-    QVERIFY(!parsed.hasErrors());
-    QVERIFY(parsed.workspace.has_value());
-    const auto* reg = regmap::findRegister(*parsed.workspace, "reg-control");
-    QVERIFY(reg != nullptr);
-    QCOMPARE(reg->offset, std::uint64_t{0x100});
-    QVERIFY(reg->propertySources.at("offset").row.has_value());
-}
-
-void CoreTests::importsManagedRtlLiterals_data()
-{
-    QTest::addColumn<QString>("literal");
-    QTest::addColumn<QString>("expected");
-    QTest::addColumn<QString>("errorCode");
-    const auto valid = [](const char* literal, const char* expected) {
-        QTest::newRow(literal) << QString::fromLatin1(literal)
-                               << QString::fromLatin1(expected) << QString{};
-    };
-    valid("8'h1ff", "255");
-    valid("8'b111111111", "255");
-    valid("8'o777", "255");
-    valid("8'd511", "255");
-    valid("16'hff", "255");
-    valid("16'b11111111", "255");
-    valid("16'o377", "255");
-    valid("16'd255", "255");
-    valid("1'h3", "1");
-    valid("1'd2", "0");
-    valid("8'd256", "0");
-    valid("8'H1_F__F_", "255");
-    valid("1_6 'h ff", "255");
-    valid("8'h1_0000_0000_0000_00ff", "255");
-    valid("8'd18446744073709551871", "255");
-    valid("64'h1ffffffffffffffff", "18446744073709551615");
-    valid("64'd18446744073709551615", "18446744073709551615");
-    valid("65'h0ffffffffffffffff", "18446744073709551615");
-    valid("128'h100000000000000000000000000000000", "0");
-    valid("128'hff", "255");
-    valid("1000000000'hff", "255");
-    valid("8'sh7f", "127");
-    valid("8'sh100", "0");
-    valid("16'shff", "255");
-    valid("9'sd255", "255");
-    valid("'shff", "255");
-    valid("'sd2147483648", "2147483648");
-    valid("'h100000000", "4294967296");
-    valid("'b11111111", "255");
-    valid("'o377", "255");
-    valid("'d255", "255");
-    valid("255", "255");
-    valid("1_000", "1000");
-    valid("1__000_", "1000");
-    valid("010", "10");
-    valid("0xff", "255");
-    for (const char* literal : {
-             "0'h1", "-8'h1", "+8'h1", "size'h1", "0x8'h1", "_8'h1",
-             "18446744073709551616'h1", "8'", "8's", "8'h", "8'q1", "8'h_ff",
-             "8'h_", "8'hfg", "8'b2", "8'o8", "8'd0xff", "8'd+1", "8'd-1",
-             "8'd1 2", "8'h1x", "8'bz", "8'o?", "8'dX", "8'h1 + 1", "'1",
-             "8'shff", "8'sd255", "1'sb1", "'sh80000000", "'sh100000000",
-             "65'sh10000000000000000", "-1", "_1"}) {
-        QTest::newRow(literal) << QString::fromLatin1(literal) << QString{}
-                               << QStringLiteral("RM5003");
-    }
-    for (const char* literal : {"65'h10000000000000000", "128'd18446744073709551616"}) {
-        QTest::newRow(literal) << QString::fromLatin1(literal) << QString{}
-                               << QStringLiteral("RM5002");
-    }
-}
-
-void CoreTests::importsManagedRtlLiterals()
-{
-    QFETCH(QString, literal);
-    QFETCH(QString, expected);
-    QFETCH(QString, errorCode);
-    auto workspace = stableWorkspace();
-    auto& space = workspace.addressSpaces.front();
-    space.blocks.clear();
-    space.addressWidth = 64;
-    space.baseAddress = expected == QStringLiteral("0") ? 1 : 0;
-    QVERIFY(regmap::validateWorkspace(workspace).empty());
-    regmap::WorkspaceStore store(workspace);
-    QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    const QString path = directory.filePath(QStringLiteral("literals.sv"));
-    const std::filesystem::path rtlPath(path.toStdWString());
-    QVERIFY(regmap::writeManagedRtl(rtlPath, "literal_test", workspace).empty());
-    QFile file(path);
-    QVERIFY(file.open(QIODevice::ReadOnly));
-    QStringList lines = QString::fromUtf8(file.readAll()).split('\n');
-    file.close();
-    bool changed = false;
-    for (QString& line : lines) {
-        if (!line.contains(QStringLiteral("RMW:VALUE")) ||
-            !line.contains(QStringLiteral("\"id\":\"space-main\"")) ||
-            !line.contains(QStringLiteral("\"property\":\"base\""))) continue;
-        const qsizetype equals = line.indexOf('=');
-        const qsizetype semicolon = line.indexOf(';', equals);
-        QVERIFY(equals >= 0 && semicolon > equals);
-        line.replace(equals + 1, semicolon - equals - 1, QStringLiteral(" ") + literal);
-        changed = true;
-    }
-    QVERIFY(changed);
-    writeTextFile(path, lines.join('\n').toUtf8());
-    const auto parsed = regmap::parseManagedRtl(rtlPath);
-    if (!errorCode.isEmpty()) {
-        QVERIFY(parsed.hasErrors());
-        QVERIFY(!parsed.workspace.has_value());
-        QVERIFY(std::ranges::any_of(parsed.diagnostics, [&](const regmap::Diagnostic& diagnostic) {
-            return QString::fromStdString(diagnostic.code) == errorCode;
-        }));
-        if (errorCode == QStringLiteral("RM5003")) {
-            const auto& diagnostic = parsed.diagnostics.front();
-            QCOMPARE(diagnostic.objectId, "space-main");
-            QCOMPARE(diagnostic.source.workbook, rtlPath);
-            QVERIFY(diagnostic.source.row.has_value());
-            QVERIFY(diagnostic.message.find(literal.toStdString()) != std::string::npos);
-        }
-        QVERIFY(!store.dirty());
-        QCOMPARE(store.workspace()->addressSpaces.front().baseAddress, space.baseAddress);
-        return;
-    }
-    QVERIFY(!parsed.hasErrors());
-    QVERIFY(parsed.workspace.has_value());
-    const auto expectedValue = regmap::UnsignedValue::parse(expected.toStdString())->toUInt64().value();
-    QCOMPARE(parsed.workspace->addressSpaces.front().baseAddress, expectedValue);
-    const auto changes = regmap::diffWorkspaces(workspace, *parsed.workspace);
-    QCOMPARE(changes.size(), std::size_t{1});
-    const auto preview = regmap::planWorkspaceChanges(workspace, *parsed.workspace,
-                                                     {changes.front().stableId});
-    QVERIFY(preview.valid());
-    QCOMPARE(preview.workspace->addressSpaces.front().baseAddress, expectedValue);
-    QVERIFY(!store.dirty());
-    auto edit = store.prepareReplacement(*preview.workspace, store.revision());
-    QVERIFY(edit.has_value());
-    QVERIFY(store.commitPreparedEdit("Import managed RTL", std::move(*edit)));
-    QCOMPARE(store.workspace()->addressSpaces.front().baseAddress, expectedValue);
-    QVERIFY(store.undo());
-    QCOMPARE(store.workspace()->addressSpaces.front().baseAddress, space.baseAddress);
-    QVERIFY(store.redo());
-    QVERIFY(regmap::writeManagedRtl(rtlPath, "literal_test", *store.workspace()).empty());
-    const auto exported = regmap::parseManagedRtl(rtlPath);
-    QVERIFY(!exported.hasErrors());
-    QVERIFY(exported.workspace.has_value());
-    QVERIFY(regmap::diffWorkspaces(*store.workspace(), *exported.workspace).empty());
-}
-
-void CoreTests::importsMultilineManagedRtl_data()
-{
-    QTest::addColumn<QString>("declaration");
-    QTest::addColumn<bool>("valid");
-    const QString marker = QStringLiteral("// RMW:VALUE {\"id\":\"space-main\",\"property\":\"base\"}");
-    const auto row = [&](const char* name, const QString& text, bool valid = true) {
-        QTest::newRow(name) << QString(text).replace(QStringLiteral("@marker"), marker) << valid;
-    };
-    row("after-equals", "localparam logic [7:0] BASE =\n 8'h108; @marker");
-    row("before-equals", "localparam logic [7:0] BASE\n = 8'h108; @marker");
-    row("all-tokens", "localparam\n logic\n [7:0]\n BASE\n =\n 8'h108\n ;\n @marker");
-    row("marker-inside", "localparam logic [7:0] BASE = // ordinary comment\n @marker\n 8'h108;");
-    row("marker-before-semicolon", "localparam logic [7:0] BASE = 8'h108 // explanation\n @marker\n ;");
-    row("block-comments", "localparam /* type */ logic [7:0] BASE /* = ; */ =\n /* RMW:VALUE invalid\n // RMW:VALUE {} */ 8'h108; @marker");
-    row("crlf", "localparam logic [7:0] BASE\r\n = 8'h108;\r\n @marker");
-    row("untyped", "localparam BASE =\n 8'h108; @marker");
-    row("quoted-marker-is-data", "localparam string TEXT = \"// RMW:VALUE {};\";\nlocalparam BASE = 8'h108; @marker");
-    row("missing-semicolon", "localparam logic [7:0] BASE =\n 8'h108 @marker", false);
-    row("wrong-declaration", "parameter logic [7:0] BASE =\n 8'h108; @marker", false);
-    row("multiple-assignment", "localparam logic [7:0] BASE = 8'h108, OTHER = 0; @marker", false);
-    row("multiple-markers", "localparam BASE = 8'h108; @marker\n @marker", false);
-    row("duplicate-property", "localparam BASE = 8'h108; @marker\nlocalparam OTHER = 4; @marker", false);
-    row("expression", "localparam BASE =\n (4 + 4); @marker", false);
-    row("unknown-digit", "localparam BASE =\n 8'hx; @marker", false);
-    row("negative-signed", "localparam BASE =\n 8'shff; @marker", false);
-    row("bad-metadata", "localparam BASE = 8'h108; // RMW:VALUE {invalid}", false);
-    row("orphan-marker", "@marker", false);
-    row("unknown-property", "localparam BASE = 8; // RMW:VALUE {\"id\":\"space-main\",\"property\":\"typo\"}", false);
-    row("text-property", "localparam BASE = 8; // RMW:VALUE {\"id\":\"space-main\",\"property\":\"name\"}", false);
-}
-
-void CoreTests::importsMultilineManagedRtl()
-{
-    QFETCH(QString, declaration);
-    QFETCH(bool, valid);
-    auto workspace = stableWorkspace();
-    workspace.addressSpaces.front().blocks.clear();
-    workspace.addressSpaces.front().baseAddress = 0;
-    QVERIFY(regmap::validateWorkspace(workspace).empty());
-    regmap::WorkspaceStore store(workspace);
-    QTemporaryDir directory;
-    const QString path = directory.filePath(QStringLiteral("multiline.sv"));
-    const std::filesystem::path rtlPath(path.toStdWString());
-    QVERIFY(regmap::writeManagedRtl(rtlPath, "multiline_test", workspace).empty());
-    QFile file(path);
-    QVERIFY(file.open(QIODevice::ReadOnly));
-    auto lines = QString::fromUtf8(file.readAll()).split('\n');
-    file.close();
-    bool changed = false;
-    for (auto& line : lines) {
-        if (line.contains("RMW:VALUE") && line.contains("\"id\":\"space-main\"") &&
-            line.contains("\"property\":\"base\"")) {
-            line = declaration;
-            changed = true;
-        }
-    }
-    QVERIFY(changed);
-    const QByteArray input = lines.join('\n').toUtf8();
-    QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
-    QCOMPARE(file.write(input), input.size());
-    file.close();
-    const auto parsed = regmap::parseManagedRtl(rtlPath);
-    QVERIFY(file.open(QIODevice::ReadOnly));
-    QCOMPARE(file.readAll(), input);
-    file.close();
-    QCOMPARE(parsed.hasErrors(), !valid);
-    if (!valid) {
-        QVERIFY(!parsed.workspace);
-        QVERIFY(std::ranges::any_of(parsed.diagnostics, [&](const auto& diagnostic) {
-            return diagnostic.code == "RM5003" && diagnostic.source.workbook == rtlPath &&
-                   diagnostic.source.row.has_value();
-        }));
-        QVERIFY(!store.dirty());
-        QCOMPARE(store.workspace()->addressSpaces.front().baseAddress, std::uint64_t{0});
-        return;
-    }
-    QVERIFY(parsed.workspace);
-    QCOMPARE(parsed.workspace->addressSpaces.front().baseAddress, std::uint64_t{8});
-    const auto sourceLine = parsed.workspace->addressSpaces.front().propertySources.at("base").row;
-    QVERIFY(sourceLine);
-    QVERIFY(QString::fromUtf8(input).split('\n').at(*sourceLine - 1).contains("\"property\":\"base\""));
-    const auto changes = regmap::diffWorkspaces(workspace, *parsed.workspace);
-    QCOMPARE(changes.size(), std::size_t{1});
-    const auto preview = regmap::planWorkspaceChanges(workspace, *parsed.workspace, {changes.front().stableId});
-    QVERIFY(preview.valid());
-    auto edit = store.prepareReplacement(*preview.workspace, store.revision());
-    QVERIFY(edit);
-    QVERIFY(store.commitPreparedEdit("Import multiline RTL", std::move(*edit)));
-    QVERIFY(store.dirty());
-    QVERIFY(store.undo());
-    QCOMPARE(store.workspace()->addressSpaces.front().baseAddress, std::uint64_t{0});
-    QVERIFY(store.redo());
-    QVERIFY(regmap::writeManagedRtl(rtlPath, "multiline_test", *store.workspace()).empty());
-    const auto exported = regmap::parseManagedRtl(rtlPath);
-    QVERIFY(!exported.hasErrors());
-    QVERIFY(exported.workspace);
-    QVERIFY(regmap::diffWorkspaces(*store.workspace(), *exported.workspace).empty());
-}
-
-void CoreTests::preservesManagedRtlSourceLocations()
-{
-    auto workspace = stableWorkspace();
-    auto& registers = workspace.addressSpaces.front().blocks.front().registers;
-    registers[0].id = "reg-a";
-    registers[1].id = "reg-aa";
-    regmap::Field group;
-    group.id = "field-a";
-    group.name = "GROUP";
-    group.type = regmap::FieldType::structure;
-    group.msb = 2;
-    group.members = std::move(registers[0].fields);
-    group.members[0].id = "field-aa";
-    group.members[1].enumValues[0].id = "enum-a";
-    group.members[1].enumValues[1].id = "enum-aa";
-    registers[0].fields = {group};
-    regmap::Register enumRegister;
-    enumRegister.id = "zzz-register";
-    enumRegister.name = "ENUM_REGISTER";
-    enumRegister.offset = 0x100;
-    enumRegister.type = regmap::FieldType::enumeration;
-    regmap::EnumValue enumValue;
-    enumValue.id = "zzz-value";
-    enumValue.name = "ZERO";
-    enumRegister.enumValues = {enumValue};
-    registers.push_back(enumRegister);
-
-    QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    const QString path = directory.filePath(QStringLiteral("source_locations.sv"));
-    const std::filesystem::path rtlPath(path.toStdWString());
-    QStringList lines = QString::fromStdString(regmap::renderManagedRtlRegion(workspace)).split('\n');
-    // An object with no VALUE overrides must retain its OBJECT location without
-    // inheriting the properties of the next lexicographically adjacent ID.
-    lines.removeIf([](const QString& line) {
-        return line.contains(QStringLiteral("RMW:VALUE")) &&
-            line.contains(QStringLiteral("\"id\":\"enum-a\""));
-    });
-    writeTextFile(path, lines.join('\n').toUtf8());
-    const auto parsed = regmap::parseManagedRtl(rtlPath);
-    QVERIFY(!parsed.hasErrors());
-    QVERIFY(parsed.workspace.has_value());
-    QVERIFY(regmap::diffWorkspaces(workspace, *parsed.workspace).empty());
-
-    const auto checkSources = [&](const auto& object) {
-        const QString idMarker = QStringLiteral("\"id\":\"%1\"")
-                                     .arg(QString::fromStdString(object.id));
-        for (qsizetype index = 0; index < lines.size(); ++index) {
-            const QString& line = lines[index];
-            if (!line.contains(idMarker)) continue;
-            if (line.contains(QStringLiteral("RMW:OBJECT"))) {
-                QCOMPARE(object.source.row, std::optional<std::uint32_t>(index + 1));
-                QCOMPARE(object.source.workbook, rtlPath);
-                QCOMPARE(object.source.sheet, std::string("Managed RTL"));
-            }
-            const auto markerIndex = line.indexOf(QStringLiteral("RMW:VALUE "));
-            if (markerIndex < 0) continue;
-            const auto marker = QJsonDocument::fromJson(line.mid(markerIndex + 10).toUtf8()).object();
-            const std::string property = marker.value(QStringLiteral("property")).toString().toStdString();
-            QVERIFY(object.propertySources.contains(property));
-            const auto& source = object.propertySources.at(property);
-            QCOMPARE(source.row, std::optional<std::uint32_t>(index + 1));
-            QCOMPARE(source.workbook, rtlPath);
-            QCOMPARE(source.cell, "line " + std::to_string(index + 1));
-        }
-        for (const auto& [property, source] : object.propertySources) {
-            static_cast<void>(property);
-            if (source.row) QVERIFY(lines.at(*source.row - 1).contains(idMarker));
-        }
-    };
-    const auto checkField = [&](auto&& self, const regmap::Field& field) -> void {
-        checkSources(field);
-        for (const auto& value : field.enumValues) checkSources(value);
-        for (const auto& member : field.members) self(self, member);
-    };
-    for (const auto& space : parsed.workspace->addressSpaces) {
-        checkSources(space);
-        QCOMPARE(space.propertySources.at("address_space_base"), space.propertySources.at("base"));
-        for (const auto& block : space.blocks) {
-            checkSources(block);
-            QCOMPARE(block.propertySources.at("block_base"), block.propertySources.at("base"));
-            QCOMPARE(block.propertySources.at("block_size"), block.propertySources.at("size"));
-            for (const auto& reg : block.registers) {
-                checkSources(reg);
-                for (const auto& value : reg.enumValues) checkSources(value);
-                for (const auto& field : reg.fields) checkField(checkField, field);
-            }
-        }
-    }
-    const auto* mode = regmap::findField(*parsed.workspace, "field-mode");
-    QVERIFY(mode != nullptr);
-    QVERIFY(mode->enumValues.front().propertySources.empty());
-}
-
-void CoreTests::rejectsInvalidManagedRtlStructure()
-{
-    const auto workspace = stableWorkspace();
-    QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    const QString path = directory.filePath(QStringLiteral("registers.sv"));
-    const std::filesystem::path rtlPath(path.toStdWString());
-    QVERIFY(regmap::writeManagedRtl(rtlPath, "test_registers", workspace).empty());
-
-    QFile file(path);
-    QVERIFY(file.open(QIODevice::ReadOnly | QIODevice::Text));
-    QByteArray text = file.readAll();
-    file.close();
-    QVERIFY(text.contains(R"("parent":"reg-control")"));
-    text.replace(R"("parent":"reg-control")", R"("parent":"missing-register")");
-    writeTextFile(path, text);
-
-    const auto parsed = regmap::parseManagedRtl(rtlPath);
-    QVERIFY(!parsed.workspace.has_value());
-    QVERIFY(std::ranges::any_of(parsed.diagnostics, [](const regmap::Diagnostic& diagnostic) {
-        return diagnostic.code == "RM5002";
-    }));
-}
-
-void CoreTests::preservesUnmanagedRtlText()
-{
-    const auto workspace = stableWorkspace();
-    QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    const std::filesystem::path rtlPath =
-        std::filesystem::path(directory.filePath(QStringLiteral("registers.sv")).toStdWString());
-    QVERIFY(regmap::writeManagedRtl(rtlPath, "test_registers", workspace).empty());
-
-    QFile file(QString::fromStdWString(rtlPath.wstring()));
-    QVERIFY(file.open(QIODevice::ReadOnly | QIODevice::Text));
-    QString text = QString::fromUtf8(file.readAll());
-    file.close();
-    text.replace(QStringLiteral("endmodule"),
-                 QStringLiteral("  logic user_owned_signal;\nendmodule"));
-    QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate));
-    QCOMPARE(file.write(text.toUtf8()), text.toUtf8().size());
-    file.close();
-
-    regmap::Workspace changed = workspace;
-    regmap::findRegister(changed, "reg-control")->offset = 0x10;
-    const auto writeDiagnostics = regmap::writeManagedRtl(rtlPath, "test_registers", changed);
-    for (const auto& diagnostic : writeDiagnostics) {
-        qWarning().noquote() << QString::fromStdString(diagnostic.code + ": " + diagnostic.message);
-    }
-    QVERIFY(writeDiagnostics.empty());
-    QVERIFY(file.open(QIODevice::ReadOnly | QIODevice::Text));
-    const QString updated = QString::fromUtf8(file.readAll());
-    QVERIFY(updated.contains(QStringLiteral("logic user_owned_signal;")));
-    QVERIFY(updated.contains(QStringLiteral("'h10")));
-}
-
-void CoreTests::refusesUnmanagedRtlOverwrite()
-{
-    const auto workspace = stableWorkspace();
-    QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    const QString qtPath = directory.filePath(QStringLiteral("user_owned.sv"));
-    const QByteArray original = "module user_owned;\n"
-                                "  string fake_begin = \"// RMW:BEGIN schema=1\";\n"
-                                "  string fake_end = \"// RMW:END\";\n"
-                                "  logic must_survive;\n"
-                                "endmodule\n";
-    writeTextFile(qtPath, original);
-    const std::filesystem::path path(qtPath.toStdWString());
-
-    const auto diagnostics = regmap::writeManagedRtl(path, "test_registers", workspace);
-    QVERIFY(std::ranges::any_of(diagnostics, [](const regmap::Diagnostic& diagnostic) {
-        return diagnostic.code == "RM5001";
-    }));
-
-    QFile file(qtPath);
-    QVERIFY(file.open(QIODevice::ReadOnly | QIODevice::Text));
-    QCOMPARE(file.readAll(), original);
-}
-
 void CoreTests::mergesDisjointChangesAndReportsConflicts()
 {
     const regmap::Workspace base = stableWorkspace();
     regmap::Workspace workbench = base;
-    regmap::Workspace rtl = base;
+    regmap::Workspace disk = base;
     regmap::findRegister(workbench, "reg-control")->offset = 4;
-    regmap::findField(rtl, "field-ready")->name = "READY_FROM_RTL";
+    regmap::findField(disk, "field-ready")->name = "READY_FROM_DISK";
 
-    auto merged = regmap::mergeWorkspaces(base, workbench, rtl);
+    auto merged = regmap::mergeWorkspaces(base, workbench, disk);
     QVERIFY(merged.conflicts.empty());
     QVERIFY(merged.merged.has_value());
     QCOMPARE(regmap::findRegister(*merged.merged, "reg-control")->offset, std::uint64_t{4});
-    QCOMPARE(regmap::findField(*merged.merged, "field-ready")->name, std::string("READY_FROM_RTL"));
+    QCOMPARE(regmap::findField(*merged.merged, "field-ready")->name, std::string("READY_FROM_DISK"));
 
-    rtl = base;
-    regmap::findRegister(rtl, "reg-control")->offset = 8;
-    merged = regmap::mergeWorkspaces(base, workbench, rtl, regmap::MergePreference::workbench);
+    disk = base;
+    regmap::findRegister(disk, "reg-control")->offset = 8;
+    merged = regmap::mergeWorkspaces(base, workbench, disk, regmap::MergePreference::workbench);
     QCOMPARE(merged.conflicts.size(), std::size_t{1});
     QCOMPARE(merged.conflicts.front().objectId, std::string("reg-control"));
     QCOMPARE(merged.conflicts.front().property, std::string("offset"));
     QCOMPARE(regmap::findRegister(*merged.merged, "reg-control")->offset, std::uint64_t{4});
 
-    merged = regmap::mergeWorkspaces(base, workbench, rtl, regmap::MergePreference::rtl);
+    merged = regmap::mergeWorkspaces(base, workbench, disk, regmap::MergePreference::disk);
     QCOMPARE(regmap::findRegister(*merged.merged, "reg-control")->offset, std::uint64_t{8});
 
     workbench = base;
-    rtl = base;
+    disk = base;
     regmap::Register added = *regmap::findRegister(workbench, "reg-status");
     added.id = "reg-added";
     added.name = "ADDED";
     added.offset = 0x10;
     added.fields.clear();
     workbench.addressSpaces.front().blocks.front().registers.push_back(std::move(added));
-    regmap::findField(rtl, "field-ready")->name = "READY_FROM_RTL";
-    merged = regmap::mergeWorkspaces(base, workbench, rtl);
+    regmap::findField(disk, "field-ready")->name = "READY_FROM_DISK";
+    merged = regmap::mergeWorkspaces(base, workbench, disk);
     QVERIFY(merged.conflicts.empty());
     QVERIFY(regmap::findRegister(*merged.merged, "reg-added") != nullptr);
-    QCOMPARE(regmap::findField(*merged.merged, "field-ready")->name, std::string("READY_FROM_RTL"));
+    QCOMPARE(regmap::findField(*merged.merged, "field-ready")->name, std::string("READY_FROM_DISK"));
 
     workbench = base;
-    rtl = base;
+    disk = base;
     QVERIFY(regmap::removeObject(workbench, "reg-status"));
-    merged = regmap::mergeWorkspaces(base, workbench, rtl);
+    merged = regmap::mergeWorkspaces(base, workbench, disk);
     QVERIFY(merged.conflicts.empty());
     QVERIFY(regmap::findRegister(*merged.merged, "reg-status") == nullptr);
 
-    rtl = base;
-    regmap::findRegister(rtl, "reg-status")->name = "STATUS_FROM_RTL";
-    merged = regmap::mergeWorkspaces(base, workbench, rtl, regmap::MergePreference::workbench);
+    disk = base;
+    regmap::findRegister(disk, "reg-status")->name = "STATUS_FROM_DISK";
+    merged = regmap::mergeWorkspaces(base, workbench, disk, regmap::MergePreference::workbench);
     QVERIFY(std::ranges::any_of(merged.conflicts, [](const regmap::MergeConflict& conflict) {
         return conflict.objectId == "reg-status" && conflict.property == "<presence>";
     }));
     QVERIFY(regmap::findRegister(*merged.merged, "reg-status") == nullptr);
 
     workbench = base;
-    rtl = base;
+    disk = base;
     auto* workbenchStatus = regmap::findRegister(workbench, "reg-status");
-    auto* rtlStatus = regmap::findRegister(rtl, "reg-status");
+    auto* diskStatus = regmap::findRegister(disk, "reg-status");
     QVERIFY(workbenchStatus != nullptr);
-    QVERIFY(rtlStatus != nullptr);
+    QVERIFY(diskStatus != nullptr);
     workbenchStatus->array.count = 9;
     workbenchStatus->array.stride = 0x20;
-    rtlStatus->array.count = 3;
-    rtlStatus->array.stride = 0x10;
+    diskStatus->array.count = 3;
+    diskStatus->array.stride = 0x10;
     regmap::findField(workbench, "field-ready")->resetValue = regmap::UnsignedValue(0);
-    regmap::findField(rtl, "field-ready")->resetValue = regmap::UnsignedValue(1);
-    merged = regmap::mergeWorkspaces(base, workbench, rtl);
+    regmap::findField(disk, "field-ready")->resetValue = regmap::UnsignedValue(1);
+    merged = regmap::mergeWorkspaces(base, workbench, disk);
     QVERIFY(merged.conflicts.empty());
     QVERIFY(merged.merged.has_value());
     const auto* normalizedStatus = regmap::findRegister(*merged.merged, "reg-status");
@@ -3180,15 +2643,11 @@ void CoreTests::generatesReadOnlyArtifacts()
         qWarning().noquote() << QString::fromStdString(diagnostic.code + ": " + diagnostic.message);
     }
     QVERIFY(!generation.hasErrors());
-    QCOMPARE(generation.artifacts.size(), std::size_t{3});
+    QCOMPARE(generation.artifacts.size(), std::size_t{1});
     const auto* control = regmap::findRegister(workspace, "reg-control");
     QVERIFY(control != nullptr);
     QVERIFY(!control->fields.empty());
-    QVERIFY(generation.artifacts[0].isBinary());
     QVERIFY(generation.artifacts[0].binaryContent.size() > std::size_t{1000});
-    QVERIFY(generation.artifacts[1].content.find("CONTROL_ADDR") != std::string::npos);
-    QVERIFY(generation.artifacts[2].content.find(control->fields.front().name) !=
-            std::string::npos);
 
     const auto diagnostics = regmap::writeGeneratedArtifacts(generation.artifacts);
     QVERIFY(diagnostics.empty());
@@ -3413,160 +2872,47 @@ void CoreTests::generatesReadOnlyArtifacts()
          QFileDevice::WriteOwner) == 0);
 #endif
 
-    const auto header =
-        std::ranges::find_if(generation.artifacts, [](const regmap::GeneratedArtifact& artifact) {
-            return artifact.kind == regmap::GenerationTargetKind::cHeader;
-        });
-    QVERIFY(header != generation.artifacts.end());
-    const QString headerPath = QString::fromStdWString(header->path.wstring());
-    QVERIFY(QFile::setPermissions(headerPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+    const auto workbookPath = QString::fromStdWString(workbookArtifact->path.wstring());
+    QVERIFY(regmap::writeGeneratedArtifacts(generation.artifacts).empty());
+    QVERIFY(QFile::setPermissions(workbookPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
     const auto writableInspection =
         regmap::inspectGeneratedArtifact(
-            *header);
+            *workbookArtifact);
     QVERIFY(writableInspection.contentCurrent());
     QVERIFY(!writableInspection.readOnly);
     QVERIFY(!writableInspection.synchronized());
     QVERIFY(
         regmap::writeGeneratedArtifacts(
             std::vector<regmap::GeneratedArtifact>{
-                *header})
+                *workbookArtifact})
             .empty());
     QVERIFY(
         regmap::inspectGeneratedArtifact(
-            *header)
+            *workbookArtifact)
             .synchronized());
 
-    QVERIFY(QFile::setPermissions(headerPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
-    writeTextFile(headerPath, QByteArrayLiteral("externally modified\n"));
-    QVERIFY(QFile::setPermissions(headerPath, QFileDevice::ReadOwner));
+    QVERIFY(QFile::setPermissions(workbookPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+    writeTextFile(workbookPath, QByteArrayLiteral("externally modified\n"));
+    QVERIFY(QFile::setPermissions(workbookPath, QFileDevice::ReadOwner));
     const auto modifiedInspection =
         regmap::inspectGeneratedArtifact(
-            *header);
+            *workbookArtifact);
     QCOMPARE(
         modifiedInspection.state,
         regmap::GeneratedArtifactState::
             modified);
     QVERIFY(!modifiedInspection.synchronized());
     QVERIFY(regmap::writeGeneratedArtifacts(generation.artifacts).empty());
-    QFile restoredHeader(headerPath);
-    QVERIFY(restoredHeader.open(QIODevice::ReadOnly | QIODevice::Text));
-    QCOMPARE(restoredHeader.readAll(), QByteArray::fromStdString(header->content));
-    restoredHeader.close();
-    QVERIFY((QFile::permissions(headerPath) & QFileDevice::WriteOwner) == 0);
+    QFile restoredWorkbook(workbookPath);
+    QVERIFY(restoredWorkbook.open(QIODevice::ReadOnly));
+    QCOMPARE(restoredWorkbook.readAll(), QByteArray(reinterpret_cast<const char*>(workbookArtifact->binaryContent.data()), static_cast<qsizetype>(workbookArtifact->binaryContent.size())));
+    restoredWorkbook.close();
+    QVERIFY((QFile::permissions(workbookPath) & QFileDevice::WriteOwner) == 0);
 
     for (const auto& artifact : generation.artifacts) {
         QFile::setPermissions(QString::fromStdWString(artifact.path.wstring()),
                               QFileDevice::ReadOwner | QFileDevice::WriteOwner);
     }
-}
-
-void CoreTests::reportsGeneratedIdentifierCollisions()
-{
-    regmap::Workspace workspace;
-    workspace.id = "workspace-c-symbols";
-    workspace.name = "C Symbols";
-
-    regmap::AddressSpace page;
-    page.id = "page-main";
-    page.name = "Main";
-
-    regmap::RegisterBlock block;
-    block.id = "block-control";
-    block.name = "Control";
-    block.size = 8;
-
-    regmap::Register status;
-    status.id = "reg-status";
-    status.name = "STATUS";
-    status.offset = 0;
-    status.width = 32;
-    status.type = regmap::FieldType::structure;
-
-    regmap::Field dashedField;
-    dashedField.id = "field-ready-dashed";
-    dashedField.name = "READY-FLAG";
-    dashedField.msb = 0;
-    dashedField.lsb = 0;
-
-    regmap::Field underscoredField;
-    underscoredField.id = "field-ready-underscored";
-    underscoredField.name = "READY_FLAG";
-    underscoredField.msb = 1;
-    underscoredField.lsb = 1;
-
-    status.fields = {dashedField, underscoredField};
-
-    regmap::Register mode;
-    mode.id = "reg-mode";
-    mode.name = "MODE";
-    mode.offset = 4;
-    mode.width = 2;
-    mode.array.stride = 1;
-    mode.type = regmap::FieldType::enumeration;
-
-    regmap::EnumValue widthEnum;
-    widthEnum.id = "enum-mode-width";
-    widthEnum.name = "WIDTH";
-    widthEnum.value = regmap::UnsignedValue(0);
-
-    regmap::EnumValue activeEnum;
-    activeEnum.id = "enum-mode-active";
-    activeEnum.name = "ACTIVE";
-    activeEnum.value = regmap::UnsignedValue(1);
-    mode.enumValues = {widthEnum, activeEnum};
-
-    block.registers = {status, mode};
-    page.blocks.push_back(block);
-    workspace.addressSpaces.push_back(page);
-    QVERIFY(regmap::validateWorkspace(workspace).empty());
-
-    QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    regmap::ProjectManifest manifest;
-    manifest.workspaceId = workspace.id;
-    manifest.workspaceName = workspace.name;
-    regmap::GenerationTargetConfig target;
-    target.kind = regmap::GenerationTargetKind::cHeader;
-    target.path.declared = "registers.h";
-    target.path.resolved =
-        std::filesystem::path(directory.path().toStdWString()) / target.path.declared;
-    target.options.emplace("guard", "MAIN_CONTROL_MODE_WIDTH");
-    manifest.targets.push_back(std::move(target));
-
-    const auto generation = regmap::generateArtifacts(workspace, manifest);
-    QVERIFY(generation.hasErrors());
-    QCOMPARE(
-        std::ranges::count_if(
-            generation.diagnostics, [](const regmap::Diagnostic& diagnostic) {
-                return diagnostic.code == "RM4001";
-            }),
-        std::ptrdiff_t{3});
-    QVERIFY(std::ranges::any_of(
-        generation.diagnostics, [](const regmap::Diagnostic& diagnostic) {
-            return diagnostic.code == "RM4001" &&
-                   diagnostic.objectId == "field-ready-underscored";
-        }));
-    QVERIFY(std::ranges::any_of(
-        generation.diagnostics, [](const regmap::Diagnostic& diagnostic) {
-            return diagnostic.code == "RM4001" && diagnostic.objectId == "enum-mode-width";
-        }));
-    QVERIFY(std::ranges::any_of(
-        generation.diagnostics, [](const regmap::Diagnostic& diagnostic) {
-            return diagnostic.code == "RM4001" && diagnostic.objectId == "reg-mode";
-        }));
-
-    manifest.targets.front().kind = regmap::GenerationTargetKind::markdown;
-    manifest.targets.front().path.declared = "registers.md";
-    manifest.targets.front().path.resolved =
-        std::filesystem::path(directory.path().toStdWString()) /
-        manifest.targets.front().path.declared;
-    const auto markdownGeneration = regmap::generateArtifacts(workspace, manifest);
-    QVERIFY(!markdownGeneration.hasErrors());
-    QCOMPARE(markdownGeneration.artifacts.size(), std::size_t{1});
-    QVERIFY(markdownGeneration.artifacts.front().content.find("READY-FLAG") !=
-            std::string::npos);
-    QVERIFY(markdownGeneration.artifacts.front().content.find("READY_FLAG") !=
-            std::string::npos);
 }
 
 void CoreTests::sanitizesXlsxWorksheetNames()

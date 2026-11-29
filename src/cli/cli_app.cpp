@@ -94,7 +94,6 @@ struct CommandResponse {
     QJsonArray pendingOutputs;
     QJsonArray configurationChanges;
     bool generationDeferred{false};
-    bool generationPartial{false};
     std::vector<Diagnostic> diagnostics;
     QString error;
     ExitCode exitCode{ExitCode::success};
@@ -6398,7 +6397,7 @@ descendantCount(
              QStringLiteral("always")},
             {QStringLiteral("usage"),
              QStringLiteral(
-                 "regmapc [--json] init <project.regmap.yaml> [--name <workspace-name>] [--workspace-id <stable-id>] [--output-dir <relative-path>] [--target <target>]... [--xlsx-file <relative-path>] [--c-header-file <relative-path>] [--markdown-file <relative-path>] [--no-generate]")},
+                 "regmapc [--json] init <project.regmap.yaml> [--name <workspace-name>] [--workspace-id <stable-id>] [--output-dir <relative-path>] [--target <target>]... [--xlsx-file <relative-path>] [--no-generate]")},
         },
         QJsonObject{
             {QStringLiteral("name"),
@@ -6607,8 +6606,6 @@ descendantCount(
     };
     const QJsonArray generationTargetValues{
         QStringLiteral("xlsx"),
-        QStringLiteral("c-header"),
-        QStringLiteral("markdown"),
     };
     const QJsonObject
         commandArgumentSchemas{
@@ -6695,20 +6692,6 @@ descendantCount(
                       option(
                           QStringLiteral(
                               "--xlsx-file"),
-                          QStringLiteral(
-                              "relative-path"),
-                          QStringLiteral(
-                              "relative_path")),
-                      option(
-                          QStringLiteral(
-                              "--c-header-file"),
-                          QStringLiteral(
-                              "relative-path"),
-                          QStringLiteral(
-                              "relative_path")),
-                      option(
-                          QStringLiteral(
-                              "--markdown-file"),
                           QStringLiteral(
                               "relative-path"),
                           QStringLiteral(
@@ -7514,7 +7497,7 @@ descendantCount(
             {QStringLiteral("writes_project_files"), false},
             {QStringLiteral("may_update_gui_preferences"), true},
             {QStringLiteral("target"), QStringLiteral("Explicit process ID and already-open absolute project path. --discover lists matching live sessions without selecting or launching one.")},
-            {QStringLiteral("adoption"), QStringLiteral("--adopt requires --expect. Dirty, active editor, modal, recovery and synchronization conflicts are retained and rejected. Navigation follows adoption.")},
+            {QStringLiteral("adoption"), QStringLiteral("--adopt requires --expect. Unsaved edits, active editors, modal dialogs and pending recovery drafts block adoption. Navigation follows adoption.")},
             {QStringLiteral("result_members"), QJsonArray{
                 "session", "session_epoch", "commit_pending", "project", "disk_revision", "adopted_revision", "model_revision", "dirty", "active_editor",
                 "modal", "synchronization_conflict", "recovery_pending", "pending", "status", "adopted", "located", "requested_id", "selected_id", "object", "writes_performed", "write_scope"}},
@@ -8721,7 +8704,7 @@ descendantCount(
     gui.insert("one_of_required",QJsonArray{"--session","--discover"});
     gui.insert("mutually_exclusive_options",QJsonArray{QJsonArray{"--session","--discover"},QJsonArray{"--adopt","--discover"},QJsonArray{"--select","--discover"},QJsonArray{"--expect","--discover"}});
     commands.insert("gui",gui);
-    addOption("apply", "--target", "enum", {"xlsx","c-header","markdown"}, true);
+    addOption("apply", "--target", "enum", {"xlsx"}, true);
     addOption("apply", "--enum-tables", "enum", {"full","consecutive"});
     auto apply = commands.value("apply").toObject(); auto exclusive = apply.value("mutually_exclusive_options").toArray();
     exclusive.append(QJsonArray{"--defer-generation","--target"}); apply.insert("mutually_exclusive_options", exclusive); commands.insert("apply", apply);
@@ -8765,7 +8748,7 @@ descendantCount(
     move.insert("register_before_id_restriction", "Only movable registers; exchanges offset slots. Fixed registers are rejected. Use reorder for document-only order.");
     operations.insert("move", move); schema.insert("operation_schemas", operations);
     schema.insert("preflight_contract", "Optional --preflight checks operation shape, earlier references, and fixed moves when preceding operations cannot alter fixed state; state-dependent checks still run in array order; failure stage preflight performs zero operations.");
-    schema.insert("document_order_contract", QJsonObject{{"property", "register.display_order"}, {"encoding", "optional unsigned rank; hexadecimal string or null in object JSON"}, {"operation", "reorder"}, {"targets", QJsonArray{"xlsx","markdown"}}});
+    schema.insert("document_order_contract", QJsonObject{{"property", "register.display_order"}, {"encoding", "optional unsigned rank; hexadecimal string or null in object JSON"}, {"operation", "reorder"}, {"targets", QJsonArray{"xlsx"}}});
     schema.insert("projection_contract", QJsonObject{{"id_always_returned", true}, {"default", "full"},
         {"allowed_properties", projectionNames}, {"scope", "top-level properties of the unprojected command result; no alias mapping"},
         {"missing_property", "null"}, {"get_many", "request order, duplicate and missing item semantics preserved"}});
@@ -8774,10 +8757,10 @@ descendantCount(
         {"assert_members", QJsonArray{"count","properties","same","enum_values"}},
         {"same", "compare by kind and exact name across scopes; layout compares recursive field bits/types/access without enum codes"},
         {"severity", QJsonArray{"error","warning","information"}}, {"auto_fix", false}});
-    schema.insert("generation_policy_contract", QJsonObject{{"default", "all configured outputs"},
+    schema.insert("generation_policy_contract", QJsonObject{{"default", "the configured XLSX workbook"},
         {"deferred", "validates and saves model; no output generation or write; outputs_current is null until inspected"},
-        {"partial", "selected outputs regenerated; pending_outputs describes unselected types; overall outputs_current is null"},
-        {"enum_tables", "apply persists full/consecutive on configured XLSX and Markdown targets; default full; operations may be empty only with this option"}});
+        {"targets", QJsonArray{"xlsx"}},
+        {"enum_tables", "apply persists full/consecutive on the configured XLSX target; default full; operations may be empty only with this option"}});
     schema.insert("stats_contract", QJsonObject{{"clock", "monotonic"},
         {"load_parse_validate", "includes initial model validation and revision hashing"},
         {"bytes", "per-stage artifact payload bytes; generated_bytes counts generation only; response_bytes is UTF-8 stdout JSON including LF"},
@@ -8796,7 +8779,7 @@ descendantCount(
         "  regmapc [--json] schema\n"
         "  regmapc [--json] gui <project> --session <pid> [--expect <sha256:...>] [--adopt] [--select <stable-id>]\n"
         "  regmapc [--json] gui <project> --discover\n"
-        "  regmapc [--json] init <project.regmap.yaml> [--name <workspace-name>] [--workspace-id <stable-id>] [--output-dir <relative-path>] [--target <target>]... [--xlsx-file <relative-path>] [--c-header-file <relative-path>] [--markdown-file <relative-path>] [--no-generate]\n"
+        "  regmapc [--json] init <project.regmap.yaml> [--name <workspace-name>] [--workspace-id <stable-id>] [--output-dir <relative-path>] [--target <target>]... [--xlsx-file <relative-path>] [--no-generate]\n"
         "  regmapc [--json] summary <project.regmap.yaml>\n"
         "  regmapc [--json] list <project.regmap.yaml> [--kind <kind>] [--parent <stable-id> [--recursive]] [--tag <tag>] [--offset <count>] [--limit <count> | --all] [--expect <sha256:...>]\n"
         "  regmapc [--json] find <project.regmap.yaml> <query> [--exact] [--require-one] [--kind <kind>] [--parent <stable-id> [--recursive]] [--tag <tag>] [--offset <count>] [--limit <count> | --all] [--expect <sha256:...>]\n"
@@ -8810,7 +8793,7 @@ descendantCount(
         "  regmapc [--json] apply <project.regmap.yaml> <patch.json|-> [--dry-run] [--expect <sha256:...> | --force] [--session <pid>]\n"
         "\n"
         "Object kinds: workspace, page, block, register, field, enum, all\n"
-        "Generation targets: xlsx, c-header, markdown\n"
+        "Generation targets: xlsx\n"
         "list and find return at most 100 results unless --limit or --all is explicit.\n"
         "Use --json for a stable API-versioned response envelope.\n"
         "Use -- before a positional value that begins with --.\n"
@@ -9287,7 +9270,7 @@ void writeTextResponse(
                 << '\n';
             if (target == "apply") {
                 output << "Register move before_id exchanges movable offset slots and rejects fixed registers.\n"
-                       << "Use reorder for same-Block XLSX/Markdown order without changing addresses.\n";
+                       << "Use reorder for same-Block XLSX order without changing addresses.\n";
             }
             if (result.contains("projection_contract")) {
                 QStringList properties;
@@ -10307,7 +10290,7 @@ void writeTextResponse(
                     arguments,
                     index)) {
                 error = QStringLiteral(
-                    "--target requires xlsx, c-header, or markdown.");
+                    "--target requires xlsx.");
                 return false;
             }
             const QString value =
@@ -10316,7 +10299,7 @@ void writeTextResponse(
                 parseGenerationTarget(value);
             if (!kind) {
                 error = QStringLiteral(
-                    "Unsupported generation target '%1'. Expected xlsx, c-header, or markdown.")
+                    "Unsupported generation target '%1'. Expected xlsx.")
                     .arg(value);
                 return false;
             }
@@ -10385,7 +10368,7 @@ void writeTextResponse(
                     arguments,
                     index)) {
                 error = QStringLiteral(
-                    "--target requires xlsx, c-header, or markdown.");
+                    "--target requires xlsx.");
                 return false;
             }
             const QString value =
@@ -10394,7 +10377,7 @@ void writeTextResponse(
                 parseGenerationTarget(value);
             if (!kind) {
                 error = QStringLiteral(
-                    "Unsupported generation target '%1'. Expected xlsx, c-header, or markdown.")
+                    "Unsupported generation target '%1'. Expected xlsx.")
                     .arg(value);
                 return false;
             }
@@ -10523,7 +10506,7 @@ void writeTextResponse(
                     arguments,
                     index)) {
                 error = QStringLiteral(
-                    "--target requires xlsx, c-header, or markdown.");
+                    "--target requires xlsx.");
                 return false;
             }
             sawTarget = true;
@@ -10533,7 +10516,7 @@ void writeTextResponse(
                 parseGenerationTarget(value);
             if (!kind) {
                 error = QStringLiteral(
-                    "Unsupported generation target '%1'. Expected xlsx, c-header, or markdown.")
+                    "Unsupported generation target '%1'. Expected xlsx.")
                     .arg(value);
                 return false;
             }
@@ -10546,22 +10529,9 @@ void writeTextResponse(
             }
             continue;
         }
-        const auto targetFileKind =
-            token == QStringLiteral("--xlsx-file")
-            ? std::optional{
-                  GenerationTargetKind::xlsx}
-            : token == QStringLiteral(
-                  "--c-header-file")
-                ? std::optional{
-                      GenerationTargetKind::cHeader}
-                : token == QStringLiteral(
-                      "--markdown-file")
-                    ? std::optional{
-                          GenerationTargetKind::markdown}
-                    : std::nullopt;
-        if (targetFileKind) {
+        if (token == QStringLiteral("--xlsx-file")) {
             if (options.targetFileNames.contains(
-                    *targetFileKind)) {
+                    GenerationTargetKind::xlsx)) {
                 error = QStringLiteral(
                     "%1 can be specified only once.")
                     .arg(token);
@@ -10576,7 +10546,7 @@ void writeTextResponse(
                 return false;
             }
             options.targetFileNames.insert_or_assign(
-                *targetFileKind,
+                GenerationTargetKind::xlsx,
                 arguments.at(++index));
             continue;
         }
@@ -15505,9 +15475,7 @@ void addGenerationRecovery(
     ProjectManifest candidateManifest = *opened.open.manifest;
     bool formatChanged = false;
     if (!options.enumTables.isEmpty()) {
-        bool hasDocumentTarget = false;
-        for (auto& target : candidateManifest.targets) if (target.kind != GenerationTargetKind::cHeader) {
-            hasDocumentTarget = true;
+        for (auto& target : candidateManifest.targets) {
             const auto found = target.options.find("enum_tables");
             const auto previous = found == target.options.end() ? "full" : found->second;
             if (previous != options.enumTables.toStdString()) {
@@ -15516,19 +15484,19 @@ void addGenerationRecovery(
                 target.options["enum_tables"] = options.enumTables.toStdString(); formatChanged = true;
             }
         }
-        if (!hasDocumentTarget) return usageError("apply", "--enum-tables requires a configured XLSX or Markdown target.");
     }
     ProjectManifest generationManifest;
     if (!selectGenerationManifest(candidateManifest, options.targets, opened.path, generationManifest, response.diagnostics)) {
         response.exitCode = ExitCode::projectError; return response;
     }
     response.generationDeferred = options.deferGeneration;
-    response.generationPartial = generationManifest.targets.size() != candidateManifest.targets.size();
-    for (const auto& target : candidateManifest.targets)
-        if (options.deferGeneration || (!options.targets.empty() && !options.targets.contains(target.kind)))
+    if (options.deferGeneration) {
+        for (const auto& target : candidateManifest.targets) {
             response.pendingOutputs.append(QJsonObject{{"kind", generationTargetToken(target.kind)},
                 {"path", fromPath(target.path.resolved)}, {"generation_state", "deferred"},
                 {"outputs_current", QJsonValue(QJsonValue::Null)}});
+        }
+    }
     const std::vector<Diagnostic>
         baselineValidation =
             timed("baseline_validation", [&] { return validateWorkspace(*opened.open.workspace); });
@@ -16457,21 +16425,15 @@ int run(
     if (!presentation.rulesPath.isEmpty() && response.result.isObject()) {
         auto result = response.result.toObject(); result.insert("rule_findings", response.ruleFindings); response.result = result;
     }
-    if (command == "apply" && response.result.isObject() && (response.generationDeferred || response.generationPartial)) {
+    if (command == "apply" && response.result.isObject() && response.generationDeferred) {
         auto result = response.result.toObject();
-        const bool failed = !response.ok;
-        const bool generationFailed = result.value("saved").toBool() || result.value("failure").toObject().value("stage") == "generation";
-        result.insert("generation_state", response.generationDeferred && result.value("saved").toBool() ? "deferred"
-            : result.value("generated").toBool() ? "partial"
-            : failed ? (generationFailed ? "failed" : "not_started") : response.generationDeferred ? "deferred"
-            : result.value("dry_run").toBool() ? "previewed" : "not_generated");
+        const bool failedBeforeSave = !response.ok && !result.value("saved").toBool();
+        const bool generationFailure = result.value("failure").toObject().value("stage") == "generation";
+        result.insert("generation_state", failedBeforeSave ? (generationFailure ? "failed" : "not_started") : "deferred");
         result.insert("pending_outputs", response.pendingOutputs);
-        result.insert("selected_outputs_current", result.value("outputs_current"));
+        result.insert("generation_previewed", false);
+        result.insert("selected_outputs_current", QJsonValue(QJsonValue::Null));
         result.insert("outputs_current", QJsonValue(QJsonValue::Null));
-        if (response.generationDeferred) {
-            result.insert("generation_previewed", false);
-            result.insert("selected_outputs_current", QJsonValue(QJsonValue::Null));
-        }
         response.result = result;
     }
     if (!response.configurationChanges.isEmpty() && response.result.isObject()) {

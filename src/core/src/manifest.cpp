@@ -112,21 +112,6 @@ void addDiagnostic(
     return !value.empty() && !hasWhitespace(value);
 }
 
-[[nodiscard]] bool isValidSystemVerilogIdentifier(std::string_view value) noexcept
-{
-    if (value.empty()) {
-        return false;
-    }
-    const auto first = static_cast<unsigned char>(value.front());
-    if (std::isalpha(first) == 0 && value.front() != '_') {
-        return false;
-    }
-    return std::ranges::all_of(value.substr(1), [](char rawCharacter) {
-        const auto character = static_cast<unsigned char>(rawCharacter);
-        return std::isalnum(character) != 0 || rawCharacter == '_' || rawCharacter == '$';
-    });
-}
-
 [[nodiscard]] std::optional<ManifestPath> manifestRelativePath(
     std::string_view value,
     const std::filesystem::path& manifestPath,
@@ -160,20 +145,6 @@ void addDiagnostic(
     }
     result.resolved = (manifestPath.parent_path() / declared).lexically_normal();
     return result;
-}
-
-[[nodiscard]] std::optional<GenerationTargetKind> targetKind(std::string_view value) noexcept
-{
-    if (value == "xlsx") {
-        return GenerationTargetKind::xlsx;
-    }
-    if (value == "c-header") {
-        return GenerationTargetKind::cHeader;
-    }
-    if (value == "markdown") {
-        return GenerationTargetKind::markdown;
-    }
-    return std::nullopt;
 }
 
 void parseWorkspace(
@@ -213,49 +184,6 @@ void parseWorkspace(
         workspace, "name", true, manifest.manifestPath, "workspace", diagnostics);
     if (name) {
         manifest.workspaceName = *name;
-    }
-}
-
-void parseRtl(
-    const YAML::Node& root,
-    ProjectManifest& manifest,
-    std::vector<Diagnostic>& diagnostics)
-{
-    const YAML::Node rtl = root["rtl"];
-    if (!rtl || !rtl.IsMap()) {
-        addDiagnostic(
-            diagnostics,
-            missingValueCode,
-            "Required mapping 'rtl' is missing.",
-            manifest.manifestPath,
-            rtl ? rtl : root,
-            "rtl");
-        return;
-    }
-
-    const auto path = scalar(rtl, "path", true, manifest.manifestPath, "rtl", diagnostics);
-    if (path) {
-        const auto parsedPath = manifestRelativePath(
-            *path, manifest.manifestPath, rtl["path"], "rtl.path", diagnostics);
-        if (parsedPath) {
-            manifest.rtl.path = *parsedPath;
-        }
-    }
-
-    const auto moduleName = scalar(
-        rtl, "module", true, manifest.manifestPath, "rtl", diagnostics);
-    if (moduleName) {
-        if (isValidSystemVerilogIdentifier(*moduleName)) {
-            manifest.rtl.moduleName = *moduleName;
-        } else {
-            addDiagnostic(
-                diagnostics,
-                invalidValueCode,
-                "Value 'rtl.module' must be a valid SystemVerilog identifier.",
-                manifest.manifestPath,
-                rtl["module"],
-                "rtl.module");
-        }
     }
 }
 
@@ -352,6 +280,16 @@ void parseGeneration(
         return;
     }
 
+    // A legacy manifest must not direct its workbook onto a retired file.
+    std::set<detail::PathIdentity> retiredPaths;
+    const auto protectLegacyPath = [&](const YAML::Node& entry, const std::filesystem::path& base) {
+        if (!entry.IsMap()) return;
+        const auto path = entry["path"];
+        if (path && path.IsScalar() && !path.Scalar().empty())
+            retiredPaths.insert(detail::pathIdentity(base / std::filesystem::path(path.Scalar())));
+    };
+    if (const auto rtl = root["rtl"]; rtl) protectLegacyPath(rtl, manifest.manifestPath.parent_path());
+
     for (std::size_t index = 0; index < targets.size(); ++index) {
         const YAML::Node target = targets[index];
         const std::string targetPathValue = "generation.targets[" + std::to_string(index) + ']';
@@ -366,24 +304,18 @@ void parseGeneration(
             continue;
         }
 
-        GenerationTargetConfig config;
-        std::optional<GenerationTargetKind> parsedTargetKind;
-        const auto kind = scalar(
-            target, "kind", true, manifest.manifestPath, targetPathValue, diagnostics);
-        if (kind) {
-            parsedTargetKind = targetKind(*kind);
-            if (parsedTargetKind) {
-                config.kind = *parsedTargetKind;
-            } else {
-                addDiagnostic(
-                    diagnostics,
-                    invalidValueCode,
-                    "Unknown generation target kind '" + *kind + "'.",
-                    manifest.manifestPath,
-                    target["kind"],
-                    targetPathValue + ".kind");
-            }
+        const auto kind = scalar(target, "kind", true, manifest.manifestPath, targetPathValue, diagnostics);
+        if (!kind) continue;
+        if (*kind == "c-header" || *kind == "markdown") {
+            protectLegacyPath(target, manifest.outputDirectory.resolved);
+            continue;
         }
+        if (*kind != "xlsx") {
+            addDiagnostic(diagnostics, invalidValueCode, "Unknown generation target kind '" + *kind + "'.",
+                          manifest.manifestPath, target["kind"], targetPathValue + ".kind");
+            continue;
+        }
+        GenerationTargetConfig config;
 
         const auto path = scalar(
             target, "path", true, manifest.manifestPath, targetPathValue, diagnostics);
@@ -411,27 +343,26 @@ void parseGeneration(
 
         parseTargetOptions(
             target["options"], config, manifest, targetPathValue, diagnostics);
-        if (parsedTargetKind) {
-            for (const auto& [name, value] : config.options) {
-                static_cast<void>(value);
-                const bool supported =
-                    (*parsedTargetKind == GenerationTargetKind::cHeader && name == "guard")
-                    || (*parsedTargetKind == GenerationTargetKind::markdown && name == "title")
-                    || (*parsedTargetKind != GenerationTargetKind::cHeader && name == "enum_tables"
-                        && (value == "full" || value == "consecutive"));
-                if (!supported) {
-                    addDiagnostic(
-                        diagnostics,
-                        invalidValueCode,
-                        "Unsupported option '" + name + "' for target kind '"
-                            + std::string(toString(*parsedTargetKind)) + "'.",
-                        manifest.manifestPath,
-                        target["options"][name],
-                        targetPathValue + ".options." + name);
-                }
+        for (const auto& [name, value] : config.options) {
+            const bool supported = name == "enum_tables" && (value == "full" || value == "consecutive");
+            if (!supported) {
+                addDiagnostic(
+                    diagnostics,
+                    invalidValueCode,
+                    "Unsupported option '" + name + "' for target kind '"
+                        + std::string(toString(config.kind)) + "'.",
+                    manifest.manifestPath,
+                    target["options"][name],
+                    targetPathValue + ".options." + name);
             }
         }
         manifest.targets.push_back(std::move(config));
+    }
+    for (const auto& workbook : manifest.targets) {
+        if (retiredPaths.contains(detail::pathIdentity(workbook.path.resolved))) {
+            addDiagnostic(diagnostics, invalidValueCode, "The workbook path would overwrite a legacy project file.",
+                          manifest.manifestPath, targets, "generation.targets");
+        }
     }
 }
 
@@ -461,32 +392,20 @@ void validateManifestContract(
                 {},
                 "generation.targets");
         }
-        if (detail::samePathIdentity(target.path.resolved, manifest.manifestPath)
-            || detail::samePathIdentity(target.path.resolved, manifest.rtl.path.resolved)) {
+        if (detail::samePathIdentity(target.path.resolved, manifest.manifestPath)) {
             addDiagnostic(
                 diagnostics,
                 invalidValueCode,
-                "A generated output must not overwrite the project or managed RTL file.",
+                "A generated output must not overwrite the project file.",
                 manifest.manifestPath,
                 {},
                 "generation.targets");
         }
     }
 
-    for (const auto required : {
-             GenerationTargetKind::xlsx,
-             GenerationTargetKind::cHeader,
-             GenerationTargetKind::markdown}) {
-        if (!kinds.contains(required)) {
-            addDiagnostic(
-                diagnostics,
-                missingValueCode,
-                "Generation targets must include xlsx, c-header, and markdown exactly once.",
-                manifest.manifestPath,
-                {},
-                "generation.targets");
-            break;
-        }
+    if (!kinds.contains(GenerationTargetKind::xlsx)) {
+        addDiagnostic(diagnostics, missingValueCode, "Generation targets must include xlsx exactly once.",
+                      manifest.manifestPath, {}, "generation.targets");
     }
 }
 
@@ -595,7 +514,6 @@ ManifestLoadResult detail::decodeProjectManifest(
     }
 
     parseWorkspace(root, manifest, result.diagnostics);
-    parseRtl(root, manifest, result.diagnostics);
     parseGeneration(root, manifest, result.diagnostics);
     validateManifestContract(manifest, result.diagnostics);
 
@@ -610,10 +528,6 @@ std::string_view toString(GenerationTargetKind kind) noexcept
     switch (kind) {
     case GenerationTargetKind::xlsx:
         return "xlsx";
-    case GenerationTargetKind::cHeader:
-        return "c-header";
-    case GenerationTargetKind::markdown:
-        return "markdown";
     }
     return "unknown";
 }
