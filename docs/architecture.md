@@ -27,9 +27,6 @@ not exposed as a separate navigation level. A compound field may recursively own
 member fields. Every object has a stable ID that survives renames, reordering, and round trips.
 Display names and row positions never identify objects.
 
-Workbench presents one Workspace-wide address map with one lane per Page and Register Block as
-the smallest visual unit. Register and Field geometry remains in the tables and bit-field view.
-
 Register base addressing remains normalized as `page base + block base + register offset`.
 Register type, numeric range, initial/reset values, tags, and the reserved-slot flag are
 properties of the single model used by YAML persistence, diff, validation and workbook generation.

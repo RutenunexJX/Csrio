@@ -1,7 +1,6 @@
 #include "phase_timer.hpp"
 #include "main_window.hpp"
 
-#include "address_space_view.hpp"
 #include "bitfield_view.hpp"
 #include "source_navigation.hpp"
 #include "table_selection_utils.hpp"
@@ -4801,23 +4800,6 @@ void MainWindow::buildUi()
     blockRow->addWidget(blockDescriptionEdit_, 1);
     contextLayout->addLayout(blockRow);
 
-    addressSpaceView_ = new AddressSpaceView(registerPanel);
-    addressSpaceView_->setVisible(false);
-    addressSpaceScroll_ =
-        new QScrollArea(registerPanel);
-    addressSpaceScroll_->setObjectName(
-        QStringLiteral("addressSpaceScroll"));
-    addressSpaceScroll_->setWidgetResizable(true);
-    addressSpaceScroll_->setFrameShape(
-        QFrame::NoFrame);
-    addressSpaceScroll_->setHorizontalScrollBarPolicy(
-        Qt::ScrollBarAlwaysOff);
-    addressSpaceScroll_->setVerticalScrollBarPolicy(
-        Qt::ScrollBarAsNeeded);
-    addressSpaceScroll_->setMinimumHeight(80);
-    addressSpaceScroll_->setMaximumHeight(300);
-    addressSpaceScroll_->setWidget(addressSpaceView_);
-    addressSpaceScroll_->setVisible(false);
     auto* registerToolsBar =
         new QWidget(registerPanel);
     registerToolsBar->setObjectName(
@@ -4965,7 +4947,6 @@ void MainWindow::buildUi()
     registerFeedbackBar_->setVisible(false);
 
     registerLayout->addWidget(contextBar);
-    registerLayout->addWidget(addressSpaceScroll_);
     registerLayout->addWidget(registerToolsBar);
     registerLayout->addWidget(registerFeedbackBar_);
     registerLayout->addWidget(registerEmptyState_);
@@ -5399,7 +5380,7 @@ void MainWindow::buildUi()
         QStringLiteral("Validation problems"));
     problemsView_->setToolTip(
         QStringLiteral(
-            "Double-click or press Enter to locate the affected object. Use F8 / Shift+F8 to move between Problems. Right-click for result actions."));
+            "Double-click or press Enter to locate the affected object. Right-click for result actions."));
     generatedView_ = WorkbenchControls::resultTable(this);
     generatedView_->setObjectName(QStringLiteral("generatedView"));
     generatedView_->setModel(generatedModel_);
@@ -5813,9 +5794,9 @@ void MainWindow::buildUi()
     canvasLayout->addWidget(
         resultsSplitter_, 1);
     setCentralWidget(workbenchCanvas);
-    const std::array<QAbstractScrollArea*, 8> scrollAreas{
+    const std::array<QAbstractScrollArea*, 7> scrollAreas{
         hierarchyView_, registerView_, fieldView_, enumView_, problemsView_,
-        generatedView_, diffView_, addressSpaceScroll_};
+        generatedView_, diffView_};
     for (auto* area : scrollAreas) WorkbenchControls::styleScrollArea(area);
     WorkbenchControls::installPanelMotion(fieldPanel_, Qt::RightEdge);
 }
@@ -6346,71 +6327,6 @@ void MainWindow::buildActions()
         this,
         &MainWindow::toggleFavoriteObject);
 
-    auto* findAction = new QAction(QStringLiteral("Find"), this);
-    findAction->setObjectName(
-        QStringLiteral("findAction"));
-    findAction->setShortcut(QKeySequence::Find);
-    connect(findAction, &QAction::triggered, this, [this] {
-        if (!commitActiveEditor()) {
-            return;
-        }
-        globalSearchEdit_->setFocus();
-        globalSearchEdit_->selectAll();
-    });
-    auto* findNextAction = new QAction(QStringLiteral("Find Next"), this);
-    findNextAction->setObjectName(
-        QStringLiteral("findNextAction"));
-    findNextAction->setShortcut(QKeySequence(Qt::Key_F3));
-    connect(findNextAction, &QAction::triggered, this, [this] {
-        if (commitActiveEditor()) {
-            runSearch(false);
-        }
-    });
-    auto* findPreviousAction = new QAction(QStringLiteral("Find Previous"), this);
-    findPreviousAction->setObjectName(
-        QStringLiteral("findPreviousAction"));
-    findPreviousAction->setShortcut(QKeySequence(Qt::SHIFT | Qt::Key_F3));
-    connect(findPreviousAction, &QAction::triggered, this, [this] {
-        if (commitActiveEditor()) {
-            runSearch(true);
-        }
-    });
-    auto* nextProblemAction =
-        new QAction(
-            QStringLiteral("Next Problem"),
-            this);
-    nextProblemAction->setObjectName(
-        QStringLiteral(
-            "nextProblemAction"));
-    nextProblemAction->setShortcut(
-        QKeySequence(
-            Qt::Key_F8));
-    connect(
-        nextProblemAction,
-        &QAction::triggered,
-        this,
-        [this] {
-            navigateProblem(false);
-        });
-    auto* previousProblemAction =
-        new QAction(
-            QStringLiteral("Previous Problem"),
-            this);
-    previousProblemAction->setObjectName(
-        QStringLiteral(
-            "previousProblemAction"));
-    previousProblemAction->setShortcut(
-        QKeySequence(
-            Qt::SHIFT |
-            Qt::Key_F8));
-    connect(
-        previousProblemAction,
-        &QAction::triggered,
-        this,
-        [this] {
-            navigateProblem(true);
-        });
-
     showDetailedRegistersAction_ =
         new QAction(
             QStringLiteral(
@@ -6496,14 +6412,6 @@ void MainWindow::buildActions()
     editMenu->addAction(toggleFixedAddressAction_);
     editMenu->addAction(moveRegistersUpAction_);
     editMenu->addAction(moveRegistersDownAction_);
-    editMenu->addSeparator();
-    editMenu->addAction(findAction);
-    editMenu->addAction(findNextAction);
-    editMenu->addAction(findPreviousAction);
-    editMenu->addSeparator();
-    editMenu->addAction(nextProblemAction);
-    editMenu->addAction(
-        previousProblemAction);
     editMenu->addSeparator();
     editMenu->addAction(addEnumAction);
     editMenu->addAction(deleteAction_);
@@ -6695,9 +6603,9 @@ void MainWindow::buildActions()
             "Global register-map search"));
     globalSearchEdit_->setClearButtonEnabled(true);
     globalSearchEdit_->setPlaceholderText(
-        QStringLiteral("Search name, address, tag, description…  Ctrl+F"));
+        QStringLiteral("Search name, address, tag, description…"));
     globalSearchEdit_->setToolTip(
-        QStringLiteral("Press Enter or F3 for the next match; Shift+F3 for the previous match."));
+        QStringLiteral("Select a suggestion, or press Enter in the search box to open a match."));
     globalSearchEdit_->setMinimumWidth(220);
     globalSearchEdit_->setMaximumWidth(320);
     globalSearchEdit_->setSizePolicy(
@@ -6793,7 +6701,7 @@ void MainWindow::buildActions()
                         false;
                     return;
                 }
-                runSearch(false);
+                runSearch();
             });
     connect(
         searchCompleter_,
@@ -7245,36 +7153,6 @@ void MainWindow::connectSignals()
             }
             rebuildQuickNavigationMenu();
         });
-    connect(addressSpaceView_, &AddressSpaceView::pageActivated, this,
-            [this](const QString& id) {
-                if (auxiliaryNavigationBlocked_ ||
-                    !commitActiveEditor()) {
-                    return;
-                }
-                if (!navigateToObject(
-                        id.toUtf8()
-                            .toStdString())) {
-                    statusBar()->showMessage(
-                        QStringLiteral(
-                            "The selected address-map Page is no longer available"),
-                        5000);
-                }
-            });
-    connect(addressSpaceView_, &AddressSpaceView::blockActivated, this,
-            [this](const QString& id) {
-                if (auxiliaryNavigationBlocked_ ||
-                    !commitActiveEditor()) {
-                    return;
-                }
-                if (!navigateToObject(
-                        id.toUtf8()
-                            .toStdString())) {
-                    statusBar()->showMessage(
-                        QStringLiteral(
-                            "The selected address-map Block is no longer available"),
-                        5000);
-                }
-            });
     connect(hierarchyView_->selectionModel(), &QItemSelectionModel::currentChanged, this,
             [this](const QModelIndex& current) {
                 if (refreshing_) {
@@ -7300,7 +7178,6 @@ void MainWindow::connectSignals()
                 activeNavigationObjectId_ = objectId;
                 updateContextBar();
                 populateRegisters();
-                updateAddressSpaceView();
                 const auto* workspace = controller_.workspace();
                 addSelectedObjectToRecent();
                 updateFavoritePresentation();
@@ -7344,7 +7221,6 @@ void MainWindow::connectSignals()
                 selectedRegisterId_ = nextRegisterId;
                 activeNavigationObjectId_ = selectedRegisterId_;
                 addSelectedObjectToRecent();
-                updateAddressSpaceView();
                 updateFavoritePresentation();
                 const regmap::Register* reg = findRegister(selectedRegisterId_);
                 populateFields(reg);
@@ -10129,7 +10005,6 @@ bool MainWindow::refreshIncrementalEdit()
     ++incrementalTableRefreshCount_;
     setProperty("incrementalTableRefreshCount",
                 QVariant::fromValue<qulonglong>(incrementalTableRefreshCount_));
-    updateAddressSpaceView();
     updateSelectedFieldSummary();
     updateContextBar();
     requestDerivedRefresh(false, true);
@@ -10270,7 +10145,6 @@ void MainWindow::refreshProject()
     updateContextBar();
     updateTagFilter();
     populateRegisters();
-    updateAddressSpaceView();
     updateFavoritePresentation();
     requestDerivedRefresh(false, true);
     if (searchRefreshPending_) {
@@ -12913,19 +12787,6 @@ void MainWindow::activateProblemIndex(
         !commitActiveEditor()) {
         return;
     }
-    static_cast<void>(
-        locateProblemIndex(
-            index,
-            true));
-}
-
-bool MainWindow::locateProblemIndex(
-    const QModelIndex& index,
-    const bool openSourceFallback)
-{
-    if (!index.isValid()) {
-        return false;
-    }
     const int diagnosticIndex =
         problemsModel_->index(
             index.row(), 0)
@@ -12935,7 +12796,7 @@ bool MainWindow::locateProblemIndex(
         static_cast<std::size_t>(
             diagnosticIndex) >=
             controller_.diagnostics().size()) {
-        return false;
+        return;
     }
     const auto& diagnostic =
         controller_.diagnostics()[
@@ -12952,8 +12813,7 @@ bool MainWindow::locateProblemIndex(
                   ->currentMessage()
             : QString{};
     if (!located) {
-        if (openSourceFallback &&
-            !diagnostic.source.empty()) {
+        if (!diagnostic.source.empty()) {
             openSource(
                 diagnostic.source);
         } else {
@@ -12982,63 +12842,6 @@ bool MainWindow::locateProblemIndex(
     statusBar()->showMessage(
         feedback,
         7000);
-    return located;
-}
-
-void MainWindow::navigateProblem(
-    bool previous)
-{
-    if (!commitActiveEditor()) {
-        return;
-    }
-    const int count =
-        problemsModel_->rowCount();
-    if (count <= 0) {
-        statusBar()->showMessage(
-            QStringLiteral(
-                "No Problems to navigate"),
-            4000);
-        return;
-    }
-
-    const QModelIndex current =
-        problemsView_->currentIndex();
-    const int currentRow =
-        current.isValid()
-            ? current.row()
-            : -1;
-    const int row =
-        currentRow < 0
-            ? (previous
-                   ? count - 1
-                   : 0)
-            : (previous
-                   ? (currentRow - 1 +
-                      count) %
-                         count
-                   : (currentRow + 1) %
-                         count);
-    const QModelIndex target =
-        problemsModel_->index(
-            row, 0);
-
-    resultsPanelRequested_ = true;
-    tabs_->setCurrentIndex(0);
-    updateBottomPanelVisibility();
-    problemsView_->selectionModel()
-        ->setCurrentIndex(
-            target,
-            QItemSelectionModel::
-                ClearAndSelect |
-                QItemSelectionModel::Rows);
-    problemsView_->scrollTo(
-        target,
-        QAbstractItemView::
-            PositionAtCenter);
-    static_cast<void>(
-        locateProblemIndex(
-            target,
-            false));
 }
 
 void MainWindow::activateGeneratedIndex(
@@ -14372,9 +14175,6 @@ MainWindow::applyPropertyEdit(const std::string& objectId, const std::string& pr
             tableFocused &&
             rejectedTableEditorVisible;
         const bool auxiliaryFocused =
-            focusBelongsToWidgetOutsidePopup(
-                focused,
-                addressSpaceView_) ||
             focusBelongsToWidgetOutsidePopup(
                 focused,
                 quickNavigationButton_) ||
@@ -24821,7 +24621,7 @@ void MainWindow::refreshSearchCompletion()
     searchResultLabel_->setToolTip(
         hasMatches
             ? QStringLiteral(
-                  "Press Enter or F3 to open the next match.")
+                  "Select a suggestion or open All Search Results.")
             : QStringLiteral(
                   "No object matches this text. Press Escape to clear the search."));
     searchResultLabel_->style()->unpolish(
@@ -24843,7 +24643,7 @@ void MainWindow::refreshSearchCompletion()
     }
 }
 
-void MainWindow::runSearch(bool reverse)
+void MainWindow::runSearch()
 {
     if (globalSearchEdit_->text().trimmed().isEmpty()) {
         globalSearchEdit_->setFocus();
@@ -24866,17 +24666,7 @@ void MainWindow::runSearch(bool reverse)
     }
 
     const int count = static_cast<int>(searchResults_.size());
-    int targetIndex = -1;
-    if (reverse) {
-        targetIndex =
-            searchResultIndex_ <= 0
-            ? count - 1
-            : searchResultIndex_ - 1;
-    } else {
-        targetIndex =
-            (searchResultIndex_ + 1) %
-            count;
-    }
+    const int targetIndex = (searchResultIndex_ + 1) % count;
     const std::string targetId =
         searchResults_[
             static_cast<std::size_t>(
@@ -26190,47 +25980,6 @@ void MainWindow::moveHierarchyObject(const std::string& sourceId,
         statusBar()->showMessage(
             QStringLiteral("Moved Register Block %1; Ctrl+Z to restore").arg(label),
             5000);
-    }
-}
-
-void MainWindow::updateAddressSpaceView()
-{
-    if (addressSpaceView_ == nullptr) {
-        return;
-    }
-    const auto* workspace = controller_.workspace();
-    std::string pageId = selectedAddressId_;
-    std::string blockId = selectedBlockId_;
-    if (workspace != nullptr &&
-        !selectedRegisterId_.empty() &&
-        activeNavigationObjectId_ ==
-            selectedRegisterId_) {
-        for (const auto& page : workspace->addressSpaces) {
-            const auto owner = std::ranges::find_if(
-                page.blocks, [this](const regmap::RegisterBlock& candidate) {
-                    return std::ranges::any_of(
-                        candidate.registers,
-                        [this](const regmap::Register& reg) {
-                            return reg.id == selectedRegisterId_;
-                        });
-                });
-            if (owner != page.blocks.end()) {
-                pageId = page.id;
-                blockId = owner->id;
-                break;
-            }
-        }
-    }
-    addressSpaceView_->setWorkspace(workspace);
-    addressSpaceView_->setSelection(
-        pageId,
-        blockId);
-    addressSpaceView_->setMinimumHeight(
-        addressSpaceView_->sizeHint().height());
-    if (addressSpaceScroll_ != nullptr) {
-        addressSpaceScroll_->setVisible(
-            workspace != nullptr && (!compactLayout_ ||
-                (addressMapToggle_ && addressMapToggle_->isChecked())));
     }
 }
 

@@ -20,7 +20,6 @@
 #include <vector>
 
 class QAction;
-class AddressSpaceView;
 class BitfieldView;
 class QCloseEvent;
 class QComboBox;
@@ -36,7 +35,6 @@ class QModelIndex;
 class QPushButton;
 class QResizeEvent;
 class QSplitter;
-class QScrollArea;
 class QStandardItem;
 class QStandardItemModel;
 class QTabWidget;
@@ -131,8 +129,6 @@ private:
     QToolButton* quickNavigationButton_{nullptr};
     QTableView* registerView_{nullptr};
     QLabel* pageContextLabel_{nullptr};
-    AddressSpaceView* addressSpaceView_{nullptr};
-    QScrollArea* addressSpaceScroll_{nullptr};
     QLabel* blockContextLabel_{nullptr};
     QLineEdit* pageBaseEdit_{nullptr};
     QLineEdit* pageWidthEdit_{nullptr};
@@ -193,7 +189,6 @@ private:
     QToolButton* saveSyncButton_{nullptr};
     QToolButton* moreProjectButton_{nullptr};
     QToolButton* allSearchResultsButton_{nullptr};
-    QToolButton* addressMapToggle_{nullptr};
     QToolButton* enumValuesToggle_{nullptr};
     QTableView* diffDetailsView_{nullptr};
     QStandardItemModel* diffDetailsModel_{nullptr};
@@ -466,7 +461,6 @@ private:
     void populateEnumValues(const regmap::Register* reg, const regmap::Field* field);
     void setCurrentSource(const regmap::SourceLocation& source);
     void selectRegister(const std::string& id);
-    void updateAddressSpaceView();
     void selectField(const std::string& id);
     void beginHierarchyRename(const std::string& id);
     void beginRegisterRename(const std::string& id);
@@ -564,12 +558,8 @@ private:
         bool focusTarget = false);
     void rebuildSearchResults();
     void refreshSearchCompletion();
-    void runSearch(bool reverse = false);
+    void runSearch();
     void clearSearch();
-    void navigateProblem(bool previous);
-    bool locateProblemIndex(
-        const QModelIndex& index,
-        bool openSourceFallback);
     void activateProblemIndex(const QModelIndex& index);
     void activateGeneratedIndex(const QModelIndex& index);
     void activateDiffIndex(const QModelIndex& index);

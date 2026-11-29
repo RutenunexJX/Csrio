@@ -4,8 +4,6 @@ add_library(
     regmap_workbench_ui
     STATIC
     application_identity.hpp
-    address_space_view.cpp
-    address_space_view.hpp
     bitfield_view.cpp
     bitfield_view.hpp
     main_window.cpp

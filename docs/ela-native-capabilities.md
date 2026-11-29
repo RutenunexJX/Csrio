@@ -19,8 +19,8 @@ keyboard access, transaction guards and model ownership. The register model,
 generators, CLI and project formats are outside this change. The two protected
 minimal example files must not be modified or staged.
 
-Only Ela is maintained. Qt splitters, professional register/field views, bitfield
-and address-space canvases remain application-owned. Fixed Problems/Generated/Diff
+Only Ela is maintained. Qt splitters, register and field views, and the bitfield
+canvas remain application-owned. Fixed Problems/Generated/Diff
 pages do not become detachable documents. Components without an existing product
 use case are not added merely to increase a migration count.
 
@@ -45,7 +45,7 @@ Shared menu patch 27 is integrated; runtime QWidgetAction editors remain live.
 | Menus | ElaMenu; 160 ms translated snapshot, native QAction checks/shortcuts/submenus | Command ownership; live QWidgetAction input menus; reduced-motion preference |
 | Lists and read-only results | ElaListView / ElaListWidget / ElaTableView with ElaScrollBar | Models, roles, checks, sorting, selection and programmatic navigation |
 | Ordinary navigation tree | Existing HierarchyTreeView with ElaTreeView style factory and Qt expansion | Stable IDs, rename, drag/drop transactions; new input ends expansion first |
-| Ordinary scrolling | ElaScrollBar smooth wheel, 160 ms; immediate precision pixels, keys and range changes | Selected browsing viewports only; register/field/address/bitfield precision is unchanged |
+| Ordinary scrolling | ElaScrollBar smooth wheel, 160 ms; immediate precision pixels, keys and range changes | Browsing viewports use smooth scrolling. Register, field and bitfield editors retain precise scrolling. |
 | Field and Results panels | ElaDrawerArea headerless content, bounded translated/faded snapshot | QSplitter endpoints, orientation/restore, command validation, focus intent and page identity |
 | Labels | ElaText with host-palette opt-out | Semantic errors/disabled colors, 10pt typography, wrapping and links; this is component reuse, not a new interaction |
 | Batch edit | ElaContentDialog with original Qt button roles and Ela buttons | Atomic edits, validation, explicit accept/cancel, default button and keyboard focus |
@@ -53,8 +53,8 @@ Shared menu patch 27 is integrated; runtime QWidgetAction editors remain live.
 | Title and fixed results tabs | Existing ElaAppBar / ElaTabWidget integration | Dirty-close veto, DPI hit tests, three fixed page indices and lifetime |
 
 QMessageBox destructive decisions and native file pickers remain their existing
-Qt/system workflows. Validated in-cell text delegates and the register/field
-tables, bitfield/address canvases retain their precise application editing
+Qt/system workflows. Validated in-cell text delegates, register and field
+tables, and the bitfield canvas retain their application editing
 contracts. There is no ordinary multiline text editor to migrate. RegMap has no
 document-tab drag, dock-floating workspace, calendar, Ribbon, navigation-page
 catalogue or promotion carousel; adding these would create unrelated features.

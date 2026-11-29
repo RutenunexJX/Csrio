@@ -42,7 +42,6 @@ dependency on the ZeroSlack checkout or its build products.
 | Window chrome | ElaAppBar on the existing QMainWindow; native hit tests and unsaved-close veto retained | implemented |
 | Register/tree/field/enum views | Models, selection models, proxies and in-place delegates retained; readable monospace values | preserved |
 | BitfieldView | Selection, keyboard movement and drag editing retained; complete 188px canvas in scrollable detail pane | preserved |
-| AddressSpaceView | Zoom, geometry, navigation and conflict tooltips retained | preserved |
 | External changes and Suite | Preview/Accept/Reject, undo/redo, protocol and deep links retained | preserved |
 
 ## First-slice verification

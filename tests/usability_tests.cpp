@@ -9,11 +9,11 @@
 #include <QDialogButtonBox>
 #include <QFile>
 #include <QLabel>
+#include <QLayout>
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPushButton>
-#include <QScrollArea>
 #include <QScrollBar>
 #include <QSettings>
 #include <QSplitter>
@@ -110,11 +110,18 @@ private slots:
         QVERIFY(window.findChild<QToolButton*>("synchronizeButton") == nullptr);
         QVERIFY(!window.findChild<QLabel*>("fileStateBadge")->isVisible());
         QVERIFY(window.findChild<QLabel*>("syncStateBadge")->isVisible());
-        auto* map = window.findChild<QToolButton*>("addressMapToggle");
-        QVERIFY(map->isVisible());
-        QVERIFY(!window.findChild<QScrollArea*>("addressSpaceScroll")->isVisible());
-        map->click();
-        QVERIFY(window.findChild<QScrollArea*>("addressSpaceScroll")->isVisible());
+        auto* context = window.findChild<QWidget*>("registerContextBar");
+        auto* tools = window.findChild<QWidget*>("registerToolsBar");
+        QVERIFY(context && tools);
+        QCOMPARE(tools->parentWidget(), context->parentWidget());
+        auto* layout = context->parentWidget()->layout();
+        QVERIFY(layout && layout->indexOf(context) >= 0);
+        QCOMPARE(layout->indexOf(tools), layout->indexOf(context) + 1);
+        for (const QSize size : {QSize(1440, 900), QSize(960, 720)}) {
+            window.resize(size);
+            QTRY_VERIFY(context->isVisible() && tools->isVisible() && registers->isVisible());
+            QTRY_COMPARE(tools->y() - context->geometry().bottom() - 1, layout->spacing());
+        }
         const auto open = registers->model()->index(0, 5);
         registers->setCurrentIndex(open);
         Q_EMIT registers->clicked(open);
@@ -134,6 +141,20 @@ private slots:
         Q_EMIT registers->clicked(registers->model()->index(0, 5));
         window.resize(1440, 900);
         QTRY_VERIFY(registers->isVisible() && fields->isVisible());
+    }
+    void omitsGlobalFindAndProblemNavigationCommands()
+    {
+        MainWindow window;
+        const QStringList removed{"Find", "Find Next", "Find Previous", "Next Problem", "Previous Problem"};
+        const QList<QKeySequence> shortcuts{QKeySequence::Find, QKeySequence("F3"), QKeySequence("Shift+F3"),
+                                            QKeySequence("F8"), QKeySequence("Shift+F8")};
+        for (const auto* action : window.findChildren<QAction*>()) {
+            QVERIFY2(!removed.contains(action->text()), qPrintable(action->text()));
+            for (const auto& shortcut : action->shortcuts())
+                QVERIFY2(!shortcuts.contains(shortcut), qPrintable(action->text()));
+        }
+        QVERIFY(window.findChild<QLineEdit*>("globalSearchEdit"));
+        QVERIFY(window.findChild<QAction*>("allSearchResultsAction"));
     }
     void previewsPropertyValuesAndLocatesCells()
     {

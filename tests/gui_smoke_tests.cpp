@@ -1,4 +1,3 @@
-#include "address_space_view.hpp"
 #include "bitfield_view.hpp"
 #include "main_window.hpp"
 #include "project_controller.hpp"
@@ -237,7 +236,7 @@ private slots:
     void preservesExactSearchOrderBeyondPopupLimit();
     void showsUnifiedSyncStateAndGeneratedResults();
     void keepsWarningsNonBlocking();
-    void navigatesProblemsWithKeyboard();
+    void activatesSelectedProblems();
     void preservesProblemProgressAcrossRefresh();
     void distinguishesRepeatedProblemsAcrossRefresh();
     void preservesGeneratedAndDiffProgressAcrossRefresh();
@@ -271,18 +270,14 @@ private slots:
     void doesNotCacheOutputChecksAcrossRefreshes();
     void showsPersistentRecoveryDraftState();
     void mergesRecoveryDraftsAfterExternalChanges();
-    void persistsFavoritesRecentAndShowsAddressOccupancy();
+    void persistsFavoritesAndRecentObjects();
     void protectsActiveEditorDuringAuxiliaryNavigation();
     void protectsDetailControlsDuringInvalidEditing();
     void protectsActiveEditorDuringWriteActions();
     void protectsActiveEditorDuringCompositeShortcuts();
     void protectsActiveEditorDuringContextMenus();
     void protectsAuxiliaryActionsDuringInvalidEditing();
-    void navigatesBlocksFromAddressMap();
     void isolatesNavigationStateBetweenProjects();
-    void highlightsBlockAddressMapConflicts();
-    void showsMultiPageBlockAddressMap();
-    void showsBlocksBeyondPageAddressRange();
     void rejectsOutOfRangeNumericEdits();
     void rejectsInvalidNumericRangesDuringEditing();
     void protectsNumericRangesDuringShapeChanges();
@@ -16590,9 +16585,7 @@ void GuiSmokeTests::preservesExactSearchOrderBeyondPopupLimit()
     auto* completion = window.findChild<QStandardItemModel*>("searchCompletionModel");
     auto* registers = window.findChild<QTableView*>("registerView");
     auto* all = window.findChild<QAction*>("allSearchResultsAction");
-    auto* next = window.findChild<QAction*>("findNextAction");
-    auto* previous = window.findChild<QAction*>("findPreviousAction");
-    QVERIFY(controller && search && completion && registers && all && next && previous);
+    QVERIFY(controller && search && completion && registers && all);
     constexpr int count = 48;
     QVERIFY(controller->editWorkspace("Search fixture", [](regmap::Workspace& workspace) {
         const auto prototype = *regmap::findRegister(workspace, "reg-control");
@@ -16638,14 +16631,8 @@ void GuiSmokeTests::preservesExactSearchOrderBeyondPopupLimit()
     all->trigger();
     QCOMPARE(allIds, expectedIds);
     QCOMPARE(allLabels, expectedLabels);
-    // F3 reaches every result, including the eight omitted from the popup,
-    // then wraps in exactly the same order as the complete results dialog.
-    for (int index = 0; index <= count; ++index) {
-        next->trigger();
-        QCOMPARE(registers->currentIndex().data(Qt::UserRole + 1).toString(), expectedIds[index % count]);
-    }
-    previous->trigger();
-    QCOMPARE(registers->currentIndex().data(Qt::UserRole + 1).toString(), expectedIds.back());
+    Q_EMIT search->returnPressed();
+    QCOMPARE(registers->currentIndex().data(Qt::UserRole + 1).toString(), expectedIds.front());
     QCOMPARE(search->text(), QString("needle"));
     makeGeneratedFilesWritable(directory.path());
 }
@@ -16824,10 +16811,6 @@ void GuiSmokeTests::showsUnifiedSyncStateAndGeneratedResults()
         window.findChild<QAction*>(
             QStringLiteral(
                 "toggleResultsAction"));
-    auto* nextProblem =
-        window.findChild<QAction*>(
-            QStringLiteral(
-                "nextProblemAction"));
     QVERIFY(state != nullptr);
     QVERIFY(generated != nullptr);
     QVERIFY(problems != nullptr);
@@ -16840,7 +16823,6 @@ void GuiSmokeTests::showsUnifiedSyncStateAndGeneratedResults()
     QVERIFY(tabs != nullptr);
     QVERIFY(resultsToggle != nullptr);
     QVERIFY(toggleResults != nullptr);
-    QVERIFY(nextProblem != nullptr);
 
     QTRY_VERIFY_WITH_TIMEOUT(state->text().startsWith(QStringLiteral("Synchronized")), 2000);
     QCOMPARE(generated->model()->rowCount(), 1);
@@ -17019,33 +17001,12 @@ void GuiSmokeTests::showsUnifiedSyncStateAndGeneratedResults()
         }
     }
     QVERIFY(sourceOnlyProblem >= 0);
-    const int previousProblem =
-        (sourceOnlyProblem - 1 +
-         problems->model()->rowCount()) %
-        problems->model()->rowCount();
-    problems->setCurrentIndex(
-        problems->model()->index(
-            previousProblem, 0));
+    tabs->setCurrentIndex(0);
     {
         FileUrlHandlerScope handler;
-        nextProblem->trigger();
-        QTRY_COMPARE_WITH_TIMEOUT(
-            problems->currentIndex()
-                .row(),
-            sourceOnlyProblem,
-            2000);
-        QCOMPARE(
-            handler.probe.openedUrls
-                .size(),
-            0);
-        QVERIFY(problems->hasFocus());
-        QVERIFY(
-            window.statusBar()
-                ->currentMessage()
-                .startsWith(
-                    QStringLiteral(
-                        "Problem ")));
-
+        problems->setCurrentIndex(problems->model()->index(sourceOnlyProblem, 0));
+        problems->setFocus();
+        QCOMPARE(handler.probe.openedUrls.size(), 0);
         QTest::keyClick(
             problems,
             Qt::Key_Return);
@@ -17166,7 +17127,7 @@ void GuiSmokeTests::keepsWarningsNonBlocking()
         directory.path());
 }
 
-void GuiSmokeTests::navigatesProblemsWithKeyboard()
+void GuiSmokeTests::activatesSelectedProblems()
 {
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
@@ -17198,28 +17159,12 @@ void GuiSmokeTests::navigatesProblemsWithKeyboard()
         window.findChild<QTabWidget*>(
             QStringLiteral(
                 "resultTabs"));
-    auto* nextProblem =
-        window.findChild<QAction*>(
-            QStringLiteral(
-                "nextProblemAction"));
-    auto* previousProblem =
-        window.findChild<QAction*>(
-            QStringLiteral(
-                "previousProblemAction"));
+    auto* results = window.findChild<QToolButton*>("resultsToggleButton");
     QVERIFY(controller != nullptr);
     QVERIFY(problems != nullptr);
     QVERIFY(registers != nullptr);
     QVERIFY(tabs != nullptr);
-    QVERIFY(nextProblem != nullptr);
-    QVERIFY(previousProblem != nullptr);
-    QCOMPARE(
-        nextProblem->shortcut(),
-        QKeySequence(Qt::Key_F8));
-    QCOMPARE(
-        previousProblem->shortcut(),
-        QKeySequence(
-            Qt::SHIFT |
-            Qt::Key_F8));
+    QVERIFY(results != nullptr);
 
     QVERIFY(controller->editWorkspace(
         QStringLiteral(
@@ -17270,17 +17215,12 @@ void GuiSmokeTests::navigatesProblemsWithKeyboard()
             .data()
             .toString());
     QVERIFY(tabs->isHidden());
-    problems->clearSelection();
-    problems->setCurrentIndex(
-        QModelIndex{});
-
-    nextProblem->trigger();
-    QTRY_VERIFY_WITH_TIMEOUT(
-        tabs->isVisible(), 2000);
-    QCOMPARE(tabs->currentIndex(), 0);
-    QCOMPARE(
-        problems->currentIndex().row(),
-        0);
+    results->click();
+    QTRY_VERIFY(tabs->isVisible());
+    tabs->setCurrentIndex(0);
+    problems->setCurrentIndex(problems->model()->index(0, 0));
+    problems->setFocus();
+    QTest::keyClick(problems, Qt::Key_Return);
     QCOMPARE(
         registers->currentIndex()
             .data(Qt::UserRole + 1)
@@ -17296,14 +17236,10 @@ void GuiSmokeTests::navigatesProblemsWithKeyboard()
                 QStringLiteral(
                     "Problem 1 of 2 · RM3053:")));
 
-    registers->setFocus(
-        Qt::OtherFocusReason);
-    QTest::keyClick(
-        registers,
-        Qt::Key_F8);
-    QTRY_COMPARE_WITH_TIMEOUT(
-        problems->currentIndex().row(),
-        1, 2000);
+    problems->setFocus();
+    QTest::keyClick(problems, Qt::Key_Down);
+    QCOMPARE(problems->currentIndex().row(), 1);
+    QTest::keyClick(problems, Qt::Key_Return);
     QCOMPARE(
         registers->currentIndex()
             .data(Qt::UserRole + 1)
@@ -17318,15 +17254,6 @@ void GuiSmokeTests::navigatesProblemsWithKeyboard()
             .startsWith(
                 QStringLiteral(
                     "Problem 2 of 2 · RM3053:")));
-
-    nextProblem->trigger();
-    QCOMPARE(
-        problems->currentIndex().row(),
-        0);
-    previousProblem->trigger();
-    QCOMPARE(
-        problems->currentIndex().row(),
-        1);
 
     const QString selectedObject =
         registers->currentIndex()
@@ -17366,7 +17293,7 @@ void GuiSmokeTests::navigatesProblemsWithKeyboard()
         visibleEditor(),
         QStringLiteral(
             "invalid-width"));
-    nextProblem->trigger();
+    Q_EMIT problems->doubleClicked(problems->model()->index(0, 0));
     QCOMPARE(
         problems->currentIndex().row(),
         1);
@@ -17381,20 +17308,6 @@ void GuiSmokeTests::navigatesProblemsWithKeyboard()
             .contains(
                 QStringLiteral(
                     "Edit rejected")));
-
-    MainWindow emptyWindow;
-    auto* emptyNext =
-        emptyWindow.findChild<QAction*>(
-            QStringLiteral(
-                "nextProblemAction"));
-    QVERIFY(emptyNext != nullptr);
-    emptyNext->trigger();
-    QVERIFY(
-        emptyWindow.statusBar()
-            ->currentMessage()
-            .contains(
-                QStringLiteral(
-                    "No Problems")));
 
     makeGeneratedFilesWritable(
         directory.path());
@@ -20166,18 +20079,11 @@ void GuiSmokeTests::commitsActiveEditorBeforeSearching()
         window.findChild<QLabel*>(
             QStringLiteral(
                 "searchResultLabel"));
-    auto* find =
-        window.findChild<QAction*>(
-            QStringLiteral("findAction"));
-    auto* findNext =
-        window.findChild<QAction*>(
-            QStringLiteral(
-                "findNextAction"));
+    auto* all = window.findChild<QAction*>("allSearchResultsAction");
     QVERIFY(registers != nullptr);
     QVERIFY(search != nullptr);
     QVERIFY(result != nullptr);
-    QVERIFY(find != nullptr);
-    QVERIFY(findNext != nullptr);
+    QVERIFY(all != nullptr);
 
     const auto visibleEditor =
         [registers]() -> QLineEdit* {
@@ -20248,7 +20154,17 @@ void GuiSmokeTests::commitsActiveEditorBeforeSearching()
             token,
         false);
 
-    findNext->trigger();
+    QTimer::singleShot(0, &window, [&window] {
+        auto* dialog = window.findChild<QDialog*>("allSearchResultsDialog");
+        if (!dialog) return;
+        auto* table = dialog->findChild<QTableView*>("allResultsTable");
+        if (table && table->model()->rowCount() == 1) {
+            Q_EMIT table->doubleClicked(table->currentIndex());
+        } else {
+            dialog->reject();
+        }
+    });
+    all->trigger();
     QTRY_COMPARE_WITH_TIMEOUT(
         registers->currentIndex()
             .data(Qt::UserRole + 1)
@@ -20272,6 +20188,8 @@ void GuiSmokeTests::commitsActiveEditorBeforeSearching()
         token);
 
     search->clear();
+    window.activateWindow();
+    QTRY_VERIFY(window.isActiveWindow());
     const int controlRow =
         rowForId(
             QStringLiteral(
@@ -20288,13 +20206,21 @@ void GuiSmokeTests::commitsActiveEditorBeforeSearching()
     QTRY_VERIFY_WITH_TIMEOUT(
         visibleEditor() != nullptr,
         2000);
+    visibleEditor()->setFocus(Qt::OtherFocusReason);
+    QTRY_VERIFY(visibleEditor() && visibleEditor()->hasFocus());
     visibleEditor()->selectAll();
     QTest::keyClicks(
         visibleEditor(),
         QStringLiteral(
             "invalid-width"));
 
-    find->trigger();
+    QTimer::singleShot(0, &window, [&window] {
+        if (auto* dialog = window.findChild<QDialog*>("allSearchResultsDialog")) {
+            dialog->reject();
+            QFAIL("Invalid register width opened the search dialog");
+        }
+    });
+    all->trigger();
     QTRY_COMPARE_WITH_TIMEOUT(
         registers->currentIndex()
             .data(Qt::UserRole + 1)
@@ -29736,7 +29662,7 @@ void GuiSmokeTests::mergesRecoveryDraftsAfterExternalChanges()
     makeGeneratedFilesWritable(directory.path());
 }
 
-void GuiSmokeTests::persistsFavoritesRecentAndShowsAddressOccupancy()
+void GuiSmokeTests::persistsFavoritesAndRecentObjects()
 {
     SettingsScope settingsScope(
         QStringLiteral("navigation-features"));
@@ -29757,9 +29683,6 @@ void GuiSmokeTests::persistsFavoritesRecentAndShowsAddressOccupancy()
             window.findChild<QTreeView*>(QStringLiteral("hierarchyView"));
         auto* registers =
             window.findChild<QTableView*>(QStringLiteral("registerView"));
-        auto* occupancy =
-            window.findChild<AddressSpaceView*>(
-                QStringLiteral("addressSpaceView"));
         auto* favorite =
             window.findChild<QToolButton*>(
                 QStringLiteral("favoriteToggleButton"));
@@ -29775,7 +29698,6 @@ void GuiSmokeTests::persistsFavoritesRecentAndShowsAddressOccupancy()
                 QStringLiteral("quickNavigationMenu"));
         QVERIFY(hierarchy != nullptr);
         QVERIFY(registers != nullptr);
-        QVERIFY(occupancy != nullptr);
         QVERIFY(favorite != nullptr);
         QVERIFY(navigate != nullptr);
         QVERIFY(favoriteAction != nullptr);
@@ -29803,93 +29725,6 @@ void GuiSmokeTests::persistsFavoritesRecentAndShowsAddressOccupancy()
                 .contains(
                     QStringLiteral(
                         "1 recent object")));
-        QVERIFY(occupancy->isVisible());
-        QVERIFY(
-            occupancy->accessibleDescription()
-                .contains(
-                    QStringLiteral("1 Page(s)")));
-        QVERIFY(
-            occupancy->accessibleDescription()
-                .contains(
-                    QStringLiteral(
-                        "1 Block(s)")));
-        QVERIFY(
-            occupancy->focusPolicy() ==
-            Qt::StrongFocus);
-        QVERIFY(
-            occupancy
-                ->accessibleDescription()
-                .contains(
-                    QStringLiteral(
-                        "Left and Right")));
-        occupancy->setFocus(
-            Qt::OtherFocusReason);
-        QTRY_VERIFY_WITH_TIMEOUT(
-            occupancy->hasFocus(),
-            2000);
-        QTest::keyClick(
-            occupancy,
-            Qt::Key_Home);
-        QTRY_COMPARE_WITH_TIMEOUT(
-            registers->currentIndex()
-                .data(Qt::UserRole + 1)
-                .toString(),
-            QStringLiteral(
-                "reg-status"),
-            2000);
-        QTRY_VERIFY_WITH_TIMEOUT(
-            occupancy->hasFocus(),
-            2000);
-        QTest::keyClick(
-            occupancy,
-            Qt::Key_Right);
-        QTRY_COMPARE_WITH_TIMEOUT(
-            registers->currentIndex()
-                .data(Qt::UserRole + 1)
-                .toString(),
-            QStringLiteral(
-                "reg-status"),
-            2000);
-        QTest::keyClick(
-            occupancy,
-            Qt::Key_Left);
-        QTRY_COMPARE_WITH_TIMEOUT(
-            registers->currentIndex()
-                .data(Qt::UserRole + 1)
-                .toString(),
-            QStringLiteral(
-                "reg-status"),
-            2000);
-        QTest::keyClick(
-            occupancy,
-            Qt::Key_End);
-        QTRY_COMPARE_WITH_TIMEOUT(
-            registers->currentIndex()
-                .data(Qt::UserRole + 1)
-                .toString(),
-            QStringLiteral(
-                "reg-status"),
-            2000);
-        QTest::keyClick(
-            occupancy,
-            Qt::Key_Return);
-        QTRY_VERIFY_WITH_TIMEOUT(
-            occupancy->hasFocus(),
-            2000);
-        QTest::mouseMove(
-            occupancy,
-            QPoint(1, 1));
-        QTest::mouseMove(
-            occupancy,
-            QPoint(
-                occupancy->width() / 2,
-                occupancy->height() / 2));
-        QTRY_VERIFY_WITH_TIMEOUT(
-            occupancy->toolTip().contains(
-                QStringLiteral(
-                    "Page Main / Block Control")),
-            2000);
-
         const QModelIndex page = hierarchyIndexByObjectId(
             hierarchy->model(), QStringLiteral("space-main"));
         const QModelIndex block = hierarchyIndexByObjectId(
@@ -29898,17 +29733,6 @@ void GuiSmokeTests::persistsFavoritesRecentAndShowsAddressOccupancy()
         QVERIFY(block.isValid());
         hierarchy->setCurrentIndex(page);
         QCoreApplication::processEvents();
-        QTRY_VERIFY_WITH_TIMEOUT(
-            occupancy->accessibleDescription()
-                .contains(
-                    QStringLiteral(
-                        "Workspace address map")),
-            2000);
-        QVERIFY(
-            occupancy->accessibleDescription()
-                .contains(
-                    QStringLiteral(
-                        "1 Block(s)")));
         QVERIFY(favorite->isEnabled());
         QVERIFY(
             favoriteAction->isEnabled());
@@ -29920,12 +29744,6 @@ void GuiSmokeTests::persistsFavoritesRecentAndShowsAddressOccupancy()
 
         hierarchy->setCurrentIndex(block);
         QCoreApplication::processEvents();
-        QVERIFY(occupancy->isVisible());
-        QVERIFY(
-            occupancy->accessibleDescription()
-                .contains(
-                    QStringLiteral(
-                        "1 Page(s)")));
         Q_EMIT hierarchy
             ->customContextMenuRequested(
                 hierarchy
@@ -30124,11 +29942,6 @@ void GuiSmokeTests::protectsActiveEditorDuringAuxiliaryNavigation()
         window.findChild<QTableView*>(
             QStringLiteral(
                 "registerView"));
-    auto* occupancy =
-        window.findChild<
-            AddressSpaceView*>(
-            QStringLiteral(
-                "addressSpaceView"));
     auto* menu =
         window.findChild<QMenu*>(
             QStringLiteral(
@@ -30146,7 +29959,6 @@ void GuiSmokeTests::protectsActiveEditorDuringAuxiliaryNavigation()
             QStringLiteral(
                 "resultTabs"));
     QVERIFY(registers != nullptr);
-    QVERIFY(occupancy != nullptr);
     QVERIFY(menu != nullptr);
     QVERIFY(resultsToggle != nullptr);
     QVERIFY(toggleResults != nullptr);
@@ -30223,42 +30035,9 @@ void GuiSmokeTests::protectsActiveEditorDuringAuxiliaryNavigation()
                 "invalid-width"));
     };
 
-    beginInvalidWidth(
-        QStringLiteral("reg-status"));
-    Q_EMIT occupancy->blockActivated(
-        QStringLiteral(
-            "block-control"));
-    QTRY_COMPARE_WITH_TIMEOUT(
-        registers->currentIndex()
-            .data(Qt::UserRole + 1)
-            .toString(),
-        QStringLiteral(
-            "reg-status"),
-        2000);
-    QTRY_COMPARE_WITH_TIMEOUT(
-        registers->currentIndex()
-            .data()
-            .toString(),
-        QStringLiteral("32"),
-        2000);
-    QVERIFY(
-        window.statusBar()
-            ->currentMessage()
-            .contains(
-                QStringLiteral(
-                    "Edit rejected")));
-
-    Q_EMIT occupancy->blockActivated(
-        QStringLiteral(
-            "block-control"));
-    QTRY_COMPARE_WITH_TIMEOUT(
-        registers->currentIndex()
-            .data(Qt::UserRole + 1)
-            .toString(),
-        QStringLiteral(
-            "reg-status"),
-        2000);
-
+    const int statusRow = rowForId(QStringLiteral("reg-status"));
+    QVERIFY(statusRow >= 0);
+    registers->setCurrentIndex(registers->model()->index(statusRow, 3));
     beginInvalidWidth(
         QStringLiteral(
             "reg-control"));
@@ -31679,107 +31458,6 @@ void GuiSmokeTests::protectsAuxiliaryActionsDuringInvalidEditing()
         directory.path());
 }
 
-void GuiSmokeTests::navigatesBlocksFromAddressMap()
-{
-    QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    const QString manifest =
-        directory.filePath(
-            QStringLiteral(
-                "address-map-navigation.regmap.yaml"));
-    createTwoRegisterProject(manifest);
-
-    MainWindow window;
-    QVERIFY(window.openProjectPath(manifest));
-    window.resize(1200, 760);
-    window.show();
-    QTest::qWait(50);
-
-    auto* controller =
-        window.findChild<ProjectController*>();
-    auto* hierarchy =
-        window.findChild<QTreeView*>(
-            QStringLiteral("hierarchyView"));
-    auto* map =
-        window.findChild<AddressSpaceView*>(
-            QStringLiteral("addressSpaceView"));
-    QVERIFY(controller != nullptr);
-    QVERIFY(hierarchy != nullptr);
-    QVERIFY(map != nullptr);
-
-    QVERIFY(controller->editWorkspace(
-        QStringLiteral(
-            "Create multi-Page address-map fixture"),
-        [](regmap::Workspace& workspace) {
-            QVERIFY(!workspace.addressSpaces.empty());
-            regmap::RegisterBlock sibling;
-            sibling.id = "block-sibling";
-            sibling.name = "Sibling";
-            sibling.baseAddress = 0x1000;
-            sibling.size = 0x100;
-            workspace.addressSpaces.front()
-                .blocks.push_back(
-                    std::move(sibling));
-
-            regmap::AddressSpace secondPage;
-            secondPage.id = "page-secondary";
-            secondPage.name = "Secondary";
-            secondPage.baseAddress = 0x100000;
-            secondPage.addressWidth = 32;
-            regmap::RegisterBlock secondBlock;
-            secondBlock.id = "block-secondary";
-            secondBlock.name = "Secondary Block";
-            secondBlock.baseAddress = 0;
-            secondBlock.size = 0x200;
-            secondPage.blocks.push_back(
-                std::move(secondBlock));
-            workspace.addressSpaces.push_back(
-                std::move(secondPage));
-        }));
-
-    QTRY_VERIFY_WITH_TIMEOUT(
-        map->accessibleDescription()
-            .contains(
-                QStringLiteral(
-                    "2 Page(s)")),
-        2000);
-    QVERIFY(
-        map->accessibleDescription()
-            .contains(
-                QStringLiteral(
-                    "3 Block(s)")));
-
-    Q_EMIT map->blockActivated(
-        QStringLiteral("block-secondary"));
-    QTRY_COMPARE_WITH_TIMEOUT(
-        hierarchy->currentIndex()
-            .data(Qt::UserRole + 1)
-            .toString(),
-        QStringLiteral("block-secondary"),
-        2000);
-    QVERIFY(
-        map->accessibleDescription()
-            .contains(
-                QStringLiteral(
-                    "2 Page(s)")));
-
-    Q_EMIT map->pageActivated(
-        QStringLiteral("page-secondary"));
-    QTRY_COMPARE_WITH_TIMEOUT(
-        hierarchy->currentIndex()
-            .data(Qt::UserRole + 1)
-            .toString(),
-        QStringLiteral("page-secondary"),
-        2000);
-    QVERIFY(
-        regmap::validateWorkspace(
-            *controller->workspace())
-            .empty());
-
-    makeGeneratedFilesWritable(
-        directory.path());
-}
-
 void GuiSmokeTests::isolatesNavigationStateBetweenProjects()
 {
     SettingsScope settingsScope(
@@ -31875,367 +31553,6 @@ void GuiSmokeTests::isolatesNavigationStateBetweenProjects()
         firstDirectory);
     makeGeneratedFilesWritable(
         secondDirectory);
-}
-
-void GuiSmokeTests::highlightsBlockAddressMapConflicts()
-{
-    QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    const QString manifest =
-        directory.filePath(
-            QStringLiteral("block-map-conflict.regmap.yaml"));
-    createTwoRegisterProject(manifest);
-
-    MainWindow window;
-    QVERIFY(window.openProjectPath(manifest));
-    window.resize(1200, 760);
-    window.show();
-    QTest::qWait(50);
-
-    auto* controller =
-        window.findChild<ProjectController*>();
-    auto* map =
-        window.findChild<AddressSpaceView*>(
-            QStringLiteral("addressSpaceView"));
-    QVERIFY(controller != nullptr);
-    QVERIFY(map != nullptr);
-    QVERIFY(map->isVisible());
-
-    QVERIFY(controller->editWorkspace(
-        QStringLiteral(
-            "Create Block overlap"),
-        [](regmap::Workspace& workspace) {
-            auto& page =
-                workspace.addressSpaces.front();
-            regmap::RegisterBlock overlapping;
-            overlapping.id = "block-overlap";
-            overlapping.name = "Overlap";
-            overlapping.baseAddress = 0x800;
-            overlapping.size = 0x1000;
-            page.blocks.push_back(
-                std::move(overlapping));
-        }));
-    QTRY_VERIFY_WITH_TIMEOUT(
-        map->accessibleDescription()
-            .contains(
-                QStringLiteral(
-                    "2 overlapping Block(s)")),
-        2000);
-
-    const int labelWidth =
-        std::clamp(
-            map->width() / 4,
-            96,
-            260);
-    const int trackLeft = labelWidth + 16;
-    const int trackWidth =
-        map->width() - trackLeft - 12;
-    const QPoint overlapPoint(
-        trackLeft +
-            static_cast<int>(
-                0x900L *
-                static_cast<long double>(
-                    trackWidth) /
-                0x1800L),
-        map->height() / 2);
-    QTest::mouseMove(
-        map,
-        QPoint(1, 1));
-    QTest::mouseMove(
-        map,
-        overlapPoint);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        map->toolTip().contains(
-            QStringLiteral(
-                "Block overlap")),
-        2000);
-
-    controller->undo();
-    QTRY_VERIFY_WITH_TIMEOUT(
-        !map->accessibleDescription()
-             .contains(
-                 QStringLiteral(
-                     "overlapping Block")),
-        2000);
-
-    QVERIFY(controller->editWorkspace(
-        QStringLiteral(
-            "Create Register-only overlap"),
-        [](regmap::Workspace& workspace) {
-            auto* control =
-                regmap::findRegister(
-                    workspace,
-                    "reg-control");
-            QVERIFY(control != nullptr);
-            control->offset = 0;
-        }));
-    QTRY_VERIFY_WITH_TIMEOUT(
-        !map->accessibleDescription()
-             .contains(
-                 QStringLiteral(
-                     "overlapping Block")),
-        2000);
-    controller->undo();
-
-    makeGeneratedFilesWritable(
-        directory.path());
-}
-
-void GuiSmokeTests::showsMultiPageBlockAddressMap()
-{
-    regmap::Workspace workspace;
-    workspace.id = "workspace-map";
-    workspace.name = "Map";
-
-    regmap::AddressSpace firstPage;
-    firstPage.id = "page-first";
-    firstPage.name = "First";
-    firstPage.baseAddress = 0;
-    firstPage.addressWidth = 16;
-
-    regmap::RegisterBlock firstBlock;
-    firstBlock.id = "block-first";
-    firstBlock.name = "First Block";
-    firstBlock.baseAddress = 0;
-    firstBlock.size = 0x100;
-    firstPage.blocks.push_back(firstBlock);
-
-    regmap::RegisterBlock secondBlock;
-    secondBlock.id = "block-second";
-    secondBlock.name = "Second Block";
-    secondBlock.baseAddress = 0x300;
-    secondBlock.size = 0x100;
-    firstPage.blocks.push_back(secondBlock);
-    workspace.addressSpaces.push_back(firstPage);
-
-    regmap::AddressSpace secondPage;
-    secondPage.id = "page-small";
-    secondPage.name = "Small";
-    secondPage.baseAddress = 0x1000;
-    secondPage.addressWidth = 16;
-
-    regmap::RegisterBlock smallBlock;
-    smallBlock.id = "block-small";
-    smallBlock.name = "Small Block";
-    smallBlock.baseAddress = 0;
-    smallBlock.size = 0x80;
-    secondPage.blocks.push_back(smallBlock);
-    workspace.addressSpaces.push_back(secondPage);
-
-    AddressSpaceView map;
-    map.resize(1000, 120);
-    map.setWorkspace(&workspace);
-    map.setSelection(
-        "page-first",
-        "block-first");
-    map.show();
-    QTest::qWait(30);
-
-    QVERIFY(map.isVisible());
-    QVERIFY(
-        map.accessibleDescription()
-            .contains(
-                QStringLiteral(
-                    "2 Page(s)")));
-    QVERIFY(
-        map.accessibleDescription()
-            .contains(
-                QStringLiteral(
-                    "3 Block(s)")));
-    QVERIFY(
-        map.accessibleDescription()
-            .contains(
-                QStringLiteral(
-                    "common Block-offset scale ends at 0x3FF")));
-
-    QSignalSpy blockActivated(
-        &map,
-        &AddressSpaceView::blockActivated);
-    map.setFocus(Qt::OtherFocusReason);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        map.hasFocus(),
-        2000);
-    QTest::keyClick(
-        &map,
-        Qt::Key_Right);
-    QTRY_COMPARE_WITH_TIMEOUT(
-        blockActivated.count(),
-        1,
-        2000);
-    QCOMPARE(
-        blockActivated.takeFirst()
-            .front()
-            .toString(),
-        QStringLiteral("block-second"));
-
-    QTest::keyClick(
-        &map,
-        Qt::Key_Right);
-    QTRY_COMPARE_WITH_TIMEOUT(
-        blockActivated.count(),
-        1,
-        2000);
-    QCOMPARE(
-        blockActivated.takeFirst()
-            .front()
-            .toString(),
-        QStringLiteral("block-small"));
-
-    QSignalSpy pageActivated(
-        &map,
-        &AddressSpaceView::pageActivated);
-    const int laneArea =
-        map.height() - 28 - 20;
-    const QPoint secondPageLabel(
-        20,
-        28 + laneArea * 3 / 4);
-    QTest::mouseClick(
-        &map,
-        Qt::LeftButton,
-        Qt::NoModifier,
-        secondPageLabel);
-    QTRY_COMPARE_WITH_TIMEOUT(
-        pageActivated.count(),
-        1,
-        2000);
-    QCOMPARE(
-        pageActivated.takeFirst()
-            .front()
-            .toString(),
-        QStringLiteral("page-small"));
-
-    QCOMPARE(map.zoomLevel(), std::uint32_t{1});
-    QTest::keyClick(&map, Qt::Key_Plus);
-    QCOMPARE(map.zoomLevel(), std::uint32_t{2});
-    QTest::keyClick(&map, Qt::Key_0);
-    QCOMPARE(map.zoomLevel(), std::uint32_t{1});
-
-    regmap::Workspace manyPages = workspace;
-    for (int index = 0; index < 10; ++index) {
-        regmap::AddressSpace page;
-        page.id = "page-extra-" +
-            std::to_string(index);
-        page.name = "Extra " +
-            std::to_string(index);
-        page.addressWidth = 16;
-        manyPages.addressSpaces.push_back(
-            std::move(page));
-    }
-    map.setWorkspace(&manyPages);
-    QVERIFY(map.sizeHint().height() >=
-            52 + 30 * 12);
-}
-
-void GuiSmokeTests::showsBlocksBeyondPageAddressRange()
-{
-    regmap::Workspace workspace;
-    workspace.id = "workspace-range";
-    workspace.name = "Range";
-
-    regmap::AddressSpace page;
-    page.id = "page-range";
-    page.name = "Range";
-    page.addressWidth = 8;
-
-    const auto makeBlock =
-        [](std::string id,
-           std::string name,
-           const std::uint64_t base,
-           const std::uint64_t size) {
-            regmap::RegisterBlock block;
-            block.id = std::move(id);
-            block.name = std::move(name);
-            block.baseAddress = base;
-            block.size = size;
-            return block;
-        };
-    page.blocks.push_back(
-        makeBlock(
-            "block-inside",
-            "Inside",
-            0,
-            0x20));
-    page.blocks.push_back(
-        makeBlock(
-            "block-partial",
-            "Partial",
-            0xF8,
-            0x10));
-    page.blocks.push_back(
-        makeBlock(
-            "block-outside",
-            "Outside",
-            0x120,
-            0x10));
-    workspace.addressSpaces.push_back(page);
-
-    AddressSpaceView map;
-    map.resize(1000, 100);
-    map.setWorkspace(&workspace);
-    map.show();
-    QTest::qWait(30);
-
-    QVERIFY(
-        map.accessibleDescription()
-            .contains(
-                QStringLiteral(
-                    "2 Block(s) exceed their Page address range")));
-    QVERIFY(
-        map.accessibleDescription()
-            .contains(
-                QStringLiteral(
-                    "common Block-offset scale ends at 0x12F")));
-
-    const int labelWidth =
-        std::clamp(
-            map.width() / 4,
-            96,
-            260);
-    const int trackLeft = labelWidth + 16;
-    const int trackWidth =
-        map.width() - trackLeft - 12;
-    const auto pointForOffset =
-        [trackLeft, trackWidth](
-            const long double offset) {
-            return QPoint(
-                trackLeft +
-                    static_cast<int>(
-                        offset /
-                        0x130L *
-                        static_cast<long double>(
-                            trackWidth)),
-                50);
-        };
-
-    QTest::mouseMove(
-        &map,
-        QPoint(1, 1));
-    QTest::mouseMove(
-        &map,
-        pointForOffset(0xFC));
-    QTRY_VERIFY_WITH_TIMEOUT(
-        map.toolTip().contains(
-            QStringLiteral(
-                "Extends past Page address range")),
-        2000);
-
-    QTest::mouseMove(
-        &map,
-        pointForOffset(0x125));
-    QTRY_VERIFY_WITH_TIMEOUT(
-        map.toolTip().contains(
-            QStringLiteral(
-                "Outside Page address range")),
-        2000);
-
-    workspace.addressSpaces.front()
-        .addressWidth = 16;
-    map.setWorkspace(&workspace);
-    QVERIFY(
-        !map.accessibleDescription()
-             .contains(
-                 QStringLiteral(
-                     "exceed their Page address range")));
 }
 
 void GuiSmokeTests::requiresExplicitCellEditing()

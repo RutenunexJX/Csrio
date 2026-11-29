@@ -24,7 +24,7 @@ private:
         bool protect = false;
         for (auto* parent = widget; parent; parent = parent->parentWidget()) {
             const auto name = QByteArray(parent->metaObject()->className());
-            if (qobject_cast<QAbstractItemView*>(parent) || name == "BitfieldView" || name == "AddressSpaceView") {
+            if (qobject_cast<QAbstractItemView*>(parent) || name == "BitfieldView") {
                 protect = true;
                 break;
             }

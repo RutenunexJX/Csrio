@@ -1,5 +1,4 @@
 #include "main_window.hpp"
-#include "address_space_view.hpp"
 #include "bitfield_view.hpp"
 #include "workbench_controls.hpp"
 #include "workspace_inspection.hpp"
@@ -118,17 +117,6 @@ void MainWindow::buildWorkflowActions()
             action->menu()->addAction(allSearchResultsAction_);
     }
 
-    addressMapToggle_ = WorkbenchControls::toolButton(addressSpaceScroll_->parentWidget());
-    addressMapToggle_->setObjectName("addressMapToggle");
-    addressMapToggle_->setText("Address map");
-    addressMapToggle_->setCheckable(true);
-    addressMapToggle_->setProperty("requiresEditorCommit", true);
-    addressMapToggle_->installEventFilter(this);
-    addressMapToggle_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    auto* registerLayout = qobject_cast<QVBoxLayout*>(addressSpaceScroll_->parentWidget()->layout());
-    registerLayout->insertWidget(registerLayout->indexOf(addressSpaceScroll_), addressMapToggle_);
-    connect(addressMapToggle_, &QToolButton::toggled, this, &MainWindow::updateFocusedEditorLayout);
-
     enumValuesToggle_ = WorkbenchControls::toolButton(enumPanel_);
     enumValuesToggle_->setObjectName("enumValuesToggle");
     enumValuesToggle_->setText("Show values");
@@ -183,16 +171,12 @@ void MainWindow::buildWorkflowActions()
 
 void MainWindow::updateFocusedEditorLayout()
 {
-    if (!addressMapToggle_) return;
+    if (!enumValuesToggle_) return;
     const bool fieldsOpen = !openFieldsRegisterId_.empty();
     const bool focused = compactLayout_ && fieldsOpen;
     editorSplitter_->widget(0)->setVisible(!focused);
     closeFieldsButton_->setText(focused ? "Back to Registers" : "Close Fields");
     closeFieldsButton_->setAccessibleName(focused ? "Return to the selected Register" : "Close Fields");
-    addressMapToggle_->setVisible(compactLayout_ && controller_.workspace());
-    addressSpaceScroll_->setVisible(controller_.workspace() &&
-        (!compactLayout_ || addressMapToggle_->isChecked()));
-    addressMapToggle_->setArrowType(addressMapToggle_->isChecked() ? Qt::DownArrow : Qt::RightArrow);
     const bool implicit = enumPanel_->property("implicitBoolean").toBool();
     enumValuesToggle_->setVisible(compactLayout_ && implicit);
     enumValuesToggle_->setText(enumValuesToggle_->isChecked() ? "Hide values" : "Show values");

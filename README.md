@@ -1,7 +1,11 @@
 # Csrio
 
-Release 0.4.17 exports a read-only XLSX workbook. Workbench and `regmapc` edit the
-same YAML project. Older schema-v2 projects open directly, and their XLSX settings are retained.
+In release 0.4.18, the Register table sits directly below the Page and Block properties.
+This release removes the address map and the global Find, Find Next, Find Previous,
+Next Problem and Previous Problem commands. Use the toolbar search box or select a row in Problems to locate an object.
+
+Workbench and `regmapc` edit the same YAML project and export a read-only XLSX workbook.
+Older schema-v2 projects open directly, and their XLSX settings are retained.
 On Windows, a DeskGrid node can open a project, register, or field and retain unsaved edits
 while the node is collapsed.
 
@@ -200,16 +204,16 @@ contracts.
   choice cell editors are committed before saving; rejected edits block the save.
   **More** includes the Generate command.
   Narrow windows give an open Field/Enum editor the full editing area, with **Back to Registers**
-  returning to the selected Register. The address map and implicit Boolean values expand on demand;
-  wide windows retain the side-by-side editors and their saved proportions.
+  returning to the selected Register. Implicit Boolean values expand on demand.
+  Wide windows retain the side-by-side editors and their saved proportions.
 - Workbook status and last update time, with a direct retry action.
   Unsaved edits keep these rows visible as **Out of date**; Undo back to the saved model restores
   **Synchronized** without rewriting unchanged files.
   External edits or deletion of these read-only files are detected automatically and surfaced in
   **Generated** with a direct retry path.
-- Global `Ctrl+F` search across pages, blocks, register/field names, addresses, tags, enum values,
-  and descriptions. Matching object type and full Page/Block path appear in a selectable list;
-  Enter/F3 still cycles results and selects the matching Workbench object.
+- Toolbar search covers pages, blocks, register and field names, addresses, tags, enum values,
+  and descriptions. Suggestions show each object's type and full Page/Block path.
+  Pressing Enter in the search box opens the next matching Workbench object.
   **All (N)** or `Ctrl+Shift+F` opens every matching result, including matches beyond the first 40
   suggestions, with object-type and Block filters. **Back** / **Forward** (`Ctrl+Alt+Left` /
   `Ctrl+Alt+Right`) return through object jumps, restoring the selected cell, filters, open editor,
@@ -271,12 +275,7 @@ contracts.
   not depend on color alone.
   Contiguous selections also move one slot with `Alt+Up` / `Alt+Down`. Applying the fixed-address
   command to a mixed selection fixes all selected rows instead of deriving an ambiguous toggle
-  from the first row. The address map always summarizes the complete Workspace: each Page has one
-  lane and every visible segment is a Register Block. All lanes share one linear Block-offset
-  scale, so Page mapped spans and Block divisions can be compared directly. Red Blocks identify
-  overlap or Page-range violations; clicking a Page lane or Block locates it. The map is
-  keyboard-focusable: Left/Right browse Blocks, Home/End jump to the first/last Block, and Enter
-  locates the current Block while keeping focus on the map.
+  from the first row.
 - Unsaved edits are written to a project-local recovery draft after a short idle period. A later
   project open offers Restore, Discard, or Not Now; restoring does not modify the project or
   read-only outputs until **Save**. Each new draft records the saved-project model it was
@@ -414,11 +413,8 @@ contracts.
   Workbench overwrite action.
   Active editors, unsaved edits and invalid external project revisions retain their protection.
 - Problems rows navigate to their Workbench object before falling back to source navigation.
-  `F8` and `Shift+F8` move to the next or previous Problem from anywhere in the window,
-  reopen the Results area when needed, and wrap at either end. A successful location reports
-  the current Problem position, diagnostic code, and message in the status bar. Keyboard
-  browsing never starts an external application for a source-only output Problem; that row
-  remains focused until the user explicitly activates it with Enter or a double-click. When
+  In the Problems list, double-click a row or select it and press Enter to locate it.
+  The status bar reports the current Problem position, diagnostic code, and message. When
   validation refreshes, the current diagnostic, selected cells, and scroll position stay intact
   if they still exist; resolving the current diagnostic advances to the nearest remaining row
   instead of restarting the review from the beginning.
@@ -538,12 +534,8 @@ Open the containing Block, then start Register reordering from its
 move as one group. Contiguous rows can instead move with `Alt+Up` / `Alt+Down`. Use **Fix Address**
 from the Register context menu
 or `Ctrl+Alt+L` when an Offset must remain anchored while other Registers are reordered or shifted.
-The colored address map above the table shows all Pages together, one lane per Page, with Block as
-its smallest unit. Page span is the end of its last Block; a Block without configured Size uses its
-Register span for display. Hovering a lane reports Page size and hovering a segment reports Block
-offset, size, and absolute range. The common scale makes relative Page size visible; red Blocks
-identify overlap or Page-range errors. The star and **Navigate** controls above the hierarchy manage Favorites and recent
-objects; `Ctrl+K` opens navigation and `Ctrl+Alt+F` toggles the active favorite. Workspace Undo and
+The star and **Navigate** controls above the hierarchy manage Favorites and recent objects.
+`Ctrl+K` opens navigation and `Ctrl+Alt+F` toggles the active favorite. Workspace Undo and
 Redo leave a short status message naming the restored operation and its reverse shortcut.
 Double-click a register **Tags** cell to open the tag selector: typing filters the drop-down,
 clicking an existing tag selects it, and the adjacent `+` creates a tag only when its name is
@@ -553,13 +545,12 @@ in the filtered table. If an edit temporarily leaves the active Tag with no matc
 stays selected so Undo/Redo restores the same view; choose **All tags** to clear it explicitly.
 When a selected Block has no match, its empty state can add a Register that inherits the active
 Tag in one action; **Clear Filter** remains available as the secondary action.
-Search, Favorites, Problems, and address-map navigation keep the active Tag Filter when the
+Search, Favorites, and Problems keep the active Tag Filter when the
 target Register already matches it; the filter is cleared with explicit feedback only when it
 would otherwise hide the target.
 Navigating to a Workspace, Page, or Block always retains the filter, including a zero-match view,
 so the same Tag can be compared across hierarchy scopes without reselecting it.
-When edits change an active search result set, the current matching object keeps its position;
-Enter and F3 therefore continue to the next result instead of restarting at the first match.
+When edits change an active search result set, the current matching object keeps its position.
 After selecting a Register's **Tags**, **Access**, or **Details** cell, press Enter, Space, or F2
 to open the same editor or details workspace available from the mouse. A single click still only
 selects the cell, so copy and range selection remain available. Structure Registers show
@@ -656,9 +647,8 @@ the user to **Retry outputs** instead of attempting an invalid file launch. **Op
 disabled in that row's context menu while **Open Containing Folder** remains available when the
 directory exists.
 
-Use `Ctrl+F` to focus global search. Press Enter or `F3` for the next result and `Shift+F3` for the
-previous result. Press `F8` or `Shift+F8` to cycle through Problems. Double-clicking a Problem or
-Diff row selects the corresponding Workbench object.
+Use the toolbar search box to find an object or choose **All Search Results** to browse matches.
+Double-clicking a Problem or Diff row selects the corresponding Workbench object.
 
 Older projects may contain Markdown, C header and RTL settings. Csrio ignores these entries
 on load and omits them on the next project save. Existing files from those formats are preserved.
