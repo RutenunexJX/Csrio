@@ -53,7 +53,6 @@ struct DensityMetrics {
     int baseSpacing{4};
     int compactControlHeight{28};
     int standardControlHeight{32};
-    int primaryControlHeight{36};
     int smallRadius{6};
     int largeRadius{8};
     int panelHeaderHorizontalPadding{8};

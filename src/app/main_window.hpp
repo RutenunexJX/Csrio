@@ -138,22 +138,10 @@ private:
     QLineEdit* blockDescriptionEdit_{nullptr};
     QComboBox* tagFilter_{nullptr};
     QCompleter* tagFilterCompleter_{nullptr};
-    QToolButton* clearTagFilterButton_{nullptr};
-    QLabel* registerCountLabel_{nullptr};
-    QLabel* fixedAddressLegend_{nullptr};
-    QLabel* registerTagFilterLabel_{nullptr};
     QLabel* pageDescriptionLabel_{nullptr};
     QLabel* blockDescriptionLabel_{nullptr};
-    QLabel* registerSelectionLabel_{nullptr};
     QWidget* registerFeedbackBar_{nullptr};
     QLabel* registerFeedbackLabel_{nullptr};
-    QToolButton* registerBatchEditButton_{nullptr};
-    QWidget* registerEmptyState_{nullptr};
-    QLabel* registerEmptyTitleLabel_{nullptr};
-    QLabel* registerEmptyHintLabel_{nullptr};
-    QPushButton* registerEmptyPrimaryButton_{nullptr};
-    QPushButton* registerEmptySecondaryButton_{nullptr};
-    QPushButton* registerEmptyTertiaryButton_{nullptr};
     QTableView* fieldView_{nullptr};
     BitfieldView* bitfieldView_{nullptr};
     QWidget* fieldPanel_{nullptr};
@@ -181,13 +169,8 @@ private:
     QSplitter* workspaceSplitter_{nullptr};
     QSplitter* editorSplitter_{nullptr};
     QSplitter* resultsSplitter_{nullptr};
-    QWidget* pageHeader_{nullptr};
-    QLabel* projectTitleLabel_{nullptr};
-    QLabel* projectPathLabel_{nullptr};
-    QLabel* fileStateLabel_{nullptr};
-    QToolButton* generateButton_{nullptr};
-    QToolButton* saveSyncButton_{nullptr};
-    QToolButton* moreProjectButton_{nullptr};
+    QWidget* windowSearch_{nullptr};
+    QString lastSyncMessage_;
     QToolButton* allSearchResultsButton_{nullptr};
     QToolButton* enumValuesToggle_{nullptr};
     QTableView* diffDetailsView_{nullptr};
@@ -195,10 +178,8 @@ private:
     QLineEdit* globalSearchEdit_{nullptr};
     QLabel* searchResultLabel_{nullptr};
     QLabel* activeContextLabel_{nullptr};
-    QLabel* syncStateLabel_{nullptr};
     QLabel* recoveryStateLabel_{nullptr};
     QToolButton* resultsToggleButton_{nullptr};
-    QToolButton* openXlsxButton_{nullptr};
     QPushButton* retryOutputsButton_{nullptr};
     QWidget* externalDecisionBar_{nullptr};
     QLabel* externalDecisionStatusLabel_{nullptr};
@@ -322,7 +303,6 @@ private:
     QByteArray registerHeaderState_;
     QByteArray fieldHeaderState_;
     bool discardRecoveryAfterReplacement_{false};
-    QString lastSyncMessage_;
     QString searchQuery_;
     struct SearchEntry { std::string id; QString label; QStringList values; };
     std::vector<SearchEntry> searchIndex_;
@@ -360,21 +340,9 @@ private:
     int navigationHistoryIndex_{-1};
     QPointer<QWidget> allSearchResultsDialog_;
     bool uiStateRestoreComplete_{false};
-    enum class EmptyStateAction {
-        none,
-        recentProject,
-        firstRegister,
-        addBlock,
-        addRegister,
-        selectBlock,
-        clearTagFilter,
-    };
-    EmptyStateAction registerEmptyPrimaryAction_{EmptyStateAction::none};
-    EmptyStateAction registerEmptySecondaryAction_{EmptyStateAction::none};
-    EmptyStateAction registerEmptyTertiaryAction_{EmptyStateAction::none};
-    QString registerEmptyRecentProjectPath_;
 
     void buildUi();
+    void installWindowSearch();
     void buildActions();
     void buildWorkflowActions();
     void updateFocusedEditorLayout();
@@ -391,9 +359,8 @@ private:
     void saveUiState() const;
     void updateResponsiveLayout();
     void ensureSafeSplitterSizes();
-    void updateProjectHeader(
-        const QString& transientState = {});
     void updateSelectedFieldSummary();
+    void updateOutputStatus(const QString& message = {});
     void updateEditorPanelMode(
         bool hasOpenFieldEditor, bool hasEnumEditor);
     [[nodiscard]] bool commitActiveEditor();
@@ -407,7 +374,6 @@ private:
     void reportProjectOpenFailure();
     void rebuildRecentProjectsMenu();
     void rememberRecentProject(const QString& path);
-    [[nodiscard]] QString firstValidRecentProjectPath() const;
     void promptRecoveryDraft();
     void finalizeProjectReplacement(bool succeeded);
     [[nodiscard]] bool keepCurrentProjectIfSame(
@@ -439,17 +405,14 @@ private:
     void rejectExternalSelection(bool all);
     void setResultsPanelRequested(bool requested);
     void updateBottomPanelVisibility();
-    void updateSyncPresentation(const QString& message = {});
     void updateRecoveryPresentation(
         const QString& message = {});
     void resolveExternalProjectSaveConflict();
     void applyRegisterColumnVisibility();
     void applyFieldColumnVisibility();
-    void updateRegisterEmptyState();
     void updateRowSelectionPresentation();
     void showInlineFailure(const QString& message);
     void clearInlineFailure();
-    void triggerRegisterEmptyAction(EmptyStateAction action);
     void showTableHeaderContextMenu(
         QTableView* view, const QPoint& position, bool registerTable);
     void fitTableColumns(QTableView* view);

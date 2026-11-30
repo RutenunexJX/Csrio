@@ -2,6 +2,7 @@
 
 #include <QAbstractButton>
 #include <QApplication>
+#include <QBoxLayout>
 #include <QLabel>
 #include <QMainWindow>
 #include <QMenu>
@@ -12,7 +13,7 @@
 #endif
 
 namespace WorkbenchControls {
-QWidget* installWindowChrome(QMainWindow* window)
+QWidget* installWindowChrome(QMainWindow* window, QWidget* search)
 {
 #ifdef REGMAP_ENABLE_ELA
     if (backend() != Backend::ela) return nullptr;
@@ -27,11 +28,19 @@ QWidget* installWindowChrome(QMainWindow* window)
         button->setFocusPolicy(Qt::TabFocus);
         installToolTip(button);
     }
+    if (search) {
+        bar->setCustomWidget(ElaAppBarType::MiddleArea, search);
+        auto* layout = static_cast<QBoxLayout*>(bar->layout());
+        // Balance the caption and window controls on either side of the search.
+        layout->setStretch(layout->count() - 1, 1);
+        search->show();
+    }
     bar->resize(window->width(), bar->height());
     bar->raise();
     return bar;
 #else
     Q_UNUSED(window);
+    Q_UNUSED(search);
     return nullptr;
 #endif
 }

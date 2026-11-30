@@ -36,3 +36,17 @@ No previous competition-UI delivery remains an active task.
 - Keep disk/CLI external decisions distinct from managed RTL three-way merge.
 - Update schema, CLI and generated-output documentation when their contracts change.
 - Run core/CLI/UI/integration checks appropriate to the change; record fresh evidence rather than old test totals.
+
+## 已完成的界面调整（2026-11-30）
+
+- [x] 移除主工具栏左侧的 `Back` 和 `Forward` 浏览历史按钮。
+- [x] 将 `New Project` 和 `Open Project` 集中到左侧 `Workspace` 底部，移除 `File` 菜单和主工具栏的重复入口。
+- [x] 移除工程名称、路径、同步状态、`More` 和 `Save` 所在的整行工程信息栏。
+- [x] 将 `Results` 放在结果列表下方、状态栏上方的左下角。收起结果面板后仍可用同一按钮展开。
+- [x] 移除主工具栏上的 `XLSX` 按钮，工作簿可通过 `File > Open XLSX` 打开。
+- [x] 将全局搜索框移至窗口标题栏中央。DeskGrid 嵌入和经典样式使用菜单行中央。
+- [x] 删除菜单栏下方的主工具栏及分隔线，让工作区上移。
+- [x] 删除寄存器表头上方的 `No Registers yet`、说明文字和 `Create First Register` 按钮，寄存器页面空白处保持空白。
+- [x] 删除寄存器状态和标签筛选行，包括 `Registers` 标题、`Fixed address` 图例、数量、`Batch Edit` 和 `Filter by tag` 控件。标签筛选可通过 `View > Filter Registers by Tag` 使用。
+
+Windows 验证通过全部 17 组 CTest 测试，其中 GUI 回归通过 166 项。另在原生窗口验证了标题栏搜索、窗口拖动区域和结果面板，并保存了 960×720 与 1440×900 两种窗口尺寸的截图。日志与截图位于 `build/workspace-layout-20261130/`。

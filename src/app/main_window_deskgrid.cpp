@@ -1,6 +1,5 @@
 #include "main_window.hpp"
 #include "project_target.hpp"
-#include "workbench_controls.hpp"
 #include "regmap/core/project.hpp"
 
 #include <QAction>
@@ -99,5 +98,6 @@ void MainWindow::leaveDeskGrid(bool lostNativeWindow)
     newProjectAction_->setEnabled(true);
     openProjectAction_->setEnabled(true);
     recentProjectsMenu_->setEnabled(true);
-    windowChrome_ = WorkbenchControls::installWindowChrome(this);
+    installWindowSearch();
+    updateResponsiveLayout();
 }

@@ -39,13 +39,6 @@ private:
         return false;
     }
 };
-class Style final : public SuiteUi::ControlStyle {
-    bool isPrimary(const QWidget* widget) const override {
-        if (!widget) return false;
-        const auto name = widget->objectName();
-        return name == "saveSyncButton" || ControlStyle::isPrimary(widget);
-    }
-};
 }
 #endif
 
@@ -59,9 +52,9 @@ bool enabled() {
 }
 QStyle* install(QApplication& application) {
 #ifdef REGMAP_ENABLE_SUITEUI
-    static QPointer<Style> backend;
+    static QPointer<SuiteUi::ControlStyle> backend;
     if (!backend) {
-        backend = new Style;
+        backend = new SuiteUi::ControlStyle;
         backend->setObjectName("RegMapSuiteUi");
         application.setStyle(backend);
         new ViewBoundaries(application);
@@ -75,7 +68,7 @@ QStyle* install(QApplication& application) {
 void update(QStyle* style, WorkbenchTheme::Mode mode) {
 #ifdef REGMAP_ENABLE_SUITEUI
     const auto& t = WorkbenchTheme::tokens(mode);
-    auto* controls = static_cast<Style*>(style);
+    auto* controls = static_cast<SuiteUi::ControlStyle*>(style);
     controls->setControlPalette({
         {t.panel, t.selection, t.divider, t.panel},
         {t.text, t.text, t.text, t.mutedText},

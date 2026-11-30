@@ -50,7 +50,7 @@ private slots:
         const bool expectsEla = REGMAP_TEST_ELA_ENABLED
             && qEnvironmentVariable("REGMAP_UI_STYLE") != "classic";
         QCOMPARE(WorkbenchControls::backend() == WorkbenchControls::Backend::ela, expectsEla);
-        for (const auto& entry : {qMakePair("saveSyncButton", "ElaToolButton"),
+        for (const auto& entry : {qMakePair("resultsToggleButton", "ElaToolButton"),
                                  qMakePair("pageBaseEdit", "ElaLineEdit"),
                                  qMakePair("resultTabs", "ElaTabWidget")}) {
             auto* widget = window.findChild<QWidget*>(entry.first);
@@ -61,9 +61,8 @@ private slots:
         window.resize(1440, 900); window.show(); QTest::qWait(50);
         auto* controller = window.findChild<ProjectController*>();
         auto* registers = window.findChild<QTableView*>("registerView");
-        auto* fileBadge = window.findChild<QLabel*>("fileStateBadge");
-        auto* syncBadge = window.findChild<QLabel*>("syncStateBadge");
-        QVERIFY(controller && registers && fileBadge && syncBadge);
+        auto* results = window.findChild<QToolButton*>("resultsToggleButton");
+        QVERIFY(controller && registers && results);
         for (const auto* name : {"registerView", "fieldView", "enumView", "problemsView",
                                  "generatedView", "diffView"}) {
             auto* area = window.findChild<QAbstractScrollArea*>(name);
@@ -85,13 +84,17 @@ private slots:
         QDir().mkpath(output);
         for (const auto size : {QSize(1440, 900), QSize(960, 720)}) {
             window.resize(size); QTest::qWait(30); QCOMPARE(window.size(), size);
-            auto* header = window.findChild<QWidget*>("pageHeader"); QVERIFY(header);
+            auto* search = window.findChild<QLineEdit*>("globalSearchEdit");
+            QVERIFY(search && search->isVisible());
+            const int searchCenter = search->mapTo(&window, search->rect().center()).x();
+            QVERIFY2(qAbs(searchCenter - window.width() / 2) <= 12, qPrintable(QString::number(searchCenter)));
+            auto* canvas = window.centralWidget(); QVERIFY(canvas);
             QList<QRect> occupied;
-            for (const auto* name : {"moreProjectButton", "saveSyncButton", "syncStateBadge"}) {
+            for (const auto* name : {"newProjectButton", "openProjectButton", "resultsToggleButton"}) {
                 auto* widget = window.findChild<QWidget*>(name); QVERIFY(widget);
                 if (!widget->isVisibleTo(&window)) continue;
-                QRect bounds(widget->mapTo(header, QPoint(0, 0)), widget->size());
-                QVERIFY2(header->rect().contains(bounds), name);
+                QRect bounds(widget->mapTo(canvas, QPoint()), widget->size());
+                QVERIFY2(canvas->rect().contains(bounds), name);
                 for (const auto& prior : occupied) QVERIFY2(!prior.intersects(bounds), name);
                 occupied.push_back(bounds);
                 QVERIFY2(widget->width() >= widget->minimumSizeHint().width(), name);
@@ -99,18 +102,19 @@ private slots:
             }
             QVERIFY(window.grab().save(output + QString("/window-%1.png").arg(size.width())));
         }
-        auto* generate = window.findChild<QToolButton*>("saveSyncButton"); QVERIFY(generate);
-        QSignalSpy clicks(generate, &QToolButton::clicked);
-        generate->setEnabled(false);
-        QTest::mouseClick(generate, Qt::LeftButton); QTest::keyClick(generate, Qt::Key_Space);
+        auto* toggle = results;
+        QSignalSpy clicks(toggle, &QToolButton::clicked);
+        toggle->setEnabled(false);
+        QTest::mouseClick(toggle, Qt::LeftButton); QTest::keyClick(toggle, Qt::Key_Space);
         QCOMPARE(clicks.count(), 0);
-        generate->setEnabled(true);
-        QTest::mousePress(generate, Qt::LeftButton);
-        QTest::mouseRelease(generate, Qt::LeftButton, Qt::NoModifier, QPoint(-8, -8));
+        toggle->setEnabled(true);
+        QTest::mousePress(toggle, Qt::LeftButton);
+        QTest::mouseRelease(toggle, Qt::LeftButton, Qt::NoModifier, QPoint(-8, -8));
         QCOMPARE(clicks.count(), 0);
-        generate->setFocus(Qt::TabFocusReason); QTest::qWait(10); QVERIFY(generate->hasFocus());
-        QTest::keyClick(generate, Qt::Key_Space); QCOMPARE(clicks.count(), 1);
-        QTest::mouseClick(generate, Qt::LeftButton); QCOMPARE(clicks.count(), 2);
+        toggle->setFocus(Qt::TabFocusReason); QTest::qWait(10); QVERIFY(toggle->hasFocus());
+        QTest::keyClick(toggle, Qt::Key_Space); QCOMPARE(clicks.count(), 1);
+        QTest::mouseClick(toggle, Qt::LeftButton); QCOMPARE(clicks.count(), 2);
+        window.findChild<QAction*>("saveSyncAction")->trigger();
         auto* message = window.centralWidget()->findChild<QWidget*>("workbenchSuccessMessage");
         QCOMPARE(message != nullptr, expectsEla);
         if (message) {
@@ -126,7 +130,7 @@ private slots:
         registers->selectionModel()->select(QItemSelection(registers->model()->index(0, 0),
             registers->model()->index(1, columns - 1)), QItemSelectionModel::ClearAndSelect);
         registers->setFocus(); QTest::qWait(30);
-        auto* batch = window.findChild<QToolButton*>("registerBatchEditButton");
+        auto* batch = window.findChild<QAction*>("batchEditRegistersAction");
         QVERIFY(batch && batch->isEnabled());
         const auto undoDepth = controller->undoDepth();
         bool checked = false;
@@ -185,23 +189,21 @@ private slots:
             checked = true;
             QTest::mouseClick(WorkbenchControls::standardButton(buttons, QDialogButtonBox::Cancel), Qt::LeftButton);
         });
-        QTest::mouseClick(batch, Qt::LeftButton);
+        batch->trigger();
         QVERIFY(checked); QCOMPARE(controller->undoDepth(), undoDepth);
         QVERIFY(controller->editWorkspace("Pilot long status", [](regmap::Workspace& workspace) {
             auto* reg = regmap::findRegister(workspace, "reg-control");
             if (reg) reg->description = "Pilot status lifecycle update";
         }));
-        QTRY_COMPARE(syncBadge->property("state").toString(), QString("dirty"));
-        QVERIFY(!syncBadge->toolTip().isEmpty());
-        QVERIFY(!fileBadge->isVisible());
-        auto* accessible = QAccessible::queryAccessibleInterface(syncBadge);
+        QTRY_VERIFY(results->statusTip().startsWith("Unsaved"));
+        QVERIFY(!results->toolTip().isEmpty());
+        auto* accessible = QAccessible::queryAccessibleInterface(results);
         QVERIFY(accessible); QVERIFY(!accessible->text(QAccessible::Name).isEmpty());
-        QCOMPARE(syncBadge->focusPolicy(), Qt::NoFocus);
         QVERIFY(window.grab().save(output + "/dirty.png"));
         controller->save();
-        QTRY_COMPARE(syncBadge->property("state").toString(), QString("synced"));
+        QTRY_VERIFY(results->statusTip().startsWith("Synchronized"));
         QVERIFY(!controller->isDirty());
-        QVERIFY(!syncBadge->accessibleName().isEmpty());
+        QVERIFY(!results->accessibleName().isEmpty());
         QVERIFY(window.grab().save(output + "/saved.png"));
     }
 };

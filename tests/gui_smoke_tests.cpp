@@ -185,7 +185,7 @@ private slots:
     void preflightsActiveEditorBeforeProjectChoosers();
     void startsProjectChoosersInUsefulDirectories();
     void opensAndCleansRecentProjectsSafely();
-    void reopensRecentProjectFromEmptyState();
+    void reopensRecentProjectFromMenu();
     void navigatesFieldProblemsAndFallsBackForHiddenFields();
     void navigatesEnumValuesFromSearchAndProblems();
     void supportsTrailingRowsAndFieldMovement();
@@ -215,7 +215,7 @@ private slots:
     void cancelsBitfieldDragWithEscape();
     void cancelsInterruptedFieldDrag();
     void editsTagsAndAccessFromDoubleClick();
-    void searchesTopLevelTagFilterExactly();
+    void searchesTagFilterMenuExactly();
     void opensRegisterChoiceEditorsFromKeyboard();
     void editsTypesWithPresetAndCustomChoices();
     void closesAnchoredPopupEditorsWithEscape();
@@ -1057,7 +1057,6 @@ void GuiSmokeTests::appliesWorkbookTheme()
     QCOMPARE(density.baseSpacing, 4);
     QCOMPARE(density.compactControlHeight, 28);
     QCOMPARE(density.standardControlHeight, 32);
-    QCOMPARE(density.primaryControlHeight, 36);
     QCOMPARE(density.smallRadius, 6);
     QCOMPARE(density.largeRadius, 8);
     const QString lightSheet =
@@ -1081,7 +1080,7 @@ void GuiSmokeTests::appliesWorkbookTheme()
     QVERIFY(darkSheet.contains(
         QStringLiteral("#2D6F9F")));
     QVERIFY(lightSheet.contains(
-        QStringLiteral("min-height: 36px")));
+        QStringLiteral("min-height: 28px")));
     QVERIFY(lightSheet.contains(
         QStringLiteral("QWidget#externalDecisionBar")));
     QVERIFY(lightSheet.contains(
@@ -1123,37 +1122,9 @@ void GuiSmokeTests::structuresCompetitionShellResponsively()
 
     auto* controller =
         window.findChild<ProjectController*>();
-    auto* pageHeader =
-        window.findChild<QWidget*>(
-            QStringLiteral("pageHeader"));
-    auto* projectTitle =
-        window.findChild<QLabel*>(
-            QStringLiteral(
-                "projectTitleLabel"));
-    auto* projectPath =
-        window.findChild<QLabel*>(
-            QStringLiteral(
-                "projectPathLabel"));
-    auto* fileState =
-        window.findChild<QLabel*>(
-            QStringLiteral(
-                "fileStateBadge"));
-    auto* syncState =
-        window.findChild<QLabel*>(
-            QStringLiteral(
-                "syncStateBadge"));
-    auto* generate =
-        window.findChild<QToolButton*>(
-            QStringLiteral(
-                "generateButton"));
-    auto* synchronize =
-        window.findChild<QToolButton*>(
-            QStringLiteral(
-                "synchronizeButton"));
-    auto* save =
-        window.findChild<QToolButton*>(
-            QStringLiteral(
-                "saveSyncButton"));
+    auto* search = window.findChild<QLineEdit*>("globalSearchEdit");
+    auto* results = window.findChild<QToolButton*>("resultsToggleButton");
+    QVERIFY(search && results);
     auto* editor =
         window.findChild<QSplitter*>(
             QStringLiteral(
@@ -1178,50 +1149,20 @@ void GuiSmokeTests::structuresCompetitionShellResponsively()
         window.findChild<QLineEdit*>(
             QStringLiteral(
                 "pageDescriptionEdit"));
-    QVERIFY(pageHeader != nullptr);
     QVERIFY(controller != nullptr);
-    QVERIFY(projectTitle != nullptr);
-    QVERIFY(projectPath != nullptr);
-    QVERIFY(fileState != nullptr);
-    QVERIFY(syncState != nullptr);
-    QVERIFY(generate != nullptr);
-    QVERIFY(synchronize == nullptr);
-    QVERIFY(save != nullptr);
     QVERIFY(editor != nullptr);
     QVERIFY(workspace != nullptr);
     QVERIFY(registers != nullptr);
     QVERIFY(fields != nullptr);
     QVERIFY(summary != nullptr);
     QVERIFY(pageDescription != nullptr);
-    const auto& density = WorkbenchTheme::metrics();
-    // QSS min-height excludes the border; verify the rendered control bounds.
-    QVERIFY(!generate->isVisible());
-    QVERIFY(save->height() >= density.primaryControlHeight);
-    for (auto* button : {save}) {
-        QVERIFY(button->height() >= button->minimumSizeHint().height());
-        QVERIFY(button->width() >= button->minimumSizeHint().width());
-        QVERIFY(pageHeader->rect().contains(QRect(button->mapTo(pageHeader, QPoint()), button->size())));
-    }
-    QCOMPARE(projectTitle->text(),
-             QStringLiteral("GUI Workspace"));
-    QVERIFY(projectPath->isVisible());
-    QVERIFY(syncState->isVisible());
-    QCOMPARE(fileState->text(),
-             QStringLiteral("Saved"));
-    QCOMPARE(fileState->property("state")
-                 .toString(),
-             QStringLiteral("saved"));
-    QVERIFY(!syncState->text().isEmpty());
+    QVERIFY(window.windowTitle().contains(QStringLiteral("GUI Workspace")));
+    QVERIFY(search->isVisibleTo(&window));
+    QVERIFY(!controller->isDirty());
+    QTRY_COMPARE(results->statusTip(), QStringLiteral("Synchronized · 1 output"));
     QCOMPARE(editor->orientation(),
              Qt::Horizontal);
     QVERIFY(pageDescription->isVisible());
-    for (QToolButton* action :
-         {save}) {
-        QVERIFY(action->width() >=
-                action->minimumWidth());
-        QVERIFY(action->width() >=
-                action->sizeHint().width());
-    }
 
     Q_EMIT registers->clicked(
         registers->model()->index(0, 5));
@@ -1241,12 +1182,7 @@ void GuiSmokeTests::structuresCompetitionShellResponsively()
         Qt::Vertical, 2000);
     QCOMPARE(window.size(),
              QSize(960, 720));
-    QVERIFY(!projectPath->isVisible());
     QVERIFY(!pageDescription->isVisible());
-    QVERIFY(!fileState->isVisible());
-    QVERIFY(syncState->isVisible());
-    QVERIFY(!generate->isVisible());
-    QVERIFY(save->isVisible());
     QVERIFY(summary->isVisible());
     QTRY_COMPARE_WITH_TIMEOUT(editor->sizes()[0], 0, 2000);
     const QList<int> workspaceSizes =
@@ -1259,15 +1195,6 @@ void GuiSmokeTests::structuresCompetitionShellResponsively()
     QVERIFY(workspaceSizes[1] >= 360);
     QCOMPARE(editorSizes[0], 0);
     QVERIFY(editorSizes[1] >= 300);
-    for (QWidget* action :
-         {static_cast<QWidget*>(save)}) {
-        const QRect actionRect(
-            action->mapTo(pageHeader,
-                          QPoint(0, 0)),
-            action->size());
-        QVERIFY(pageHeader->rect().contains(
-            actionRect));
-    }
     QVERIFY(controller->editWorkspace(
         QStringLiteral(
             "Test compact dirty state"),
@@ -1280,32 +1207,9 @@ void GuiSmokeTests::structuresCompetitionShellResponsively()
                     "Unsaved compact state";
             }
         }));
-    QTRY_COMPARE_WITH_TIMEOUT(
-        fileState->property("state")
-            .toString(),
-        QStringLiteral("dirty"),
-        2000);
-    QVERIFY(fileState->text().startsWith(
-        QStringLiteral("Dirty · ")));
-    const QRect fileStateRect(
-        syncState->mapTo(pageHeader,
-                         QPoint(0, 0)),
-        syncState->size());
-    for (QWidget* action :
-         {static_cast<QWidget*>(save)}) {
-        const QRect actionRect(
-            action->mapTo(pageHeader,
-                          QPoint(0, 0)),
-            action->size());
-        QVERIFY(!fileStateRect.intersects(
-            actionRect));
-    }
+    QTRY_VERIFY(results->statusTip().startsWith(QStringLiteral("Unsaved")));
     controller->undo();
-    QTRY_COMPARE_WITH_TIMEOUT(
-        fileState->property("state")
-            .toString(),
-        QStringLiteral("saved"),
-        2000);
+    QTRY_COMPARE(results->statusTip(), QStringLiteral("Synchronized · 1 output"));
 
     makeGeneratedFilesWritable(
         directory.path());
@@ -1880,28 +1784,6 @@ void GuiSmokeTests::startsWithCleanNoProjectState()
     auto* save =
         window.findChild<QAction*>(
             QStringLiteral("saveSyncAction"));
-    auto* syncState =
-        window.findChild<QLabel*>(
-            QStringLiteral("syncStateBadge"));
-    auto* emptyState =
-        window.findChild<QWidget*>(
-            QStringLiteral("registerEmptyState"));
-    auto* emptyTitle =
-        window.findChild<QLabel*>(
-            QStringLiteral("registerEmptyTitle"));
-    auto* emptyHint =
-        window.findChild<QLabel*>(
-            QStringLiteral(
-                "registerEmptyHint"));
-    auto* emptyPrimary =
-        window.findChild<QPushButton*>(
-            QStringLiteral("registerEmptyPrimaryButton"));
-    auto* emptySecondary =
-        window.findChild<QPushButton*>(
-            QStringLiteral("registerEmptySecondaryButton"));
-    auto* emptyTertiary =
-        window.findChild<QPushButton*>(
-            QStringLiteral("registerEmptyTertiaryButton"));
     QVERIFY(hierarchy != nullptr);
     QVERIFY(registers != nullptr);
     QVERIFY(fields != nullptr);
@@ -1912,13 +1794,6 @@ void GuiSmokeTests::startsWithCleanNoProjectState()
     QVERIFY(pageBase != nullptr);
     QVERIFY(blockBase != nullptr);
     QVERIFY(save != nullptr);
-    QVERIFY(syncState != nullptr);
-    QVERIFY(emptyState != nullptr);
-    QVERIFY(emptyTitle != nullptr);
-    QVERIFY(emptyHint != nullptr);
-    QVERIFY(emptyPrimary != nullptr);
-    QVERIFY(emptySecondary != nullptr);
-    QVERIFY(emptyTertiary != nullptr);
 
     QCOMPARE(hierarchy->model()->rowCount(), 0);
     QCOMPARE(registers->model()->rowCount(), 0);
@@ -1930,20 +1805,7 @@ void GuiSmokeTests::startsWithCleanNoProjectState()
     QVERIFY(!pageBase->isEnabled());
     QVERIFY(!blockBase->isEnabled());
     QVERIFY(!save->isEnabled());
-    QCOMPARE(syncState->text(),
-             QStringLiteral("No project"));
-    QVERIFY(emptyState->isVisible());
-    QCOMPARE(emptyTitle->text(),
-             QStringLiteral("Open a register-map project"));
-    QVERIFY(!emptyPrimary->isVisible());
-    QVERIFY(!emptySecondary->isVisible());
-    QVERIFY(!emptyTertiary->isVisible());
-    QVERIFY(emptyHint->text().contains(QStringLiteral("toolbar")));
-    QVERIFY(
-        emptyHint->text()
-            .contains(
-                QStringLiteral(
-                    "drop one")));
+    QVERIFY(!window.findChild<QWidget*>(QStringLiteral("registerEmptyState")));
     QVERIFY(window.statusBar()->currentMessage().contains(
         QStringLiteral("Open a .regmap.yaml project")));
 
@@ -1955,12 +1817,10 @@ void GuiSmokeTests::startsWithCleanNoProjectState()
     QVERIFY(openProject->isEnabled());
     QCOMPARE(newProject->shortcut(), QKeySequence(QKeySequence::New));
     QCOMPARE(openProject->shortcut(), QKeySequence(QKeySequence::Open));
-    bool fileMenuRetainsActions = false;
     for (auto* menu : window.findChildren<QMenu*>()) {
-        fileMenuRetainsActions |= menu->actions().contains(newProject)
-            && menu->actions().contains(openProject);
+        QVERIFY(!menu->actions().contains(newProject));
+        QVERIFY(!menu->actions().contains(openProject));
     }
-    QVERIFY(fileMenuRetainsActions);
 
     const auto output = qEnvironmentVariable("REGMAP_UI_ARTIFACT_DIR");
     if (!output.isEmpty()) QVERIFY(QDir().mkpath(output));
@@ -1969,16 +1829,6 @@ void GuiSmokeTests::startsWithCleanNoProjectState()
         QTest::qWait(30);
         QCOMPARE(window.size(), size);
         QCOMPARE(window.font().pointSizeF(), 10.0);
-        QVERIFY(emptyState->isVisible());
-        for (auto* button : {emptyPrimary, emptySecondary, emptyTertiary})
-            QVERIFY(!button->isVisible());
-        for (auto* label : {emptyTitle, emptyHint}) {
-            QCOMPARE(label->font().pointSizeF(), 10.0);
-            QVERIFY(emptyState->rect().contains(QRect(label->mapTo(emptyState, QPoint()), label->size())));
-            QVERIFY(label->height() >= label->fontMetrics().height());
-            if (label->hasHeightForWidth())
-                QVERIFY(label->height() >= label->heightForWidth(label->width()));
-        }
         for (auto* action : {newProject, openProject}) {
             int visibleButtons = 0;
             for (auto* button : window.findChildren<QAbstractButton*>()) {
@@ -2008,12 +1858,27 @@ void GuiSmokeTests::startsWithCleanNoProjectState()
 
 void GuiSmokeTests::createsWorkbenchFirstProject()
 {
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, true);
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
     const QString manifestPath = directory.filePath(QStringLiteral("new-device.regmap.yaml"));
-    ProjectController controller;
-
-    QVERIFY(controller.createProject(manifestPath));
+    MainWindow window;
+    window.show();
+    auto* create = window.findChild<QToolButton*>("newProjectButton");
+    auto* project = window.findChild<ProjectController*>();
+    QVERIFY(create && create->isVisible() && project);
+    bool pickerSeen = false;
+    QTimer::singleShot(0, &window, [&] {
+        auto* picker = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
+        if (!picker) return;
+        pickerSeen = true;
+        picker->setDirectory(directory.path());
+        picker->selectFile(manifestPath);
+        QMetaObject::invokeMethod(picker, "accept", Qt::DirectConnection);
+    });
+    QTest::mouseClick(create, Qt::LeftButton);
+    QVERIFY(pickerSeen);
+    auto& controller = *project;
     QTRY_VERIFY_WITH_TIMEOUT(!controller.generationPending(), 30000);
     QVERIFY(controller.workspace() != nullptr);
     QCOMPARE(controller.workspace()->name, std::string("new-device"));
@@ -3505,11 +3370,6 @@ void GuiSmokeTests::navigatesHierarchyAndOpensFieldsExplicitly()
     auto* hierarchyTitle = window.findChild<QLabel*>(QStringLiteral("hierarchyTitle"));
     auto* hierarchyAdd =
         window.findChild<QPushButton*>(QStringLiteral("hierarchyAddButton"));
-    auto* toolbar = window.findChild<QToolBar*>(QStringLiteral("projectToolBar"));
-    auto* openXlsxButton =
-        window.findChild<QToolButton*>(
-            QStringLiteral(
-                "openXlsxButton"));
     auto* activeContext =
         window.findChild<QLabel*>(
             QStringLiteral("activeContextLabel"));
@@ -3521,61 +3381,11 @@ void GuiSmokeTests::navigatesHierarchyAndOpensFieldsExplicitly()
     QVERIFY(closeFields != nullptr);
     QVERIFY(hierarchyTitle != nullptr);
     QVERIFY(hierarchyAdd != nullptr);
-    QVERIFY(toolbar != nullptr);
-    QVERIFY(openXlsxButton != nullptr);
     QVERIFY(activeContext != nullptr);
     QVERIFY(hierarchy->isHeaderHidden());
     QCOMPARE(hierarchyTitle->text(), QStringLiteral("Workspace"));
     QVERIFY(hierarchyAdd->isVisible());
     QVERIFY(hierarchyTitle->geometry().right() < hierarchyAdd->geometry().left());
-
-    QStringList toolbarCommands;
-    for (QAction* action : toolbar->actions()) {
-        if (!action->isSeparator() && !action->text().isEmpty()) {
-            toolbarCommands.push_back(action->text());
-        }
-    }
-    QCOMPARE(toolbarCommands.size(), 2);
-    QVERIFY(std::ranges::any_of(toolbarCommands,
-                               [](const QString& text) { return text.startsWith("New Project"); }));
-    QVERIFY(std::ranges::any_of(toolbarCommands,
-                               [](const QString& text) { return text.startsWith("Open Project"); }));
-    QVERIFY(!toolbarCommands.contains(
-        QStringLiteral("Save")));
-    auto* saveSyncButton =
-        window.findChild<QToolButton*>(
-            QStringLiteral(
-                "saveSyncButton"));
-    auto* generateButton =
-        window.findChild<QToolButton*>(
-            QStringLiteral(
-                "generateButton"));
-    auto* synchronizeButton =
-        window.findChild<QToolButton*>(
-            QStringLiteral(
-                "synchronizeButton"));
-    QVERIFY(saveSyncButton != nullptr);
-    QVERIFY(generateButton != nullptr);
-    QVERIFY(synchronizeButton == nullptr);
-    QVERIFY(saveSyncButton->isVisible());
-    QCOMPARE(saveSyncButton->text(),
-             QStringLiteral("Save"));
-    QVERIFY(openXlsxButton->isVisible());
-    QCOMPARE(
-        openXlsxButton->text(),
-        QStringLiteral("XLSX"));
-    QCOMPARE(
-        openXlsxButton->accessibleName(),
-        QStringLiteral("Open XLSX"));
-    QVERIFY(std::ranges::none_of(toolbarCommands,
-                                [](const QString& text) {
-                                    return text.contains("Undo") || text.contains("Redo") ||
-                                           text.contains("Add Page") ||
-                                           text.contains("Register Block") ||
-                                           text.contains("Delete Selected") ||
-                                           text.contains("Open Source") ||
-                                           text.contains("Reload");
-                                }));
 
     QModelIndex root = hierarchy->model()->index(0, 0);
     QModelIndex page = hierarchy->model()->index(0, 0, root);
@@ -5791,9 +5601,7 @@ void GuiSmokeTests::protectsWorkbenchAndCliProjectChanges()
             QStringLiteral(
                 "saveSyncAction"));
     auto* syncState =
-        window.findChild<QLabel*>(
-            QStringLiteral(
-                "syncStateBadge"));
+        window.findChild<QToolButton*>("resultsToggleButton");
     QVERIFY(controller != nullptr);
     QVERIFY(hierarchy != nullptr);
     QVERIFY(registers != nullptr);
@@ -6043,7 +5851,7 @@ void GuiSmokeTests::protectsWorkbenchAndCliProjectChanges()
         std::string(
             "External While Dirty"));
     QTRY_VERIFY_WITH_TIMEOUT(
-        syncState->text().contains(
+        syncState->statusTip().contains(
             QStringLiteral(
                 "Disk changed")),
         2000);
@@ -6613,7 +6421,7 @@ void GuiSmokeTests::protectsUnsavedChangesWhenClosing()
 
     auto* controller = window.findChild<ProjectController*>();
     auto* state =
-        window.findChild<QLabel*>(QStringLiteral("syncStateBadge"));
+        window.findChild<QToolButton*>("resultsToggleButton");
     QVERIFY(controller != nullptr);
     QVERIFY(state != nullptr);
     QVERIFY(controller->editWorkspace(
@@ -6700,7 +6508,7 @@ void GuiSmokeTests::protectsUnsavedChangesWhenClosing()
     QVERIFY(controller->isDirty());
     QTRY_VERIFY_WITH_TIMEOUT(controller->hasProjectErrors(), 2000);
     QTRY_VERIFY_WITH_TIMEOUT(
-        state->text().startsWith(QStringLiteral("Blocked")), 2000);
+        state->statusTip().startsWith(QStringLiteral("Blocked")), 2000);
     QVERIFY(window.statusBar()->currentMessage().contains(
         QStringLiteral("Workbench edits remain unsaved")));
 
@@ -6752,14 +6560,8 @@ void GuiSmokeTests::confirmsUnsavedChangesBeforeReplacingProject()
 
     auto* controller = window.findChild<ProjectController*>();
     QVERIFY(controller != nullptr);
-    QAction* openProject = nullptr;
-    for (auto* action : window.findChildren<QAction*>()) {
-        if (action->text().startsWith(QStringLiteral("Open Project"))) {
-            openProject = action;
-            break;
-        }
-    }
-    QVERIFY(openProject != nullptr);
+    auto* openProject = window.findChild<QToolButton*>("openProjectButton");
+    QVERIFY(openProject && openProject->isVisibleTo(&window));
     QVERIFY(controller->editWorkspace(
         QStringLiteral("Unsaved replacement edit"),
         [](regmap::Workspace& workspace) {
@@ -6830,7 +6632,7 @@ void GuiSmokeTests::confirmsUnsavedChangesBeforeReplacingProject()
                 QVERIFY(QMetaObject::invokeMethod(
                     picker, "accept", Qt::DirectConnection));
             });
-            openProject->trigger();
+            QTest::mouseClick(openProject, Qt::LeftButton);
             return result;
         };
 
@@ -7332,7 +7134,7 @@ void GuiSmokeTests::opensAndCleansRecentProjectsSafely()
         root.filePath(QStringLiteral("recent")));
 }
 
-void GuiSmokeTests::reopensRecentProjectFromEmptyState()
+void GuiSmokeTests::reopensRecentProjectFromMenu()
 {
     constexpr auto settingsKey = "projects/recent";
     SettingsScope settingsScope(
@@ -7375,49 +7177,18 @@ void GuiSmokeTests::reopensRecentProjectFromEmptyState()
 
         auto* controller =
             window.findChild<ProjectController*>();
-        auto* emptyState =
-            window.findChild<QWidget*>(
-                QStringLiteral("registerEmptyState"));
-        auto* emptyTitle =
-            window.findChild<QLabel*>(
-                QStringLiteral("registerEmptyTitle"));
-        auto* primary =
-            window.findChild<QPushButton*>(
-                QStringLiteral("registerEmptyPrimaryButton"));
-        auto* secondary =
-            window.findChild<QPushButton*>(
-                QStringLiteral("registerEmptySecondaryButton"));
-        auto* tertiary =
-            window.findChild<QPushButton*>(
-                QStringLiteral("registerEmptyTertiaryButton"));
-        QVERIFY(controller != nullptr);
-        QVERIFY(emptyState != nullptr);
-        QVERIFY(emptyTitle != nullptr);
-        QVERIFY(primary != nullptr);
-        QVERIFY(secondary != nullptr);
-        QVERIFY(tertiary != nullptr);
-        QVERIFY(emptyState->isVisible());
-        QCOMPARE(
-            emptyTitle->text(),
-            QStringLiteral("Continue a register-map project"));
-        QCOMPARE(
-            primary->text(),
-            QStringLiteral("Reopen recent.regmap.yaml"));
-        QCOMPARE(
-            primary->toolTip(),
-            QDir::toNativeSeparators(normalizedRecent));
-        QVERIFY(primary->isVisible());
-        QVERIFY(!secondary->isVisible());
-        QVERIFY(!tertiary->isVisible());
-
-        QTest::mouseClick(primary, Qt::LeftButton);
+        auto* menu = window.findChild<QMenu*>("recentProjectsMenu");
+        QVERIFY(menu && controller);
+        QAction* reopen = nullptr;
+        for (auto* action : menu->actions())
+            if (action->data().toString() == normalizedRecent) reopen = action;
+        QVERIFY(reopen && reopen->isEnabled());
+        reopen->trigger();
         QTRY_COMPARE_WITH_TIMEOUT(
             controller->manifestPath(),
             std::filesystem::path(
                 recentManifest.toStdWString()),
             3000);
-        QTRY_VERIFY_WITH_TIMEOUT(
-            !emptyState->isVisible(), 2000);
     }
 
     settings.setValue(
@@ -7430,28 +7201,10 @@ void GuiSmokeTests::reopensRecentProjectFromEmptyState()
         window.show();
         QTest::qWait(50);
 
-        auto* emptyState =
-            window.findChild<QWidget*>(
-                QStringLiteral("registerEmptyState"));
-        auto* emptyTitle =
-            window.findChild<QLabel*>(
-                QStringLiteral("registerEmptyTitle"));
-        auto* primary =
-            window.findChild<QPushButton*>(
-                QStringLiteral("registerEmptyPrimaryButton"));
-        auto* secondary =
-            window.findChild<QPushButton*>(
-                QStringLiteral("registerEmptySecondaryButton"));
-        auto* tertiary =
-            window.findChild<QPushButton*>(
-                QStringLiteral("registerEmptyTertiaryButton"));
-        QVERIFY(emptyState != nullptr);
-        QVERIFY(emptyTitle != nullptr);
-        QVERIFY(primary != nullptr);
-        QVERIFY(secondary != nullptr);
-        QVERIFY(tertiary != nullptr);
-        QCOMPARE(primary->text(),
-                 QStringLiteral("Reopen race.regmap.yaml"));
+        auto* menu = window.findChild<QMenu*>("recentProjectsMenu");
+        QVERIFY(menu);
+        auto* reopen = menu->findChild<QAction*>("recentProjectAction");
+        QVERIFY(reopen && reopen->data().toString() == normalizedRace);
         QVERIFY(QFile::remove(raceManifest));
 
         bool missingDialogSeen = false;
@@ -7466,16 +7219,9 @@ void GuiSmokeTests::reopensRecentProjectFromEmptyState()
                 dialog->button(QMessageBox::Ok),
                 Qt::LeftButton);
         });
-        QTest::mouseClick(primary, Qt::LeftButton);
+        reopen->trigger();
         QVERIFY(missingDialogSeen);
-        QTRY_COMPARE_WITH_TIMEOUT(
-            emptyTitle->text(),
-            QStringLiteral("Open a register-map project"),
-            2000);
-        QVERIFY(!primary->isVisible());
-        QVERIFY(!secondary->isVisible());
-        QVERIFY(!tertiary->isVisible());
-        QVERIFY(emptyState->isVisible());
+        QTRY_VERIFY(menu->findChild<QAction*>("recentProjectAction") == nullptr);
         settings.sync();
         QVERIFY(settings
                     .value(QString::fromLatin1(settingsKey))
@@ -14348,7 +14094,7 @@ void GuiSmokeTests::opensRegisterChoiceEditorsFromKeyboard()
     makeGeneratedFilesWritable(directory.path());
 }
 
-void GuiSmokeTests::searchesTopLevelTagFilterExactly()
+void GuiSmokeTests::searchesTagFilterMenuExactly()
 {
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
@@ -14399,8 +14145,12 @@ void GuiSmokeTests::searchesTopLevelTagFilterExactly()
     QCOMPARE(registers->model()->rowCount(),
              3);
 
+    auto* menu = window.findChild<QMenu*>("registerTagFilterMenu");
+    QVERIFY(menu);
     const auto enterText =
-        [editor](const QString& text) {
+        [editor, menu, &window](const QString& text) {
+            if (!menu->isVisible()) menu->popup(window.mapToGlobal(QPoint(100, 100)));
+            QTRY_VERIFY(editor->isVisible());
             QTest::mouseClick(
                 editor,
                 Qt::LeftButton,
@@ -15659,12 +15409,6 @@ void GuiSmokeTests::keepsNewRegisterVisibleUnderActiveTagFilter()
             .contains(
                 QStringLiteral(
                     "Filtered by Tag \"existing\"")));
-    QVERIFY(
-        window.statusBar()
-            ->currentMessage()
-            .contains(
-                QStringLiteral(
-                    "1 shown / 2 total")));
     QCOMPARE(
         registers->model()->index(0, 0).data().toString(),
         QStringLiteral("STATUS"));
@@ -15751,40 +15495,9 @@ void GuiSmokeTests::keepsZeroMatchTagFilterThroughUndoAndRedo()
     auto* tagFilter =
         window.findChild<QComboBox*>(
             QStringLiteral("tagFilter"));
-    auto* clearFilter =
-        window.findChild<QToolButton*>(
-            QStringLiteral("clearTagFilterButton"));
-    auto* emptyState =
-        window.findChild<QWidget*>(
-            QStringLiteral("registerEmptyState"));
-    auto* emptyTitle =
-        window.findChild<QLabel*>(
-            QStringLiteral("registerEmptyTitle"));
-    auto* emptyHint =
-        window.findChild<QLabel*>(
-            QStringLiteral(
-                "registerEmptyHint"));
-    auto* emptyPrimary =
-        window.findChild<QPushButton*>(
-            QStringLiteral(
-                "registerEmptyPrimaryButton"));
-    auto* emptySecondary =
-        window.findChild<QPushButton*>(
-            QStringLiteral(
-                "registerEmptySecondaryButton"));
-    auto* count =
-        window.findChild<QLabel*>(
-            QStringLiteral("registerCountLabel"));
     QVERIFY(controller != nullptr);
     QVERIFY(registers != nullptr);
     QVERIFY(tagFilter != nullptr);
-    QVERIFY(clearFilter != nullptr);
-    QVERIFY(emptyState != nullptr);
-    QVERIFY(emptyTitle != nullptr);
-    QVERIFY(emptyHint != nullptr);
-    QVERIFY(emptyPrimary != nullptr);
-    QVERIFY(emptySecondary != nullptr);
-    QVERIFY(count != nullptr);
 
     const int existingFilter =
         tagFilter->findText(QStringLiteral("existing"));
@@ -15822,36 +15535,9 @@ void GuiSmokeTests::keepsZeroMatchTagFilterThroughUndoAndRedo()
         QStringLiteral("No Registers currently use")));
     QVERIFY(tagFilter->toolTip().contains(
         QStringLiteral("Undo")));
-    QVERIFY(clearFilter->isVisible());
-    QVERIFY(emptyState->isVisible());
-    QCOMPARE(
-        emptyTitle->text(),
-        QStringLiteral(
-            "No Registers match this Tag"));
-    QCOMPARE(
-        count->text(),
-        QStringLiteral("0 shown / 2 total"));
-    QVERIFY(
-        emptyHint->text().contains(
-            QStringLiteral(
-                "inherit this Tag")));
-    QVERIFY(
-        emptyPrimary->text().contains(
-            QStringLiteral(
-                "Add Register")));
-    QVERIFY(
-        emptyPrimary->text().contains(
-            QStringLiteral(
-                "existing")));
-    QVERIFY(
-        emptySecondary->isVisible());
-    QCOMPARE(
-        emptySecondary->text(),
-        QStringLiteral(
-            "Clear Filter"));
     QCOMPARE(controller->undoDepth(), undoDepth + 1);
 
-    emptyPrimary->click();
+    QTest::keyClick(registers, Qt::Key_Insert);
     QTRY_COMPARE_WITH_TIMEOUT(
         registers->model()->rowCount(),
         2,
@@ -15927,7 +15613,7 @@ void GuiSmokeTests::keepsZeroMatchTagFilterThroughUndoAndRedo()
     QVERIFY(tagFilter->toolTip().contains(
         QStringLiteral("No Registers currently use")));
 
-    emptySecondary->click();
+    tagFilter->setCurrentIndex(0);
     QTRY_COMPARE_WITH_TIMEOUT(
         registers->model()->rowCount(), 3, 2000);
     QCOMPARE(
@@ -15938,11 +15624,6 @@ void GuiSmokeTests::keepsZeroMatchTagFilterThroughUndoAndRedo()
         -1);
     QVERIFY(tagFilter->toolTip().contains(
         QStringLiteral("Show all Registers")));
-    QVERIFY(!clearFilter->isVisible());
-    QVERIFY(!emptyState->isVisible());
-    QCOMPARE(
-        count->text(),
-        QStringLiteral("2 Registers"));
 
     makeGeneratedFilesWritable(directory.path());
 }
@@ -16785,7 +16466,7 @@ void GuiSmokeTests::showsUnifiedSyncStateAndGeneratedResults()
     window.show();
     QTest::qWait(50);
 
-    auto* state = window.findChild<QLabel*>(QStringLiteral("syncStateBadge"));
+    auto* state = window.findChild<QToolButton*>("resultsToggleButton");
     auto* generated = window.findChild<QTableView*>(QStringLiteral("generatedView"));
     auto* problems =
         window.findChild<QTableView*>(
@@ -16797,10 +16478,6 @@ void GuiSmokeTests::showsUnifiedSyncStateAndGeneratedResults()
         window.findChild<QAction*>(
             QStringLiteral(
                 "openXlsxAction"));
-    auto* openXlsxButton =
-        window.findChild<QToolButton*>(
-            QStringLiteral(
-                "openXlsxButton"));
     auto* registers = window.findChild<QTableView*>(QStringLiteral("registerView"));
     auto* controller = window.findChild<ProjectController*>();
     auto* tabs = window.findChild<QTabWidget*>(QStringLiteral("resultTabs"));
@@ -16817,14 +16494,13 @@ void GuiSmokeTests::showsUnifiedSyncStateAndGeneratedResults()
     QVERIFY(retry != nullptr);
     QVERIFY(save != nullptr);
     QVERIFY(openXlsx != nullptr);
-    QVERIFY(openXlsxButton != nullptr);
     QVERIFY(registers != nullptr);
     QVERIFY(controller != nullptr);
     QVERIFY(tabs != nullptr);
     QVERIFY(resultsToggle != nullptr);
     QVERIFY(toggleResults != nullptr);
 
-    QTRY_VERIFY_WITH_TIMEOUT(state->text().startsWith(QStringLiteral("Synchronized")), 2000);
+    QTRY_VERIFY_WITH_TIMEOUT(state->statusTip().startsWith(QStringLiteral("Synchronized")), 2000);
     QCOMPARE(generated->model()->rowCount(), 1);
     QCOMPARE(generated->model()->columnCount(), 4);
     for (int row = 0; row < generated->model()->rowCount(); ++row) {
@@ -16882,10 +16558,6 @@ void GuiSmokeTests::showsUnifiedSyncStateAndGeneratedResults()
         openXlsx->text(),
         QStringLiteral(
             "Open XLSX"));
-    QCOMPARE(
-        openXlsxButton->property("state")
-            .toString(),
-        QStringLiteral("current"));
     QVERIFY(
         openXlsx->toolTip()
             .contains(
@@ -16895,7 +16567,7 @@ void GuiSmokeTests::showsUnifiedSyncStateAndGeneratedResults()
 
     QVERIFY(registers->model()->setData(registers->model()->index(0, 11),
                                         QStringLiteral("Edited status description.")));
-    QTRY_VERIFY_WITH_TIMEOUT(state->text().startsWith(QStringLiteral("Unsaved")), 2000);
+    QTRY_VERIFY_WITH_TIMEOUT(state->statusTip().startsWith(QStringLiteral("Unsaved")), 2000);
     QTRY_VERIFY_WITH_TIMEOUT(
         openXlsx->toolTip()
             .contains(
@@ -16906,13 +16578,8 @@ void GuiSmokeTests::showsUnifiedSyncStateAndGeneratedResults()
         openXlsx->text(),
         QStringLiteral(
             "Open Last Saved XLSX"));
-    QCOMPARE(
-        openXlsxButton->property("state")
-            .toString(),
-        QStringLiteral("stale"));
-    QVERIFY(openXlsxButton->isVisible());
     save->trigger();
-    QTRY_VERIFY_WITH_TIMEOUT(state->text().startsWith(QStringLiteral("Synchronized")), 4000);
+    QTRY_VERIFY_WITH_TIMEOUT(state->statusTip().startsWith(QStringLiteral("Synchronized")), 4000);
     QCOMPARE(generated->model()->rowCount(), 1);
     QTRY_VERIFY_WITH_TIMEOUT(
         openXlsx->toolTip()
@@ -16943,7 +16610,7 @@ void GuiSmokeTests::showsUnifiedSyncStateAndGeneratedResults()
     QTRY_VERIFY_WITH_TIMEOUT(controller->isDirty(), 2000);
     save->trigger();
     QTRY_VERIFY_WITH_TIMEOUT(
-        state->text().contains(QStringLiteral("output failed")), 4000);
+        state->statusTip().contains(QStringLiteral("output failed")), 4000);
     bool workbookFailed = false;
     QString workbookFailure;
     for (int row = 0; row < generated->model()->rowCount(); ++row) {
@@ -16968,10 +16635,6 @@ void GuiSmokeTests::showsUnifiedSyncStateAndGeneratedResults()
         openXlsx->text(),
         QStringLiteral(
             "Open Existing XLSX"));
-    QCOMPARE(
-        openXlsxButton->property("state")
-            .toString(),
-        QStringLiteral("stale"));
     QVERIFY(
         openXlsx->toolTip()
             .contains(
@@ -17029,16 +16692,12 @@ void GuiSmokeTests::showsUnifiedSyncStateAndGeneratedResults()
 
     QTest::mouseClick(retry, Qt::LeftButton);
     QTRY_VERIFY_WITH_TIMEOUT(
-        state->text().startsWith(QStringLiteral("Synchronized")), 4000);
+        state->statusTip().startsWith(QStringLiteral("Synchronized")), 4000);
     QTRY_VERIFY_WITH_TIMEOUT(retry->isHidden(), 2000);
     QCOMPARE(
         openXlsx->text(),
         QStringLiteral(
             "Open XLSX"));
-    QCOMPARE(
-        openXlsxButton->property("state")
-            .toString(),
-        QStringLiteral("current"));
     for (int row = 0; row < generated->model()->rowCount(); ++row) {
         QCOMPARE(generated->model()->index(row, 2).data().toString(),
                  QStringLiteral("Synchronized"));
@@ -18394,8 +18053,7 @@ void GuiSmokeTests::restoresGeneratedStateWhenUndoReturnsToSavedModel()
     QTest::qWait(50);
 
     auto* state =
-        window.findChild<QLabel*>(
-            QStringLiteral("syncStateBadge"));
+        window.findChild<QToolButton*>("resultsToggleButton");
     auto* generated =
         window.findChild<QTableView*>(
             QStringLiteral("generatedView"));
@@ -18434,7 +18092,7 @@ void GuiSmokeTests::restoresGeneratedStateWhenUndoReturnsToSavedModel()
         QStringLiteral("Unsaved generated-state edit.")));
     QTRY_VERIFY_WITH_TIMEOUT(controller->isDirty(), 2000);
     QTRY_VERIFY_WITH_TIMEOUT(
-        state->text().startsWith(QStringLiteral("Unsaved")),
+        state->statusTip().startsWith(QStringLiteral("Unsaved")),
         2000);
     QCOMPARE(controller->artifacts().size(), std::size_t{1});
     QCOMPARE(generated->model()->rowCount(), 1);
@@ -18454,10 +18112,10 @@ void GuiSmokeTests::restoresGeneratedStateWhenUndoReturnsToSavedModel()
     controller->undo();
     QTRY_VERIFY_WITH_TIMEOUT(!controller->isDirty(), 2000);
     QTRY_COMPARE_WITH_TIMEOUT(
-        state->text(),
+        state->statusTip(),
         QStringLiteral("Synchronized · 1 output"),
         2000);
-    QVERIFY(state->toolTip().contains(
+    QVERIFY(state->accessibleDescription().contains(
         QStringLiteral("Saved model restored")));
     QCOMPARE(controller->artifacts().size(), std::size_t{1});
     QCOMPARE(generated->model()->rowCount(), 1);
@@ -18476,7 +18134,7 @@ void GuiSmokeTests::restoresGeneratedStateWhenUndoReturnsToSavedModel()
     controller->redo();
     QTRY_VERIFY_WITH_TIMEOUT(controller->isDirty(), 2000);
     QTRY_VERIFY_WITH_TIMEOUT(
-        state->text().startsWith(QStringLiteral("Unsaved")),
+        state->statusTip().startsWith(QStringLiteral("Unsaved")),
         2000);
     for (int row = 0;
          row < generated->model()->rowCount(); ++row) {
@@ -18506,8 +18164,7 @@ void GuiSmokeTests::detectsExternallyChangedGeneratedOutputs()
     QTest::qWait(50);
 
     auto* state =
-        window.findChild<QLabel*>(
-            QStringLiteral("syncStateBadge"));
+        window.findChild<QToolButton*>("resultsToggleButton");
     auto* generated =
         window.findChild<QTableView*>(
             QStringLiteral("generatedView"));
@@ -18528,7 +18185,7 @@ void GuiSmokeTests::detectsExternallyChangedGeneratedOutputs()
     QTRY_COMPARE_WITH_TIMEOUT(
         generated->model()->rowCount(), 1, 2000);
     QTRY_VERIFY_WITH_TIMEOUT(
-        state->text().startsWith(
+        state->statusTip().startsWith(
             QStringLiteral("Synchronized")),
         2000);
 
@@ -18559,7 +18216,7 @@ void GuiSmokeTests::detectsExternallyChangedGeneratedOutputs()
     modifiedWorkbook.close();
 
     QTRY_VERIFY_WITH_TIMEOUT(
-        state->text().contains(
+        state->statusTip().contains(
             QStringLiteral("1 output needs regeneration")),
         5000);
     int workbookRow = -1;
@@ -18588,7 +18245,7 @@ void GuiSmokeTests::detectsExternallyChangedGeneratedOutputs()
 
     QTest::mouseClick(retry, Qt::LeftButton);
     QTRY_VERIFY_WITH_TIMEOUT(
-        state->text().startsWith(
+        state->statusTip().startsWith(
             QStringLiteral("Synchronized")),
         5000);
     QTRY_VERIFY_WITH_TIMEOUT(retry->isHidden(), 2000);
@@ -18613,7 +18270,7 @@ void GuiSmokeTests::detectsExternallyChangedGeneratedOutputs()
         QStringLiteral("Missing"), 5000);
     QTRY_VERIFY_WITH_TIMEOUT(retry->isVisible(), 2000);
     QTRY_VERIFY_WITH_TIMEOUT(
-        state->text().contains(
+        state->statusTip().contains(
             QStringLiteral("1 output needs regeneration")),
         2000);
     const QModelIndex missingIndex =
@@ -18715,7 +18372,7 @@ void GuiSmokeTests::searchesAndNavigatesProblems()
     auto* problemsSummary =
         window.findChild<QLabel*>(
             QStringLiteral("problemsSummaryLabel"));
-    auto* state = window.findChild<QLabel*>(QStringLiteral("syncStateBadge"));
+    auto* state = window.findChild<QToolButton*>("resultsToggleButton");
     auto* controller = window.findChild<ProjectController*>();
     QVERIFY(search != nullptr);
     QVERIFY(searchResult != nullptr);
@@ -18850,7 +18507,7 @@ void GuiSmokeTests::searchesAndNavigatesProblems()
     QCOMPARE(
         problemsSummary->property("state").toString(),
         QStringLiteral("error"));
-    QTRY_VERIFY_WITH_TIMEOUT(state->text().startsWith(QStringLiteral("Blocked")), 2000);
+    QTRY_VERIFY_WITH_TIMEOUT(state->statusTip().startsWith(QStringLiteral("Blocked")), 2000);
 
     int problemRow = -1;
     QString targetId;
@@ -20288,7 +19945,7 @@ void GuiSmokeTests::preservesNavigatedObjectCommandContext()
     auto* neutralControl =
         window.findChild<QToolButton*>(
             QStringLiteral(
-                "saveSyncButton"));
+                "openProjectButton"));
     auto* activeContext =
         window.findChild<QLabel*>(
             QStringLiteral(
@@ -25532,32 +25189,14 @@ void GuiSmokeTests::createsFirstRegisterWithOneAction()
             QStringLiteral("registerView"));
     auto* controller =
         window.findChild<ProjectController*>();
-    auto* emptyState =
-        window.findChild<QWidget*>(
-            QStringLiteral("registerEmptyState"));
-    auto* emptyTitle =
-        window.findChild<QLabel*>(
-            QStringLiteral("registerEmptyTitle"));
-    auto* emptyPrimary =
-        window.findChild<QPushButton*>(
-            QStringLiteral("registerEmptyPrimaryButton"));
     QVERIFY(add != nullptr);
     QVERIFY(registers != nullptr);
     QVERIFY(controller != nullptr);
-    QVERIFY(emptyState != nullptr);
-    QVERIFY(emptyTitle != nullptr);
-    QVERIFY(emptyPrimary != nullptr);
     QCOMPARE(add->text(), QStringLiteral("+"));
     QCOMPARE(add->accessibleName(),
              QStringLiteral("Create First Register"));
     QCOMPARE(registers->model()->rowCount(), 1);
-    QVERIFY(emptyState->isVisible());
-    QCOMPARE(emptyTitle->text(),
-             QStringLiteral("Create the first Register"));
-    QCOMPARE(emptyPrimary->text(),
-             QStringLiteral("Create First Register"));
-
-    emptyPrimary->click();
+    QTest::mouseClick(add, Qt::LeftButton);
     QTRY_VERIFY_WITH_TIMEOUT(
         controller->workspace() != nullptr &&
             controller->workspace()->addressSpaces.size() == 1 &&
@@ -25569,7 +25208,6 @@ void GuiSmokeTests::createsFirstRegisterWithOneAction()
         2000);
     QTRY_COMPARE_WITH_TIMEOUT(
         registers->model()->rowCount(), 2, 2000);
-    QVERIFY(!emptyState->isVisible());
     QCOMPARE(
         controller->workspace()
             ->addressSpaces.front()
@@ -25619,18 +25257,7 @@ void GuiSmokeTests::guidesEmptyPageAndBlock()
     auto* registers =
         window.findChild<QTableView*>(
             QStringLiteral("registerView"));
-    auto* emptyState =
-        window.findChild<QWidget*>(
-            QStringLiteral("registerEmptyState"));
-    auto* emptyTitle =
-        window.findChild<QLabel*>(
-            QStringLiteral("registerEmptyTitle"));
-    auto* emptyPrimary =
-        window.findChild<QPushButton*>(
-            QStringLiteral("registerEmptyPrimaryButton"));
-    auto* count =
-        window.findChild<QLabel*>(
-            QStringLiteral("registerCountLabel"));
+    auto* add = window.findChild<QPushButton*>("hierarchyAddButton");
     auto* pageBase =
         window.findChild<QLineEdit*>(
             QStringLiteral("pageBaseEdit"));
@@ -25650,10 +25277,7 @@ void GuiSmokeTests::guidesEmptyPageAndBlock()
     QVERIFY(controller != nullptr);
     QVERIFY(hierarchy != nullptr);
     QVERIFY(registers != nullptr);
-    QVERIFY(emptyState != nullptr);
-    QVERIFY(emptyTitle != nullptr);
-    QVERIFY(emptyPrimary != nullptr);
-    QVERIFY(count != nullptr);
+    QVERIFY(add);
     QVERIFY(pageBase != nullptr);
     QVERIFY(pageWidth != nullptr);
     QVERIFY(blockBase != nullptr);
@@ -25687,19 +25311,8 @@ void GuiSmokeTests::guidesEmptyPageAndBlock()
             QStringLiteral("space-main"));
     QVERIFY(page.isValid());
     hierarchy->setCurrentIndex(page);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        emptyState->isVisible(), 2000);
-    QTRY_COMPARE_WITH_TIMEOUT(
-        emptyTitle->text(),
-        QStringLiteral(
-            "This Page has no Blocks"),
-        2000);
-    QCOMPARE(emptyPrimary->text(),
-             QStringLiteral("Add Block"));
-    QCOMPARE(count->text(),
-             QStringLiteral("0 Registers"));
-
-    emptyPrimary->click();
+    QTRY_COMPARE(add->accessibleName(), QStringLiteral("Add Register Block"));
+    QTest::mouseClick(add, Qt::LeftButton);
     QTRY_COMPARE_WITH_TIMEOUT(
         controller->workspace()
             ->addressSpaces.front()
@@ -25725,16 +25338,6 @@ void GuiSmokeTests::guidesEmptyPageAndBlock()
             blockBase->isReadOnly() &&
             blockSize->isReadOnly(),
         2000);
-    QTRY_COMPARE_WITH_TIMEOUT(
-        emptyTitle->text(),
-        QStringLiteral(
-            "Open a Block to add Registers"),
-        2000);
-    QVERIFY(
-        emptyPrimary->text()
-            .startsWith(
-                QStringLiteral(
-                    "Open Block ")));
     QCOMPARE(
         registers->model()
             ->rowCount(),
@@ -25763,7 +25366,8 @@ void GuiSmokeTests::guidesEmptyPageAndBlock()
                 QStringLiteral(
                     "Select a Register Block")));
 
-    emptyPrimary->click();
+    const auto blockId = QString::fromStdString(controller->workspace()->addressSpaces.front().blocks.front().id);
+    hierarchy->setCurrentIndex(hierarchyIndexByObjectId(hierarchy->model(), blockId));
     QTRY_COMPARE_WITH_TIMEOUT(
         hierarchy->currentIndex()
             .data(
@@ -25781,27 +25385,15 @@ void GuiSmokeTests::guidesEmptyPageAndBlock()
             !blockBase->isReadOnly() &&
             !blockSize->isReadOnly(),
         2000);
-    QTRY_COMPARE_WITH_TIMEOUT(
-        emptyTitle->text(),
-        QStringLiteral(
-            "This Block has no Registers"),
-        2000);
-    QCOMPARE(emptyPrimary->text(),
-             QStringLiteral("Add Register"));
-
-    emptyPrimary->click();
+    QTRY_COMPARE(add->accessibleName(), QStringLiteral("Add Register"));
+    QTest::mouseClick(add, Qt::LeftButton);
     QTRY_COMPARE_WITH_TIMEOUT(
         controller->workspace()
             ->addressSpaces.front()
             .blocks.front()
             .registers.size(),
         std::size_t{1}, 2000);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        !emptyState->isVisible(), 2000);
-    QTRY_COMPARE_WITH_TIMEOUT(
-        count->text(),
-        QStringLiteral("1 Register"),
-        2000);
+    QTRY_COMPARE(registers->model()->rowCount(), 2);
     if (auto* editor =
             registers
                 ->findChild<
@@ -25903,10 +25495,6 @@ void GuiSmokeTests::batchEditsAndCopiesCompleteRanges()
         window.findChild<QTableView*>(QStringLiteral("fieldView"));
     auto* batchAction =
         window.findChild<QAction*>(QStringLiteral("batchEditRegistersAction"));
-    auto* registerBatchButton =
-        window.findChild<QToolButton*>(
-            QStringLiteral(
-                "registerBatchEditButton"));
     auto* fieldBatchButton =
         window.findChild<QToolButton*>(
             QStringLiteral(
@@ -25919,7 +25507,6 @@ void GuiSmokeTests::batchEditsAndCopiesCompleteRanges()
     QVERIFY(registers != nullptr);
     QVERIFY(fields != nullptr);
     QVERIFY(batchAction != nullptr);
-    QVERIFY(registerBatchButton != nullptr);
     QVERIFY(fieldBatchButton != nullptr);
     QVERIFY(copyRangeAction != nullptr);
     QVERIFY(pasteRangeAction != nullptr);
@@ -25934,14 +25521,6 @@ void GuiSmokeTests::batchEditsAndCopiesCompleteRanges()
     registers->setFocus(
         Qt::OtherFocusReason);
     QTRY_VERIFY_WITH_TIMEOUT(batchAction->isEnabled(), 2000);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        registerBatchButton
-            ->isVisible(),
-        2000);
-    QCOMPARE(
-        registerBatchButton->text(),
-        QStringLiteral(
-            "Batch Edit (2)"));
     QTRY_VERIFY_WITH_TIMEOUT(
         copyRangeAction->text().contains(
             QStringLiteral(
@@ -26016,7 +25595,7 @@ void GuiSmokeTests::batchEditsAndCopiesCompleteRanges()
         WorkbenchControls::standardButton(buttons, QDialogButtonBox::Ok)
             ->click();
     });
-    registerBatchButton->click();
+    batchAction->trigger();
     QVERIFY(batchDialogHandled);
     QTRY_COMPARE_WITH_TIMEOUT(
         controller->undoDepth(), batchUndoDepth + 1, 2000);
@@ -27351,10 +26930,6 @@ void GuiSmokeTests::reportsBatchEditsHiddenByActiveTagFilter()
     auto* tagFilter =
         window.findChild<QComboBox*>(
             QStringLiteral("tagFilter"));
-    auto* emptyState =
-        window.findChild<QWidget*>(
-            QStringLiteral(
-                "registerEmptyState"));
     auto* batch =
         window.findChild<QAction*>(
             QStringLiteral(
@@ -27362,7 +26937,6 @@ void GuiSmokeTests::reportsBatchEditsHiddenByActiveTagFilter()
     QVERIFY(controller != nullptr);
     QVERIFY(registers != nullptr);
     QVERIFY(tagFilter != nullptr);
-    QVERIFY(emptyState != nullptr);
     QVERIFY(batch != nullptr);
 
     QVERIFY(controller->editWorkspace(
@@ -27451,8 +27025,7 @@ void GuiSmokeTests::reportsBatchEditsHiddenByActiveTagFilter()
         });
     batch->trigger();
     QVERIFY(dialogHandled);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        emptyState->isVisible(), 2000);
+    QTRY_COMPARE(registers->model()->rowCount(), 1);
     QCOMPARE(
         tagFilter->currentText(),
         QStringLiteral("existing"));
@@ -27476,7 +27049,6 @@ void GuiSmokeTests::reportsBatchEditsHiddenByActiveTagFilter()
     QTRY_COMPARE_WITH_TIMEOUT(
         registers->model()->rowCount(),
         3, 2000);
-    QVERIFY(!emptyState->isVisible());
     QCOMPARE(
         tagFilter->currentText(),
         QStringLiteral("existing"));
@@ -30534,10 +30106,7 @@ void GuiSmokeTests::protectsActiveEditorDuringWriteActions()
         window.findChild<QPushButton*>(
             QStringLiteral(
                 "hierarchyAddButton"));
-    auto* batch =
-        window.findChild<QToolButton*>(
-            QStringLiteral(
-                "registerBatchEditButton"));
+    auto* batch = window.findChild<QAction*>("batchEditRegistersAction");
     auto* controller =
         window.findChild<
             ProjectController*>();
@@ -30686,9 +30255,7 @@ void GuiSmokeTests::protectsActiveEditorDuringWriteActions()
             QItemSelectionModel::
                 ClearAndSelect);
     QCoreApplication::processEvents();
-    QTRY_VERIFY_WITH_TIMEOUT(
-        batch->isVisible(),
-        2000);
+    QTRY_VERIFY(batch->isEnabled());
 
     beginInvalidWidth(statusRow);
     bool dialogSeen = false;
@@ -30704,9 +30271,7 @@ void GuiSmokeTests::protectsActiveEditorDuringWriteActions()
                 dialog->reject();
             }
         });
-    QTest::mouseClick(
-        batch,
-        Qt::LeftButton);
+    batch->trigger();
     QTest::qWait(
         QApplication::
                 doubleClickInterval() +

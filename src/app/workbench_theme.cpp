@@ -189,27 +189,6 @@ QString modeName(const Mode mode)
 static QString styleSheetImpl(const Mode mode, bool sdkControls, bool elaControls = false)
 {
     const Tokens& token = tokens(mode);
-    const QString headerButtons = sdkControls ? QString() : QStringLiteral(R"QSS(
-QToolButton#saveSyncButton {
-    min-height: {{primary}}px;
-    padding: 0 {{space3}}px;
-    color: {{onAccent}};
-    background: {{accent}};
-    border: 1px solid {{accent}};
-    border-radius: {{radiusSmall}}px;
-    font-weight: 600;
-}
-QToolButton#saveSyncButton:hover { border-color: {{focus}}; }
-QToolButton#generateButton {
-    min-height: {{standard}}px;
-    padding: 0 {{space3}}px;
-    color: {{text}};
-    background: {{panel}};
-    border: 1px solid {{border}};
-    border-radius: {{radiusSmall}}px;
-    font-weight: 600;
-}
-)QSS");
     const QString controls = sdkControls ? QString() : QStringLiteral(R"QSS(
 QPushButton, QToolButton {
     min-height: {{standard}}px;
@@ -257,18 +236,7 @@ QToolBar QToolButton {
 QToolBar QToolButton:hover { background: {{selectionStrong}}; border-color: {{focus}}; }
 QToolBar QToolButton:pressed, QToolBar QToolButton:checked { background: {{canvas}}; color: {{text}}; }
 QToolBar QToolButton:disabled { color: {{muted}}; }
-QToolBar QToolButton#openXlsxButton[state="stale"] { color: {{warning}}; border-color: {{warning}}; }
-QToolBar QLineEdit#globalSearchEdit {
-    min-width: 210px;
-    max-width: 330px;
-    background: {{input}};
-    color: {{text}};
-    border: 1px solid {{border}};
-    border-radius: {{radiusSmall}}px;
-    padding: 0 {{space2}}px;
-}
-QToolBar QLabel#searchResultLabel { color: {{onAccent}}; min-width: 54px; padding: 0 3px; }
-QToolBar QToolButton#resultsToggleButton { border-color: {{border}}; }
+QMenuBar QLabel#searchResultLabel { color: {{onAccent}}; }
 )QSS");
     const QString formControls = elaControls ? QString() : QStringLiteral(R"QSS(
 QTabWidget::pane { background: {{canvas}}; border: 1px solid {{border}}; top: -1px; }
@@ -291,7 +259,6 @@ QLineEdit[readOnly="true"] { background: {{panel}}; color: {{muted}}; }
 )QSS");
     const QString viewActions = elaControls ? QString() : QStringLiteral(R"QSS(
 QPushButton#hierarchyAddButton { background: {{raised}}; color: {{header}}; border-color: {{border}}; }
-QPushButton#registerEmptyPrimaryButton { background: {{selectionStrong}}; color: {{onAccent}}; border-color: {{selectionStrong}}; }
 QWidget#externalDecisionBar QPushButton { min-height: {{compact}}px; }
 )QSS");
     const QString dataViewItems = elaControls ? QStringLiteral(R"QSS(
@@ -308,15 +275,8 @@ QAbstractItemView:focus { border: 2px solid {{focus}}; }
     QString sheet = QStringLiteral(R"QSS(
 QMainWindow, QDialog { background: {{application}}; color: {{text}}; }
 QWidget#workbenchCanvas { background: {{application}}; }
-QWidget#pageHeader {
-    background: {{raised}};
-    border: 1px solid {{border}};
-    border-radius: {{radiusLarge}}px;
-}
-QLabel#projectTitleLabel { color: {{text}}; font-size: 14px; font-weight: 600; }
-QLabel#projectPathLabel, QLabel#selectedFieldSummaryLabel { color: {{muted}}; }
-QLabel#fileStateBadge, QLabel#syncStateBadge, QLabel#recoveryStateBadge,
-QLabel#registerSelectionLabel, QLabel#fieldSelectionLabel {
+QLabel#selectedFieldSummaryLabel { color: {{muted}}; }
+QLabel#recoveryStateBadge, QLabel#fieldSelectionLabel {
     color: {{info}};
     background: {{selection}};
     border: 1px solid {{border}};
@@ -324,14 +284,8 @@ QLabel#registerSelectionLabel, QLabel#fieldSelectionLabel {
     padding: {{space}}px {{space2}}px;
     font-weight: 600;
 }
-QLabel#fileStateBadge[state="saved"], QLabel#syncStateBadge[state="synced"],
 QLabel#recoveryStateBadge[state="saved"] { color: {{success}}; }
-QLabel#fileStateBadge[state="dirty"], QLabel#syncStateBadge[state="dirty"],
-QLabel#fileStateBadge[state="loading"], QLabel#syncStateBadge[state="busy"] { color: {{warning}}; }
-QLabel#fileStateBadge[state="failed"], QLabel#syncStateBadge[state="blocked"],
-QLabel#syncStateBadge[state="conflict"], QLabel#syncStateBadge[state="partial"],
 QLabel#recoveryStateBadge[state="failed"] { color: {{error}}; }
-{{headerButtons}}
 {{navigationControls}}
 QHeaderView::section {
     background: {{header}};
@@ -362,27 +316,19 @@ QWidget#hierarchyHeaderBar {
 }
 QLabel#hierarchyTitle { color: {{onAccent}}; font-weight: 600; }
 
-QWidget#registerContextBar, QWidget#fieldHeaderBar, QWidget#registerToolsBar,
+QWidget#registerContextBar, QWidget#fieldHeaderBar,
 QWidget#diagnosticsToolbar {
     background: {{panel}};
     border: 1px solid {{border}};
     border-radius: {{radiusSmall}}px;
 }
-QLabel#contextTitle, QLabel#fieldContextLabel, QLabel#registerToolsTitle {
+QLabel#contextTitle, QLabel#fieldContextLabel {
     color: {{text}};
     font-weight: 600;
 }
-QLabel#fixedAddressLegend { color: {{reset}}; }
-QLabel#registerCountLabel, QLabel#problemsSummaryLabel { color: {{muted}}; }
+QLabel#problemsSummaryLabel { color: {{muted}}; }
 QLabel#problemsSummaryLabel[state="error"] { color: {{error}}; font-weight: 600; }
 QLabel#searchResultLabel[state="empty"] { color: {{error}}; font-weight: 600; }
-QWidget#registerEmptyState {
-    background: {{panel}};
-    border: 1px dashed {{border}};
-    border-radius: {{radiusLarge}}px;
-}
-QLabel#registerEmptyTitle { color: {{text}}; font-weight: 600; }
-QLabel#registerEmptyHint { color: {{muted}}; }
 
 QWidget#registerFeedbackBar, QWidget#fieldFeedbackBar {
     background: {{panel}};
@@ -414,7 +360,6 @@ QStatusBar QLabel#activeContextLabel { color: {{info}}; padding: 0 {{space2}}px;
 QToolTip { background: {{raised}}; color: {{text}}; border: 1px solid {{border}}; padding: {{space}}px; }
 )QSS");
 
-    sheet.replace(QStringLiteral("{{headerButtons}}"), headerButtons);
     sheet.replace(QStringLiteral("{{controls}}"), controls);
     sheet.replace(QStringLiteral("{{navigationControls}}"), navigationControls);
     sheet.replace(QStringLiteral("{{formControls}}"), formControls);
@@ -460,13 +405,12 @@ QToolTip { background: {{raised}}; color: {{text}}; border: 1px solid {{border}}
     for (const auto& [name, value] : replacements) {
         replaceToken(sheet, name, value);
     }
-    const std::array<std::pair<QString, int>, 9> metricReplacements{{
+    const std::array<std::pair<QString, int>, 8> metricReplacements{{
         {QStringLiteral("space"), densityMetrics.baseSpacing},
         {QStringLiteral("space2"), densityMetrics.baseSpacing * 2},
         {QStringLiteral("space3"), densityMetrics.baseSpacing * 3},
         {QStringLiteral("compact"), densityMetrics.compactControlHeight},
         {QStringLiteral("standard"), densityMetrics.standardControlHeight},
-        {QStringLiteral("primary"), densityMetrics.primaryControlHeight},
         {QStringLiteral("radiusSmall"), densityMetrics.smallRadius},
         {QStringLiteral("radiusLarge"), densityMetrics.largeRadius},
         {QStringLiteral("panelHeaderPadding"),

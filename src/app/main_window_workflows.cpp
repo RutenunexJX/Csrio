@@ -24,11 +24,9 @@
 #include <QSplitterHandle>
 #include <QStandardItemModel>
 #include <QStatusBar>
-#include <QStyle>
 #include <QTabWidget>
 #include <QTableView>
 #include <QTimer>
-#include <QToolBar>
 #include <QToolButton>
 #include <QTreeView>
 #include <QVBoxLayout>
@@ -36,21 +34,6 @@
 
 void MainWindow::buildWorkflowActions()
 {
-    generateButton_->hide();
-    fileStateLabel_->hide();
-    moreProjectButton_ = WorkbenchControls::toolButton(pageHeader_);
-    moreProjectButton_->setObjectName("moreProjectButton");
-    moreProjectButton_->setText("More");
-    moreProjectButton_->setAccessibleName("More project operations");
-    moreProjectButton_->setPopupMode(QToolButton::InstantPopup);
-    moreProjectButton_->setProperty("requiresEditorCommit", true);
-    moreProjectButton_->installEventFilter(this);
-    auto* more = WorkbenchControls::menu(moreProjectButton_);
-    more->addAction(generateAction_);
-    moreProjectButton_->setMenu(more);
-    qobject_cast<QHBoxLayout*>(pageHeader_->layout())->insertWidget(
-        pageHeader_->layout()->count() - 1, moreProjectButton_);
-
     recoveryDraftAction_ = new QAction("Recovery Draft...", this);
     recoveryDraftAction_->setObjectName("recoveryDraftAction");
     recoveryDraftAction_->setEnabled(false);
@@ -67,29 +50,14 @@ void MainWindow::buildWorkflowActions()
             "No different recovery draft is available for this project.");
     });
 
-    auto* toolbar = findChild<QToolBar*>("projectToolBar");
     navigateBackAction_ = new QAction("Back", this);
     navigateForwardAction_ = new QAction("Forward", this);
     navigateBackAction_->setObjectName("navigateBackAction");
     navigateForwardAction_->setObjectName("navigateForwardAction");
     navigateBackAction_->setShortcut(QKeySequence("Ctrl+Alt+Left"));
     navigateForwardAction_->setShortcut(QKeySequence("Ctrl+Alt+Right"));
-    const auto addNavigation = [this, toolbar](QAction* action, QStyle::StandardPixmap icon,
-                                              const QString& name) {
-        addAction(action);
-        auto* button = WorkbenchControls::toolButton(toolbar);
-        button->setObjectName(name);
-        button->setProperty("requiresEditorCommit", true);
-        button->installEventFilter(this);
-        button->setDefaultAction(action);
-        button->setIcon(style()->standardIcon(icon));
-        button->setToolButtonStyle(Qt::ToolButtonIconOnly);
-        button->setAccessibleName(action->text());
-        button->setToolTip(action->text() + " (" + action->shortcut().toString() + ")");
-        toolbar->insertWidget(toolbar->actions().front(), button);
-    };
-    addNavigation(navigateForwardAction_, QStyle::SP_ArrowForward, "navigateForwardButton");
-    addNavigation(navigateBackAction_, QStyle::SP_ArrowBack, "navigateBackButton");
+    addAction(navigateBackAction_);
+    addAction(navigateForwardAction_);
     connect(navigateBackAction_, &QAction::triggered, this, [this] { navigateHistory(-1); });
     connect(navigateForwardAction_, &QAction::triggered, this, [this] { navigateHistory(1); });
 
@@ -98,16 +66,14 @@ void MainWindow::buildWorkflowActions()
     allSearchResultsAction_->setShortcut(QKeySequence("Ctrl+Shift+F"));
     addAction(allSearchResultsAction_);
     connect(allSearchResultsAction_, &QAction::triggered, this, &MainWindow::showAllSearchResults);
-    allSearchResultsButton_ = WorkbenchControls::toolButton(toolbar);
+    allSearchResultsButton_ = WorkbenchControls::toolButton(windowSearch_);
     allSearchResultsButton_->setObjectName("allSearchResultsButton");
     allSearchResultsButton_->setProperty("requiresEditorCommit", true);
     allSearchResultsButton_->installEventFilter(this);
     allSearchResultsButton_->setDefaultAction(allSearchResultsAction_);
     allSearchResultsButton_->setToolTip("Browse every match and filter by type or Block (Ctrl+Shift+F)");
     allSearchResultsButton_->setAccessibleName("View all search results");
-    auto* allResultsToolbarAction = toolbar->insertWidget(toolbar->actions().back(), allSearchResultsButton_);
-    allResultsToolbarAction->setObjectName("allResultsToolbarAction");
-    allResultsToolbarAction->setVisible(false);
+    static_cast<QHBoxLayout*>(windowSearch_->layout())->addWidget(allSearchResultsButton_);
     allSearchResultsButton_->hide();
     connect(globalSearchEdit_, &QLineEdit::textChanged, this, [this](const QString& text) {
         if (text.trimmed().isEmpty()) allSearchResultsButton_->hide();

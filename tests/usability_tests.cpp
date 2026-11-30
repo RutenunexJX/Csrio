@@ -23,6 +23,9 @@
 #include <QTest>
 #include <QTimer>
 #include <QToolButton>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 
 namespace {
 QString makeProject(const QString& directory)
@@ -103,24 +106,38 @@ private slots:
         window.resize(960, 720); window.show();
         auto* registers = window.findChild<QTableView*>("registerView");
         auto* fields = window.findChild<QTableView*>("fieldView");
-        auto* more = window.findChild<QToolButton*>("moreProjectButton");
-        QVERIFY(more && more->menu());
-        QVERIFY(more->menu()->actions().contains(window.findChild<QAction*>("generateAction")));
-        QVERIFY(!window.findChild<QToolButton*>("generateButton")->isVisible());
-        QVERIFY(window.findChild<QToolButton*>("synchronizeButton") == nullptr);
-        QVERIFY(!window.findChild<QLabel*>("fileStateBadge")->isVisible());
-        QVERIFY(window.findChild<QLabel*>("syncStateBadge")->isVisible());
+        for (const auto* retired : {"projectToolBar", "pageHeader", "registerToolsBar", "registerEmptyState",
+                                    "openXlsxButton", "navigateBackButton", "navigateForwardButton"}) {
+            QVERIFY2(!window.findChild<QWidget*>(retired), retired);
+        }
         auto* context = window.findChild<QWidget*>("registerContextBar");
-        auto* tools = window.findChild<QWidget*>("registerToolsBar");
-        QVERIFY(context && tools);
-        QCOMPARE(tools->parentWidget(), context->parentWidget());
-        auto* layout = context->parentWidget()->layout();
-        QVERIFY(layout && layout->indexOf(context) >= 0);
-        QCOMPARE(layout->indexOf(tools), layout->indexOf(context) + 1);
+        auto* panel = window.findChild<QWidget*>("hierarchyPanel");
+        auto* search = window.findChild<QWidget*>("windowSearch");
+        auto* caption = window.findChild<QWidget*>("workbenchAppBar");
+        auto* drawer = window.findChild<QWidget*>("resultsPanel");
+        auto* results = window.findChild<QToolButton*>("resultsToggleButton");
+        QVERIFY(registers && context && panel && search && drawer && results);
+        for (const auto* name : {"newProjectButton", "openProjectButton"}) {
+            auto* button = panel->findChild<QToolButton*>(name);
+            QVERIFY2(button && button->isVisible(), name);
+        }
         for (const QSize size : {QSize(1440, 900), QSize(960, 720)}) {
             window.resize(size);
-            QTRY_VERIFY(context->isVisible() && tools->isVisible() && registers->isVisible());
-            QTRY_COMPARE(tools->y() - context->geometry().bottom() - 1, layout->spacing());
+            QTRY_VERIFY(context->isVisible() && registers->isVisible());
+            const int gap = registers->mapTo(&window, QPoint()).y() - context->mapTo(&window, context->rect().bottomLeft()).y() - 1;
+            QVERIFY(gap >= 0 && gap <= context->parentWidget()->layout()->spacing());
+            if (caption) {
+                QVERIFY(caption->isAncestorOf(search));
+                QTRY_VERIFY(qAbs(search->mapTo(&window, search->rect().center()).x() - window.width() / 2) <= 2);
+            }
+            QVERIFY(results->isVisible() && results->isEnabled());
+            if (!results->isChecked()) results->click();
+            QTRY_VERIFY(drawer->isVisible());
+            QVERIFY(results->mapTo(&window, QPoint()).y() > drawer->mapTo(&window, drawer->rect().bottomLeft()).y());
+            QVERIFY(results->mapTo(&window, QPoint()).x() < 24);
+            results->click();
+            QTRY_VERIFY(!drawer->isVisible());
+            QVERIFY(results->isVisible());
         }
         const auto open = registers->model()->index(0, 5);
         registers->setCurrentIndex(open);
@@ -222,7 +239,25 @@ private slots:
         const int vertical = registers->verticalScrollBar()->value();
         const int horizontal = registers->horizontalScrollBar()->value();
         auto* search = window.findChild<QLineEdit*>("globalSearchEdit");
-        search->setText("REG_50"); Q_EMIT search->returnPressed();
+        QVERIFY(search && search->isVisible());
+#ifdef Q_OS_WIN
+        if (QApplication::platformName() == "windows" && window.findChild<QWidget*>("workbenchAppBar")) {
+            const auto handle = reinterpret_cast<HWND>(window.winId());
+            const auto hit = [&](QPoint position) {
+                POINT screen{qRound(position.x() * window.devicePixelRatioF()), qRound(position.y() * window.devicePixelRatioF())};
+                ClientToScreen(handle, &screen);
+                return SendMessageW(handle, WM_NCHITTEST, 0, MAKELPARAM(screen.x, screen.y));
+            };
+            const auto center = search->mapTo(&window, search->rect().center());
+            QCOMPARE(hit(center), LRESULT(HTCLIENT));
+            QCOMPARE(hit(QPoint(search->mapTo(&window, QPoint()).x() - 16, center.y())), LRESULT(HTCAPTION));
+        }
+#endif
+        QTest::mouseClick(search, Qt::LeftButton);
+        QTRY_VERIFY(search->hasFocus());
+        QTest::keyClicks(search, "REG_50");
+        QCOMPARE(search->text(), QString("REG_50"));
+        QTest::keyClick(search, Qt::Key_Return);
         QTRY_COMPARE(registers->currentIndex().data(Qt::UserRole + 1).toString(), QString("reg-50"));
         auto* back = window.findChild<QAction*>("navigateBackAction");
         QVERIFY(back->isEnabled()); back->trigger();

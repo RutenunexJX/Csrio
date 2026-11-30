@@ -88,7 +88,7 @@
 #include <QTabWidget>
 #include <QTableView>
 #include <QTimer>
-#include <QToolBar>
+#include <QWidgetAction>
 #include <QToolButton>
 #include <QTreeView>
 #include <QUrl>
@@ -847,6 +847,28 @@ parseNumericRangeText(const QString& value)
 [[nodiscard]] QFont monospaceFont()
 {
     return WorkbenchTheme::monospaceFont();
+}
+
+void layoutWindowSearch(QWidget* search, int windowWidth)
+{
+    int width = std::clamp(windowWidth / 3, 190, 520);
+    auto* menu = qobject_cast<QMenuBar*>(search->parentWidget());
+    if (!menu) {
+        search->setFixedWidth(width);
+        return;
+    }
+    // A DeskGrid child or a system caption uses the highest application-owned row.
+    const int spacing = WorkbenchTheme::metrics().baseSpacing;
+    int menuEnd = 0;
+    for (auto* action : menu->actions()) {
+        if (action->isVisible()) menuEnd = qMax(menuEnd, menu->actionGeometry(action).right() + 1);
+    }
+    width = qMin(width, qMax(0, menu->width() - menuEnd - 2 * spacing));
+    search->setFixedWidth(width);
+    const int height = search->sizeHint().height();
+    menu->setMinimumHeight(height + 2);
+    search->setGeometry(qMax(menuEnd + spacing, (menu->width() - width) / 2),
+                        (menu->height() - height) / 2, width, height);
 }
 
 class PanelScrollArea final : public QScrollArea {
@@ -4316,9 +4338,9 @@ MainWindow::MainWindow(QWidget* parent, bool deskGridManaged)
     , deskGridManaged_(deskGridManaged)
 {
     setStatusBar(WorkbenchControls::statusBar(this));
-    if (!deskGridManaged_) windowChrome_ = WorkbenchControls::installWindowChrome(this);
     buildUi();
     buildActions();
+    installWindowSearch();
     connectSignals();
     buildWorkflowActions();
     refreshRangeClipboardState();
@@ -4707,36 +4729,6 @@ void MainWindow::buildUi()
                 ->installEventFilter(this);
         }
     }
-    clearTagFilterButton_ = WorkbenchControls::toolButton(this);
-    clearTagFilterButton_->setObjectName(QStringLiteral("clearTagFilterButton"));
-    clearTagFilterButton_->setText(QStringLiteral("Clear"));
-    clearTagFilterButton_->setAccessibleName(
-        QStringLiteral(
-            "Clear Register Tag filter"));
-    clearTagFilterButton_->setToolTip(QStringLiteral("Clear the active Tag filter"));
-    clearTagFilterButton_->setVisible(false);
-    registerCountLabel_ = WorkbenchControls::label(this);
-    registerCountLabel_->setObjectName(QStringLiteral("registerCountLabel"));
-    registerSelectionLabel_ = WorkbenchControls::label(this);
-    registerSelectionLabel_->setObjectName(
-        QStringLiteral("registerSelectionLabel"));
-    registerSelectionLabel_->setVisible(false);
-    registerBatchEditButton_ =
-        WorkbenchControls::toolButton(this);
-    registerBatchEditButton_->setObjectName(
-        QStringLiteral(
-            "registerBatchEditButton"));
-    registerBatchEditButton_->setText(
-        QStringLiteral(
-            "Batch Edit"));
-    registerBatchEditButton_->setToolTip(
-        QStringLiteral(
-            "Edit shared properties of all selected Register rows (Ctrl+Shift+E)"));
-    registerBatchEditButton_->setAccessibleName(
-        QStringLiteral(
-            "Batch edit selected Registers"));
-    registerBatchEditButton_->setVisible(
-        false);
     auto* registerPanel = new QWidget(this);
     registerPanel->setMinimumHeight(140);
     QSizePolicy registerPanelPolicy =
@@ -4800,116 +4792,6 @@ void MainWindow::buildUi()
     blockRow->addWidget(blockDescriptionEdit_, 1);
     contextLayout->addLayout(blockRow);
 
-    auto* registerToolsBar =
-        new QWidget(registerPanel);
-    registerToolsBar->setObjectName(
-        QStringLiteral("registerToolsBar"));
-    auto* registerToolsLayout =
-        new QHBoxLayout(registerToolsBar);
-    registerToolsLayout->setContentsMargins(
-        density.panelHeaderHorizontalPadding,
-        density.panelHeaderVerticalPadding,
-        density.panelHeaderHorizontalPadding,
-        density.panelHeaderVerticalPadding);
-    registerToolsLayout->setSpacing(density.baseSpacing);
-    auto* registerToolsTitle =
-        WorkbenchControls::label(
-            QStringLiteral("Registers"),
-            registerToolsBar);
-    registerToolsTitle->setObjectName(
-        QStringLiteral("registerToolsTitle"));
-    auto* fixedAddressIconLabel =
-        WorkbenchControls::label(registerToolsBar);
-    fixedAddressIconLabel->setPixmap(
-        fixedAddressIcon().pixmap(14, 14));
-    fixedAddressLegend_ =
-        WorkbenchControls::label(
-            QStringLiteral("Fixed address"),
-            registerToolsBar);
-    fixedAddressLegend_->setObjectName(
-        QStringLiteral("fixedAddressLegend"));
-    fixedAddressLegend_->setToolTip(
-        QStringLiteral(
-            "Fixed Registers keep their Offset during reorder, insert-shift, and delete-shift operations."));
-    registerToolsLayout->addWidget(
-        registerToolsTitle);
-    registerToolsLayout->addWidget(
-        fixedAddressIconLabel);
-    registerToolsLayout->addWidget(
-        fixedAddressLegend_);
-    registerToolsLayout->addWidget(
-        registerCountLabel_);
-    registerToolsLayout->addWidget(
-        registerSelectionLabel_);
-    registerToolsLayout->addWidget(
-        registerBatchEditButton_);
-    registerToolsLayout->addStretch(1);
-    registerTagFilterLabel_ =
-        WorkbenchControls::label(
-            QStringLiteral("Filter by tag"),
-            registerToolsBar);
-    registerToolsLayout->addWidget(
-        registerTagFilterLabel_);
-    registerToolsLayout->addWidget(
-        tagFilter_);
-    registerToolsLayout->addWidget(
-        clearTagFilterButton_);
-
-    registerEmptyState_ = new QWidget(registerPanel);
-    registerEmptyState_->setObjectName(
-        QStringLiteral("registerEmptyState"));
-    auto* registerEmptyLayout =
-        new QHBoxLayout(registerEmptyState_);
-    registerEmptyLayout->setContentsMargins(
-        density.baseSpacing * 3,
-        density.baseSpacing * 2,
-        density.baseSpacing * 3,
-        density.baseSpacing * 2);
-    registerEmptyLayout->setSpacing(density.baseSpacing * 2);
-    auto* registerEmptyText = new QVBoxLayout;
-    registerEmptyText->setContentsMargins(0, 0, 0, 0);
-    registerEmptyText->setSpacing(density.baseSpacing);
-    registerEmptyTitleLabel_ =
-        WorkbenchControls::label(registerEmptyState_);
-    registerEmptyTitleLabel_->setObjectName(
-        QStringLiteral("registerEmptyTitle"));
-    registerEmptyHintLabel_ =
-        WorkbenchControls::label(registerEmptyState_);
-    registerEmptyHintLabel_->setObjectName(
-        QStringLiteral("registerEmptyHint"));
-    registerEmptyHintLabel_->setWordWrap(true);
-    registerEmptyText->addWidget(
-        registerEmptyTitleLabel_);
-    registerEmptyText->addWidget(
-        registerEmptyHintLabel_);
-    registerEmptyLayout->addLayout(
-        registerEmptyText, 1);
-    registerEmptyTertiaryButton_ =
-        WorkbenchControls::pushButton(registerEmptyState_);
-    registerEmptyTertiaryButton_->setObjectName(
-        QStringLiteral("registerEmptyTertiaryButton"));
-    registerEmptySecondaryButton_ =
-        WorkbenchControls::pushButton(registerEmptyState_);
-    registerEmptySecondaryButton_->setObjectName(
-        QStringLiteral("registerEmptySecondaryButton"));
-    registerEmptyPrimaryButton_ =
-        WorkbenchControls::pushButton(registerEmptyState_);
-    registerEmptyPrimaryButton_->setObjectName(
-        QStringLiteral("registerEmptyPrimaryButton"));
-    registerEmptyTertiaryButton_->setMinimumHeight(
-        density.standardControlHeight);
-    registerEmptySecondaryButton_->setMinimumHeight(
-        density.standardControlHeight);
-    registerEmptyPrimaryButton_->setMinimumHeight(
-        density.primaryControlHeight);
-    registerEmptyLayout->addWidget(
-        registerEmptyTertiaryButton_);
-    registerEmptyLayout->addWidget(
-        registerEmptySecondaryButton_);
-    registerEmptyLayout->addWidget(
-        registerEmptyPrimaryButton_);
-    registerEmptyState_->setVisible(false);
-
     registerFeedbackBar_ =
         new QWidget(registerPanel);
     registerFeedbackBar_->setObjectName(
@@ -4947,9 +4829,7 @@ void MainWindow::buildUi()
     registerFeedbackBar_->setVisible(false);
 
     registerLayout->addWidget(contextBar);
-    registerLayout->addWidget(registerToolsBar);
     registerLayout->addWidget(registerFeedbackBar_);
-    registerLayout->addWidget(registerEmptyState_);
     registerLayout->addWidget(registerView_, 1);
 
     auto* fieldTable =
@@ -5422,22 +5302,10 @@ void MainWindow::buildUi()
             ->installEventFilter(this);
     }
     for (QWidget* auxiliaryControl :
-         std::array<QWidget*, 13>{
-             bitfieldView_,
-             tagFilter_,
-             clearTagFilterButton_,
-             closeFieldsButton_,
-             favoriteToggleButton_,
-             quickNavigationButton_,
-             customizeBooleanValuesButton_,
-             hierarchyAddButton_,
-             registerBatchEditButton_,
-             fieldBatchEditButton_,
-             registerEmptyPrimaryButton_,
-             registerEmptySecondaryButton_,
-             registerEmptyTertiaryButton_}) {
-        auxiliaryControl
-            ->installEventFilter(this);
+         std::array<QWidget*, 8>{bitfieldView_, tagFilter_, closeFieldsButton_, favoriteToggleButton_,
+                                 quickNavigationButton_, customizeBooleanValuesButton_, hierarchyAddButton_,
+                                 fieldBatchEditButton_}) {
+        auxiliaryControl->installEventFilter(this);
     }
     for (QLineEdit* contextEdit :
          {pageBaseEdit_,
@@ -5663,118 +5531,6 @@ void MainWindow::buildUi()
     resultsSplitter_->setContentsMargins(0, 0, 0, 0);
     resultsSplitter_->setSizes({690, 230});
 
-    pageHeader_ = new QWidget(this);
-    pageHeader_->setObjectName(
-        QStringLiteral("pageHeader"));
-    pageHeader_->setSizePolicy(
-        QSizePolicy::Ignored,
-        QSizePolicy::Preferred);
-    pageHeader_->setAccessibleName(
-        QStringLiteral("Project overview"));
-    auto* pageHeaderLayout =
-        new QHBoxLayout(pageHeader_);
-    pageHeaderLayout->setContentsMargins(
-        density.baseSpacing * 3,
-        density.baseSpacing * 2,
-        density.baseSpacing * 2,
-        density.baseSpacing * 2);
-    pageHeaderLayout->setSpacing(density.baseSpacing * 2);
-    auto* projectIdentityLayout =
-        new QVBoxLayout;
-    projectIdentityLayout->setContentsMargins(
-        0, 0, 0, 0);
-    projectIdentityLayout->setSpacing(density.baseSpacing);
-    projectTitleLabel_ =
-        WorkbenchControls::label(
-            QStringLiteral(
-                "Csrio"),
-            pageHeader_);
-    projectTitleLabel_->setObjectName(
-        QStringLiteral("projectTitleLabel"));
-    projectTitleLabel_->setSizePolicy(
-        QSizePolicy::Ignored,
-        QSizePolicy::Preferred);
-    projectPathLabel_ =
-        WorkbenchControls::label(
-            QStringLiteral(
-                "Open or create a project"),
-            pageHeader_);
-    projectPathLabel_->setObjectName(
-        QStringLiteral("projectPathLabel"));
-    projectPathLabel_->setSizePolicy(
-        QSizePolicy::Ignored,
-        QSizePolicy::Preferred);
-    projectPathLabel_->setTextInteractionFlags(
-        Qt::TextSelectableByMouse);
-    projectIdentityLayout->addWidget(
-        projectTitleLabel_);
-    projectIdentityLayout->addWidget(
-        projectPathLabel_);
-    pageHeaderLayout->addLayout(
-        projectIdentityLayout, 1);
-
-    fileStateLabel_ =
-        WorkbenchControls::label(
-            QStringLiteral("No project"),
-            pageHeader_);
-    fileStateLabel_->setObjectName(
-        QStringLiteral("fileStateBadge"));
-    fileStateLabel_->setWordWrap(true);
-    fileStateLabel_->setSizePolicy(
-        QSizePolicy::Fixed,
-        QSizePolicy::Preferred);
-    fileStateLabel_->setProperty(
-        "state", QStringLiteral("idle"));
-    fileStateLabel_->setAccessibleName(
-        QStringLiteral(
-            "Project file state"));
-    pageHeaderLayout->addWidget(
-        fileStateLabel_);
-    syncStateLabel_ =
-        WorkbenchControls::label(
-            QStringLiteral("No project"),
-            pageHeader_);
-    syncStateLabel_->setObjectName(
-        QStringLiteral("syncStateBadge"));
-    syncStateLabel_->setWordWrap(true);
-    syncStateLabel_->setSizePolicy(
-        QSizePolicy::Fixed,
-        QSizePolicy::Preferred);
-    syncStateLabel_->setProperty(
-        "state", QStringLiteral("idle"));
-    syncStateLabel_->setAccessibleName(
-        QStringLiteral(
-            "Project and XLSX output state"));
-    pageHeaderLayout->addWidget(
-        syncStateLabel_);
-
-    generateButton_ =
-        WorkbenchControls::toolButton(pageHeader_);
-    generateButton_->setObjectName(
-        QStringLiteral("generateButton"));
-    generateButton_->setText(
-        QStringLiteral("Generate"));
-    generateButton_->setMinimumWidth(88);
-    generateButton_->setMinimumHeight(
-        density.standardControlHeight);
-    generateButton_->setToolButtonStyle(
-        Qt::ToolButtonTextOnly);
-    saveSyncButton_ =
-        WorkbenchControls::toolButton(pageHeader_);
-    saveSyncButton_->setObjectName(
-        QStringLiteral("saveSyncButton"));
-    saveSyncButton_->setText(
-        QStringLiteral("Save"));
-    saveSyncButton_->setMinimumWidth(104);
-    saveSyncButton_->setMinimumHeight(
-        density.primaryControlHeight);
-    saveSyncButton_->setToolButtonStyle(
-        Qt::ToolButtonTextOnly);
-    pageHeaderLayout->addWidget(
-        generateButton_);
-    pageHeaderLayout->addWidget(
-        saveSyncButton_);
-
     auto* workbenchCanvas =
         new QWidget(this);
     workbenchCanvas->setObjectName(
@@ -5790,15 +5546,38 @@ void MainWindow::buildUi()
         density.baseSpacing * 2,
         density.baseSpacing * 2);
     canvasLayout->setSpacing(density.baseSpacing * 2);
-    canvasLayout->addWidget(pageHeader_);
     canvasLayout->addWidget(
         resultsSplitter_, 1);
+    resultsToggleButton_ = WorkbenchControls::toolButton(workbenchCanvas);
+    resultsToggleButton_->setObjectName(QStringLiteral("resultsToggleButton"));
+    resultsToggleButton_->setText(QStringLiteral("Results"));
+    resultsToggleButton_->setAccessibleName(QStringLiteral("Results"));
+    resultsToggleButton_->setCheckable(true);
+    resultsToggleButton_->setEnabled(false);
+    resultsToggleButton_->installEventFilter(this);
+    canvasLayout->addWidget(resultsToggleButton_, 0, Qt::AlignLeft);
     setCentralWidget(workbenchCanvas);
     const std::array<QAbstractScrollArea*, 7> scrollAreas{
         hierarchyView_, registerView_, fieldView_, enumView_, problemsView_,
         generatedView_, diffView_};
     for (auto* area : scrollAreas) WorkbenchControls::styleScrollArea(area);
     WorkbenchControls::installPanelMotion(fieldPanel_, Qt::RightEdge);
+}
+
+void MainWindow::installWindowSearch()
+{
+    auto* menu = menuBar();
+    const bool wasInMenu = windowSearch_->parentWidget() == menu;
+    if (!deskGridManaged_) windowChrome_ = WorkbenchControls::installWindowChrome(this, windowSearch_);
+    if (windowChrome_ && wasInMenu) {
+        menu->removeEventFilter(this);
+        menu->setMinimumHeight(0);
+    } else if (!windowChrome_ && !wasInMenu) {
+        windowSearch_->setParent(menu);
+        menu->installEventFilter(this);
+        windowSearch_->show();
+    }
+    layoutWindowSearch(windowSearch_, width());
 }
 
 void MainWindow::buildActions()
@@ -5877,13 +5656,6 @@ void MainWindow::buildActions()
         }
         controller_.save();
     });
-    saveSyncButton_->setDefaultAction(
-        saveAction_);
-    saveSyncButton_->setText(
-        QStringLiteral("Save"));
-    saveSyncButton_->setAccessibleName(
-        QStringLiteral(
-            "Save project and update the XLSX workbook"));
 
     openXlsxAction_ =
         new QAction(
@@ -6175,13 +5947,6 @@ void MainWindow::buildActions()
         }
         controller_.generateNow();
     });
-    generateButton_->setDefaultAction(
-        generateAction_);
-    generateButton_->setText(
-        QStringLiteral("Generate"));
-    generateButton_->setAccessibleName(
-        QStringLiteral(
-            "Generate read-only outputs"));
 
     openSourceAction_ = new QAction(QStringLiteral("Open Source"), this);
     openSourceAction_->setShortcut(QKeySequence(QStringLiteral("Ctrl+L")));
@@ -6385,8 +6150,22 @@ void MainWindow::buildActions()
 
     setMenuBar(WorkbenchControls::menuBar(this));
     QMenu* fileMenu = WorkbenchControls::addMenu(menuBar(), QStringLiteral("File"));
-    fileMenu->addAction(newProjectAction_);
-    fileMenu->addAction(openProjectAction_);
+    addAction(newProjectAction_);
+    addAction(openProjectAction_);
+    auto* workspacePane = hierarchyView_->parentWidget();
+    auto* projectButtons = new QHBoxLayout;
+    for (auto* action : {newProjectAction_, openProjectAction_}) {
+        auto* button = WorkbenchControls::toolButton(workspacePane);
+        button->setObjectName(action == newProjectAction_ ? QStringLiteral("newProjectButton")
+                                                         : QStringLiteral("openProjectButton"));
+        button->setDefaultAction(action);
+        button->setToolButtonStyle(Qt::ToolButtonTextOnly);
+        button->setProperty("requiresEditorCommit", true);
+        button->installEventFilter(this);
+        projectButtons->addWidget(button);
+    }
+    projectButtons->addStretch();
+    static_cast<QVBoxLayout*>(workspacePane->layout())->addLayout(projectButtons);
     recentProjectsMenu_ =
         WorkbenchControls::addMenu(fileMenu, QStringLiteral("Open Recent"));
     recentProjectsMenu_->setObjectName(
@@ -6430,6 +6209,12 @@ void MainWindow::buildActions()
     viewMenu->addAction(
         showDetailedRegistersAction_);
     viewMenu->addAction(showAdvancedFieldsAction_);
+    auto* tagsMenu = WorkbenchControls::addMenu(viewMenu, QStringLiteral("Filter Registers by Tag"));
+    tagsMenu->setObjectName(QStringLiteral("registerTagFilterMenu"));
+    auto* tagsWidgetAction = new QWidgetAction(tagsMenu);
+    tagsWidgetAction->setDefaultWidget(tagFilter_);
+    tagsMenu->addAction(tagsWidgetAction);
+    connect(tagsMenu, &QMenu::aboutToHide, this, &MainWindow::restoreTagFilterEditor);
     QMenu* themeMenu =
         WorkbenchControls::addMenu(viewMenu,
             QStringLiteral("Theme"));
@@ -6492,87 +6277,6 @@ void MainWindow::buildActions()
     projectMenu->addAction(generateAction_);
     projectMenu->addAction(openSourceAction_);
 
-    QToolBar* toolbar = WorkbenchControls::toolBar(QStringLiteral("Project"), this);
-    addToolBar(toolbar);
-    toolbar->setObjectName(QStringLiteral("projectToolBar"));
-    toolbar->setMovable(false);
-    toolbar->setFloatable(false);
-    WorkbenchControls::addAction(toolbar, newProjectAction_);
-    WorkbenchControls::addAction(toolbar, openProjectAction_);
-    openXlsxButton_ =
-        WorkbenchControls::toolButton(toolbar);
-    openXlsxButton_->setObjectName(
-        QStringLiteral(
-            "openXlsxButton"));
-    openXlsxButton_->setText(
-        QStringLiteral("XLSX"));
-    openXlsxButton_->setToolButtonStyle(
-        Qt::ToolButtonTextOnly);
-    connect(
-        openXlsxButton_,
-        &QToolButton::clicked,
-        openXlsxAction_,
-        &QAction::trigger);
-    const auto updateOpenXlsxButton =
-        [this] {
-            if (openXlsxButton_ ==
-                    nullptr ||
-                openXlsxAction_ ==
-                    nullptr) {
-                return;
-            }
-            openXlsxButton_->setEnabled(
-                openXlsxAction_
-                    ->isEnabled());
-            openXlsxButton_->setAccessibleName(
-                openXlsxAction_->text());
-            openXlsxButton_->setToolTip(
-                QStringLiteral("%1\n%2")
-                    .arg(
-                        openXlsxAction_
-                            ->text(),
-                        openXlsxAction_
-                            ->toolTip()));
-            const QString state =
-                !openXlsxAction_
-                     ->isEnabled()
-                ? QStringLiteral(
-                      "disabled")
-                : openXlsxAction_
-                          ->text() ==
-                      QStringLiteral(
-                          "Open XLSX")
-                ? QStringLiteral(
-                      "current")
-                : QStringLiteral(
-                      "stale");
-            if (openXlsxButton_
-                    ->property("state")
-                    .toString() !=
-                state) {
-                openXlsxButton_
-                    ->setProperty(
-                        "state",
-                        state);
-                openXlsxButton_
-                    ->style()
-                    ->unpolish(
-                        openXlsxButton_);
-                openXlsxButton_
-                    ->style()
-                    ->polish(
-                        openXlsxButton_);
-            }
-        };
-    connect(
-        openXlsxAction_,
-        &QAction::changed,
-        this,
-        updateOpenXlsxButton);
-    updateOpenXlsxButton();
-    toolbar->addWidget(
-        openXlsxButton_);
-    toolbar->addSeparator();
     activeContextLabel_ =
         WorkbenchControls::label(
             QStringLiteral("Selected: none"),
@@ -6593,10 +6297,12 @@ void MainWindow::buildActions()
     statusBar()->addPermanentWidget(
         activeContextLabel_);
 
-    auto* spacer = new QWidget(toolbar);
-    spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-    toolbar->addWidget(spacer);
-    globalSearchEdit_ = WorkbenchControls::lineEdit(toolbar);
+    windowSearch_ = new QWidget(this);
+    windowSearch_->setObjectName(QStringLiteral("windowSearch"));
+    auto* searchLayout = new QHBoxLayout(windowSearch_);
+    searchLayout->setContentsMargins(0, 0, 0, 0);
+    searchLayout->setSpacing(WorkbenchTheme::metrics().baseSpacing);
+    globalSearchEdit_ = WorkbenchControls::lineEdit(windowSearch_);
     globalSearchEdit_->setObjectName(QStringLiteral("globalSearchEdit"));
     globalSearchEdit_->setAccessibleName(
         QStringLiteral(
@@ -6606,11 +6312,8 @@ void MainWindow::buildActions()
         QStringLiteral("Search name, address, tag, description…"));
     globalSearchEdit_->setToolTip(
         QStringLiteral("Select a suggestion, or press Enter in the search box to open a match."));
-    globalSearchEdit_->setMinimumWidth(220);
-    globalSearchEdit_->setMaximumWidth(320);
-    globalSearchEdit_->setSizePolicy(
-        QSizePolicy::Preferred,
-        QSizePolicy::Preferred);
+    globalSearchEdit_->setMinimumWidth(100);
+    globalSearchEdit_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     globalSearchEdit_->installEventFilter(
         this);
     searchCompleter_ =
@@ -6643,27 +6346,10 @@ void MainWindow::buildActions()
     clearSearchShortcut->setContext(Qt::WidgetWithChildrenShortcut);
     connect(clearSearchShortcut, &QShortcut::activated,
             this, &MainWindow::clearSearch);
-    toolbar->addWidget(globalSearchEdit_);
-    searchResultLabel_ = WorkbenchControls::label(toolbar);
+    searchLayout->addWidget(globalSearchEdit_, 1);
+    searchResultLabel_ = WorkbenchControls::label(windowSearch_);
     searchResultLabel_->setObjectName(QStringLiteral("searchResultLabel"));
-    toolbar->addWidget(searchResultLabel_);
-    resultsToggleButton_ =
-        WorkbenchControls::toolButton(toolbar);
-    resultsToggleButton_->setObjectName(
-        QStringLiteral(
-            "resultsToggleButton"));
-    resultsToggleButton_->setText(
-        QStringLiteral("Results"));
-    resultsToggleButton_->setToolTip(
-        QStringLiteral(
-            "Show Problems, generated outputs, and pending changes"));
-    resultsToggleButton_->setCheckable(
-        true);
-    resultsToggleButton_->setEnabled(false);
-    resultsToggleButton_->installEventFilter(
-        this);
-    toolbar->addWidget(
-        resultsToggleButton_);
+    searchLayout->addWidget(searchResultLabel_);
     recoveryStateLabel_ =
         WorkbenchControls::label(this);
     recoveryStateLabel_->setObjectName(
@@ -7033,7 +6719,7 @@ void MainWindow::connectSignals()
     connect(&controller_, &ProjectController::syncStatusChanged, this,
             [this](const QString& text) {
                 statusBar()->showMessage(text);
-                updateSyncPresentation(text);
+                updateOutputStatus(text);
                 WorkbenchControls::dismissMessage(centralWidget());
                 if (text == QStringLiteral("Project saved; generating XLSX")) {
                     WorkbenchControls::successMessage(centralWidget(), QStringLiteral("Project saved"), text);
@@ -7119,7 +6805,7 @@ void MainWindow::connectSignals()
             updateEditActions();
             updateExternalDecisionBar();
             updateBottomPanelVisibility();
-            updateSyncPresentation();
+            updateOutputStatus();
             QTimer::singleShot(0,this,&MainWindow::adoptExternalRevisionIfClean);
         });
     connect(
@@ -7366,11 +7052,6 @@ void MainWindow::connectSignals()
                 moveField(id.toUtf8().toStdString(), lsb, msb);
             });
     connect(
-        registerBatchEditButton_,
-        &QToolButton::clicked,
-        this,
-        &MainWindow::batchEditSelectedRegisters);
-    connect(
         fieldBatchEditButton_,
         &QToolButton::clicked,
         this,
@@ -7381,22 +7062,6 @@ void MainWindow::connectSignals()
             return;
         }
         closeFields();
-    });
-    connect(clearTagFilterButton_, &QToolButton::clicked, this, [this] {
-        if (auxiliaryNavigationBlocked_ ||
-            !commitActiveEditor()) {
-            return;
-        }
-        triggerRegisterEmptyAction(EmptyStateAction::clearTagFilter);
-    });
-    connect(registerEmptyPrimaryButton_, &QPushButton::clicked, this, [this] {
-        triggerRegisterEmptyAction(registerEmptyPrimaryAction_);
-    });
-    connect(registerEmptySecondaryButton_, &QPushButton::clicked, this, [this] {
-        triggerRegisterEmptyAction(registerEmptySecondaryAction_);
-    });
-    connect(registerEmptyTertiaryButton_, &QPushButton::clicked, this, [this] {
-        triggerRegisterEmptyAction(registerEmptyTertiaryAction_);
     });
 
     connect(hierarchyAddButton_, &QPushButton::clicked, this, [this] {
@@ -8064,6 +7729,9 @@ bool MainWindow::eventFilter(
     QObject* watched,
     QEvent* event)
 {
+    if (windowSearch_ && watched == windowSearch_->parentWidget() && qobject_cast<QMenuBar*>(watched) &&
+        (event->type() == QEvent::Resize || event->type() == QEvent::Show || event->type() == QEvent::LayoutRequest))
+        layoutWindowSearch(windowSearch_, width());
     if (watched == diffView_ && event->type() == QEvent::Show)
         QTimer::singleShot(0, this, &MainWindow::refreshChangeDetails);
     if (watched->property("requiresEditorCommit").toBool() &&
@@ -8257,8 +7925,6 @@ bool MainWindow::eventFilter(
          watched == tagFilter_->lineEdit()) ||
         watched == tagFilterPopup ||
         isViewportOf(tagFilterPopup) ||
-        watched ==
-            clearTagFilterButton_ ||
         watched == closeFieldsButton_ ||
         watched ==
             favoriteToggleButton_ ||
@@ -8269,15 +7935,7 @@ bool MainWindow::eventFilter(
         watched == retryOutputsButton_ ||
         watched == hierarchyAddButton_ ||
         watched ==
-            registerBatchEditButton_ ||
-        watched ==
             fieldBatchEditButton_ ||
-        watched ==
-            registerEmptyPrimaryButton_ ||
-        watched ==
-            registerEmptySecondaryButton_ ||
-        watched ==
-            registerEmptyTertiaryButton_ ||
         watched ==
             resultsToggleButton_;
     const bool mouseActivation =
@@ -8561,13 +8219,7 @@ void MainWindow::updateResponsiveLayout()
         hierarchyPanel->setMinimumWidth(
             compactLayout_ ? 220 : 304);
     }
-    if (projectPathLabel_ != nullptr) {
-        projectPathLabel_->setVisible(
-            !compactLayout_);
-    }
-    if (syncStateLabel_ != nullptr) {
-        syncStateLabel_->setVisible(true);
-    }
+    if (windowSearch_) layoutWindowSearch(windowSearch_, width());
     if (quickNavigationButton_ != nullptr) {
         quickNavigationButton_->setText(
             compactLayout_
@@ -8598,14 +8250,6 @@ void MainWindow::updateResponsiveLayout()
         blockDescriptionEdit_->setVisible(
             showContextDescriptions);
     }
-    if (fixedAddressLegend_ != nullptr) {
-        fixedAddressLegend_->setVisible(
-            !compactLayout_);
-    }
-    if (registerTagFilterLabel_ != nullptr) {
-        registerTagFilterLabel_->setVisible(
-            !compactLayout_);
-    }
     if (diagnosticsFilterEdit_ != nullptr) {
         diagnosticsFilterEdit_->setMaximumWidth(
             compactLayout_ ? 220 : 320);
@@ -8615,13 +8259,6 @@ void MainWindow::updateResponsiveLayout()
         problemsView_->model()->columnCount() > 4) {
         problemsView_->setColumnHidden(
             4, compactLayout_);
-    }
-    if (saveSyncButton_ != nullptr) {
-        fileStateLabel_->setFixedWidth(
-            compactLayout_ ? 96 : 112);
-        syncStateLabel_->setFixedWidth(compactLayout_ ? 190 : 250);
-        saveSyncButton_->setText(
-            QStringLiteral("Save"));
     }
     if (fieldPanel_ != nullptr) {
         if (enumOnlyEditorLayout_) {
@@ -8654,7 +8291,7 @@ void MainWindow::updateResponsiveLayout()
         editorSplitter_->setSizes({total - inspector, inspector});
     }
     ensureSafeSplitterSizes();
-    updateSyncPresentation();
+    updateOutputStatus();
 }
 
 void MainWindow::ensureSafeSplitterSizes()
@@ -8713,90 +8350,6 @@ void MainWindow::ensureSafeSplitterSizes()
         compactLayout_ ? 150 : 280);
     clampSplitter(
         resultsSplitter_, 260, 150);
-}
-
-void MainWindow::updateProjectHeader(
-    const QString& transientState)
-{
-    if (projectTitleLabel_ == nullptr ||
-        fileStateLabel_ == nullptr) {
-        return;
-    }
-    if (!transientState.isEmpty()) {
-        const bool failed =
-            transientState ==
-            QStringLiteral("failed");
-        fileStateLabel_->setText(
-            failed
-                ? QStringLiteral("Open failed")
-                : QStringLiteral("Loading…"));
-        fileStateLabel_->setProperty(
-            "state",
-            failed ? QStringLiteral("failed")
-                   : QStringLiteral("loading"));
-        fileStateLabel_->style()->unpolish(
-            fileStateLabel_);
-        fileStateLabel_->style()->polish(
-            fileStateLabel_);
-        syncStateLabel_->setText(fileStateLabel_->text());
-        syncStateLabel_->setProperty("state", fileStateLabel_->property("state"));
-        return;
-    }
-
-    const auto* workspace =
-        controller_.workspace();
-    QString state =
-        QStringLiteral("idle");
-    if (workspace == nullptr) {
-        projectTitleLabel_->setText(
-            QStringLiteral(
-                "Csrio"));
-        projectPathLabel_->setText(
-            QStringLiteral(
-                "Open or create a project"));
-        projectPathLabel_->setToolTip({});
-        fileStateLabel_->setText(
-            QStringLiteral("No project"));
-    } else {
-        projectTitleLabel_->setText(
-            fromUtf8(workspace->name));
-        const QString path =
-            QDir::toNativeSeparators(
-                fromPath(
-                    controller_.manifestPath()));
-        projectPathLabel_->setText(path);
-        projectPathLabel_->setToolTip(path);
-        if (controller_.isDirty()) {
-            state =
-                QStringLiteral("dirty");
-            fileStateLabel_->setText(
-                QStringLiteral("Dirty · %1")
-                    .arg(
-                        controller_
-                            .savedChanges()
-                            .size()));
-        } else {
-            state =
-                QStringLiteral("saved");
-            fileStateLabel_->setText(
-                QStringLiteral("Saved"));
-        }
-    }
-    fileStateLabel_->setProperty(
-        "state", state);
-    fileStateLabel_->setToolTip(
-        workspace == nullptr
-            ? QStringLiteral(
-                  "No project file is open.")
-            : controller_.isDirty()
-            ? QStringLiteral(
-                  "Workbench contains edits that are not yet saved to the project file.")
-            : QStringLiteral(
-                  "The Workbench model matches the saved project file."));
-    fileStateLabel_->style()->unpolish(
-        fileStateLabel_);
-    fileStateLabel_->style()->polish(
-        fileStateLabel_);
 }
 
 void MainWindow::updateSelectedFieldSummary()
@@ -9130,18 +8683,9 @@ bool MainWindow::confirmProjectReplacement()
 
 bool MainWindow::openProjectPath(const QString& path, bool offerRecovery)
 {
-    updateProjectHeader(
-        QStringLiteral("loading"));
     const bool opened = controller_.openProject(path);
     finalizeProjectReplacement(opened);
-    if (opened) {
-        if (offerRecovery)
-            promptRecoveryDraft();
-        updateProjectHeader();
-    } else {
-        updateProjectHeader(
-            QStringLiteral("failed"));
-    }
+    if (opened && offerRecovery) promptRecoveryDraft();
     return opened;
 }
 
@@ -9696,7 +9240,6 @@ void MainWindow::rebuildRecentProjectsMenu()
         settings.sync();
         QTimer::singleShot(0, this, [this] {
             rebuildRecentProjectsMenu();
-            updateRegisterEmptyState();
         });
         statusBar()->showMessage(
             QStringLiteral("Recent projects cleared"), 4000);
@@ -9727,24 +9270,6 @@ void MainWindow::rememberRecentProject(const QString& path)
     QTimer::singleShot(0, this, [this] {
         rebuildRecentProjectsMenu();
     });
-}
-
-QString MainWindow::firstValidRecentProjectPath() const
-{
-    QSettings settings;
-    const QStringList paths =
-        settings.value(
-                    QString::fromLatin1(recentProjectsSettingsKey))
-            .toStringList();
-    for (const QString& path : paths) {
-        const QString normalized = normalizedProjectPath(path);
-        const QFileInfo information(normalized);
-        if (!normalized.isEmpty() && information.exists() &&
-            information.isFile()) {
-            return normalized;
-        }
-    }
-    return {};
 }
 
 void MainWindow::removeRecentProject(const QString& path)
@@ -9779,7 +9304,6 @@ void MainWindow::openRecentProject(const QString& path)
                 .arg(QDir::toNativeSeparators(normalized)));
         QTimer::singleShot(0, this, [this] {
             rebuildRecentProjectsMenu();
-            updateRegisterEmptyState();
         });
         statusBar()->showMessage(
             QStringLiteral(
@@ -10008,7 +9532,6 @@ bool MainWindow::refreshIncrementalEdit()
     updateSelectedFieldSummary();
     updateContextBar();
     requestDerivedRefresh(false, true);
-    updateRegisterEmptyState();
     updateRowSelectionPresentation();
     updateEditActions();
     if (searchRefreshPending_) {
@@ -10018,8 +9541,7 @@ bool MainWindow::refreshIncrementalEdit()
         }
     }
     setWindowModified(controller_.isDirty());
-    updateProjectHeader();
-    updateSyncPresentation();
+    updateOutputStatus();
     updateBottomPanelVisibility();
     return true;
 }
@@ -10176,8 +9698,7 @@ void MainWindow::refreshProject()
         setWindowModified(false);
         setWindowTitle(QStringLiteral("Csrio"));
     }
-    updateProjectHeader();
-    updateSyncPresentation();
+    updateOutputStatus();
     updateBottomPanelVisibility();
 }
 
@@ -10600,7 +10121,6 @@ void MainWindow::populateRegisters()
         openFieldsRegisterId_.clear();
         populateFields(nullptr);
         setCurrentSource({});
-        updateRegisterEmptyState();
         return;
     }
 
@@ -11018,7 +10538,6 @@ void MainWindow::populateRegisters()
             registerView_, previousSelection, objectIdRole, propertyRole);
     }
     updateContextBar();
-    updateRegisterEmptyState();
     updateRowSelectionPresentation();
 }
 
@@ -12112,7 +11631,7 @@ void MainWindow::refreshDiagnostics()
         }
     }
     updateBottomPanelVisibility();
-    updateSyncPresentation();
+    updateOutputStatus();
 }
 
 void MainWindow::refreshGenerated()
@@ -12248,9 +11767,8 @@ void MainWindow::refreshGenerated()
         tabs_->setCurrentIndex(1);
         resultsPanelRequested_ = true;
     }
-    updateOpenXlsxAction();
     updateBottomPanelVisibility();
-    updateSyncPresentation();
+    updateOutputStatus();
 }
 
 void MainWindow::updateOpenXlsxAction()
@@ -12561,7 +12079,7 @@ void MainWindow::refreshDiff()
         presentedExternalGeneration_ =
             controller_.externalChangeGeneration();
     }
-    updateSyncPresentation();
+    updateOutputStatus();
 }
 
 std::vector<std::string> MainWindow::selectedExternalChangeIds() const
@@ -13439,16 +12957,14 @@ void MainWindow::updateBottomPanelVisibility()
     }
 }
 
-void MainWindow::updateSyncPresentation(const QString& message)
+void MainWindow::updateOutputStatus(const QString& message)
 {
-    if (syncStateLabel_ == nullptr) {
+    if (resultsToggleButton_ == nullptr) {
         return;
     }
     if (!message.isEmpty()) {
         lastSyncMessage_ = message;
     }
-
-    QString state = QStringLiteral("idle");
     QString text = QStringLiteral("No project");
     const auto* workspace = controller_.workspace();
     const bool outputFailure =
@@ -13469,16 +12985,11 @@ void MainWindow::updateSyncPresentation(const QString& message)
     } else if (
         controller_.
             hasExternalProjectChange()) {
-        state =
-            QStringLiteral(
-                "conflict");
         text = QStringLiteral(
             "Disk changed · save paused");
     } else if (controller_.generationPending() && !controller_.isDirty()) {
-        state = QStringLiteral("busy");
         text = QStringLiteral("Saved · generating outputs…");
     } else if (busy) {
-        state = QStringLiteral("busy");
         text =
             lastSyncMessage_.startsWith(
                 QStringLiteral("Generating"))
@@ -13488,7 +12999,6 @@ void MainWindow::updateSyncPresentation(const QString& message)
                 ? QStringLiteral("Loading…")
                 : QStringLiteral("Applying…");
     } else if (controller_.hasProjectErrors()) {
-        state = QStringLiteral("blocked");
         if (controller_.isDirty()) {
             const std::size_t changeCount = controller_.savedChanges().size();
             text = changeCount == 0
@@ -13502,7 +13012,6 @@ void MainWindow::updateSyncPresentation(const QString& message)
             text = QStringLiteral("Blocked · see Problems");
         }
     } else if (controller_.isDirty()) {
-        state = QStringLiteral("dirty");
         text = QStringLiteral("Unsaved · %1%2")
                    .arg(quantityLabel(
                        controller_.savedChanges().size(),
@@ -13513,10 +13022,8 @@ void MainWindow::updateSyncPresentation(const QString& message)
                            ? QStringLiteral(" · output failed")
                            : QString{});
     } else if (outputFailure) {
-        state = QStringLiteral("partial");
         text = QStringLiteral("Saved · output failed");
     } else if (generatedOutputsNeedingRetry_ > 0) {
-        state = QStringLiteral("partial");
         text =
             generatedOutputsNeedingRetry_ == 1
                 ? QStringLiteral(
@@ -13525,7 +13032,6 @@ void MainWindow::updateSyncPresentation(const QString& message)
                       "Saved · %1 outputs need regeneration")
                       .arg(generatedOutputsNeedingRetry_);
     } else {
-        state = QStringLiteral("synced");
         text = QStringLiteral("Synchronized · %1 %2")
                    .arg(controller_.artifacts().size())
                    .arg(controller_.artifacts().size() == 1
@@ -13533,8 +13039,8 @@ void MainWindow::updateSyncPresentation(const QString& message)
                             : QStringLiteral("outputs"));
     }
 
-    syncStateLabel_->setText(text);
-    syncStateLabel_->setToolTip(
+    resultsToggleButton_->setStatusTip(text);
+    resultsToggleButton_->setAccessibleDescription(
         controller_.
                 hasExternalProjectChange()
             ? QStringLiteral(
@@ -13548,14 +13054,6 @@ void MainWindow::updateSyncPresentation(const QString& message)
                   "saved Workbench model. Open Generated and use "
                   "Retry outputs.")
             : lastSyncMessage_);
-    if (syncStateLabel_->property("state").toString() != state) {
-        syncStateLabel_->setProperty("state", state);
-        syncStateLabel_->style()->unpolish(syncStateLabel_);
-        syncStateLabel_->style()->polish(syncStateLabel_);
-    }
-    syncStateLabel_->setFixedWidth(std::max(
-        compactLayout_ ? 190 : 250, syncStateLabel_->minimumSizeHint().width()));
-    updateProjectHeader();
     updateOpenXlsxAction();
 }
 
@@ -14189,9 +13687,6 @@ MainWindow::applyPropertyEdit(const std::string& objectId, const std::string& pr
                 tagFilter_->view()) ||
             focusBelongsToWidgetIncludingPopup(
                 focused,
-                clearTagFilterButton_) ||
-            focusBelongsToWidgetIncludingPopup(
-                focused,
                 closeFieldsButton_) ||
             focusBelongsToWidgetIncludingPopup(
                 focused,
@@ -14207,19 +13702,7 @@ MainWindow::applyPropertyEdit(const std::string& objectId, const std::string& pr
                 hierarchyAddButton_) ||
             focusBelongsToWidgetIncludingPopup(
                 focused,
-                registerBatchEditButton_) ||
-            focusBelongsToWidgetIncludingPopup(
-                focused,
                 fieldBatchEditButton_) ||
-            focusBelongsToWidgetIncludingPopup(
-                focused,
-                registerEmptyPrimaryButton_) ||
-            focusBelongsToWidgetIncludingPopup(
-                focused,
-                registerEmptySecondaryButton_) ||
-            focusBelongsToWidgetIncludingPopup(
-                focused,
-                registerEmptyTertiaryButton_) ||
             QApplication::
                     activePopupWidget() ==
                 quickNavigationMenu_;
@@ -16922,21 +16405,9 @@ void MainWindow::applyTagFilterSelection(
         restoreTagFilterEditor();
     }
     populateRegisters();
-    statusBar()->showMessage(
-        clearingFilter
-        ? QStringLiteral(
-              "Tag filter cleared · %1")
-              .arg(
-                  registerCountLabel_
-                      ->text())
-        : QStringLiteral(
-              "Filtered by Tag \"%1\" · %2")
-              .arg(
-                  fromUtf8(
-                      selectedTagFilter_),
-                  registerCountLabel_
-                      ->text()),
-        3500);
+    statusBar()->showMessage(clearingFilter ? QStringLiteral("Tag filter cleared")
+                                            : QStringLiteral("Filtered by Tag \"%1\"").arg(fromUtf8(selectedTagFilter_)),
+                             3500);
 }
 
 void MainWindow::updateTagFilter()
@@ -16986,243 +16457,6 @@ void MainWindow::updateTagFilter()
     }
 }
 
-void MainWindow::updateRegisterEmptyState()
-{
-    if (registerEmptyState_ == nullptr ||
-        registerCountLabel_ == nullptr ||
-        clearTagFilterButton_ == nullptr) {
-        return;
-    }
-
-    const auto* workspace = controller_.workspace();
-    std::size_t totalCount = 0;
-    std::vector<
-        const regmap::RegisterBlock*>
-        scopedBlocks;
-    if (workspace != nullptr) {
-        for (const auto& page : workspace->addressSpaces) {
-            if (!selectedAddressId_.empty() &&
-                page.id != selectedAddressId_) {
-                continue;
-            }
-            for (const auto& block : page.blocks) {
-                if (!selectedBlockId_.empty() &&
-                    block.id != selectedBlockId_) {
-                    continue;
-                }
-                scopedBlocks.push_back(
-                    &block);
-                totalCount += block.registers.size();
-            }
-        }
-    }
-    int visibleCount = registerModel_ == nullptr
-        ? 0
-        : registerModel_->rowCount();
-    if (visibleCount > 0 &&
-        registerModel_->index(visibleCount - 1, 0)
-            .data(addRowRole).toBool()) {
-        --visibleCount;
-    }
-
-    const bool hasFilter = !selectedTagFilter_.empty();
-    clearTagFilterButton_->setVisible(hasFilter);
-    if (workspace == nullptr) {
-        registerCountLabel_->setText(QString{});
-    } else if (hasFilter) {
-        registerCountLabel_->setText(
-            QStringLiteral("%1 shown / %2 total")
-                .arg(visibleCount)
-                .arg(totalCount));
-    } else {
-        registerCountLabel_->setText(
-            totalCount == 1
-                ? QStringLiteral("1 Register")
-                : QStringLiteral("%1 Registers").arg(totalCount));
-    }
-    registerCountLabel_->setAccessibleName(
-        QStringLiteral("Register count: %1")
-            .arg(registerCountLabel_->text()));
-
-    registerEmptyPrimaryAction_ =
-        EmptyStateAction::none;
-    registerEmptySecondaryAction_ =
-        EmptyStateAction::none;
-    registerEmptyTertiaryAction_ =
-        EmptyStateAction::none;
-    registerEmptyRecentProjectPath_.clear();
-    QString title;
-    QString hint;
-    QString primaryText;
-    QString secondaryText;
-    QString tertiaryText;
-
-    if (workspace == nullptr) {
-        registerEmptyRecentProjectPath_ =
-            firstValidRecentProjectPath();
-        if (!registerEmptyRecentProjectPath_.isEmpty()) {
-            const QString recentName =
-                QFileInfo(registerEmptyRecentProjectPath_).fileName();
-            title = QStringLiteral("Continue a register-map project");
-            hint = QStringLiteral(
-                "Reopen the most recent project below. Use the toolbar to create "
-                "a project or open another .regmap.yaml file.");
-            primaryText =
-                QStringLiteral("Reopen %1").arg(recentName);
-            registerEmptyPrimaryAction_ =
-                EmptyStateAction::recentProject;
-        } else {
-            title = QStringLiteral("Open a register-map project");
-            hint = QStringLiteral(
-                "Use the toolbar to create a new project or open a .regmap.yaml file, "
-                "or drop one onto this window.");
-        }
-    } else if (workspace->addressSpaces.empty()) {
-        title = QStringLiteral("Create the first Register");
-        hint = QStringLiteral(
-            "Workbench will create a default Page and Block, then select the new Register name.");
-        primaryText = QStringLiteral("Create First Register");
-        registerEmptyPrimaryAction_ =
-            EmptyStateAction::firstRegister;
-    } else if (!selectedAddressId_.empty() &&
-               selectedBlockId_.empty() &&
-               findAddressSpace(selectedAddressId_) != nullptr &&
-               findAddressSpace(selectedAddressId_)->blocks.empty()) {
-        title = QStringLiteral("This Page has no Blocks");
-        hint = QStringLiteral(
-            "Add a Block to define where this Page's Registers belong.");
-        primaryText = QStringLiteral("Add Block");
-        registerEmptyPrimaryAction_ =
-            EmptyStateAction::addBlock;
-    } else if (!selectedBlockId_.empty() &&
-               findBlock(selectedBlockId_) != nullptr &&
-               findBlock(selectedBlockId_)->registers.empty()) {
-        title = QStringLiteral("This Block has no Registers");
-        hint = QStringLiteral(
-            "Add the first Register at the next available address.");
-        primaryText = QStringLiteral("Add Register");
-        registerEmptyPrimaryAction_ =
-            EmptyStateAction::addRegister;
-    } else if (
-        selectedBlockId_.empty() &&
-        totalCount == 0 &&
-        !scopedBlocks.empty()) {
-        if (scopedBlocks.size() == 1) {
-            title =
-                QStringLiteral(
-                    "Open a Block to add Registers");
-            hint =
-                QStringLiteral(
-                    "Register creation needs an explicit destination. Open Block %1, then use + or Insert.")
-                    .arg(
-                        fromUtf8(
-                            scopedBlocks
-                                .front()
-                                ->name));
-            primaryText =
-                QStringLiteral(
-                    "Open Block %1")
-                    .arg(
-                        fromUtf8(
-                            scopedBlocks
-                                .front()
-                                ->name));
-        } else {
-            title =
-                QStringLiteral(
-                    "Select a Block to add Registers");
-            hint =
-                QStringLiteral(
-                    "This scope contains %1 Blocks. Choose the destination Block in Workspace before adding a Register.")
-                    .arg(
-                        scopedBlocks
-                            .size());
-            primaryText =
-                QStringLiteral(
-                    "Choose Block in Workspace");
-        }
-        registerEmptyPrimaryAction_ =
-            EmptyStateAction::selectBlock;
-    } else if (hasFilter && visibleCount == 0 &&
-               totalCount > 0) {
-        title = QStringLiteral("No Registers match this Tag");
-        if (!selectedBlockId_.empty() &&
-            findBlock(
-                selectedBlockId_) !=
-                nullptr) {
-            hint = QStringLiteral(
-                "The current Block contains %1, but none use Tag \"%2\". "
-                "A new Register will inherit this Tag and remain visible.")
-                       .arg(
-                           quantityLabel(
-                               totalCount,
-                               QStringLiteral(
-                                   "Register"),
-                               QStringLiteral(
-                                   "Registers")),
-                           fromUtf8(
-                               selectedTagFilter_));
-            primaryText =
-                QStringLiteral(
-                    "Add Register with Tag %1")
-                    .arg(
-                        fromUtf8(
-                            selectedTagFilter_));
-            secondaryText =
-                QStringLiteral(
-                    "Clear Filter");
-            registerEmptyPrimaryAction_ =
-                EmptyStateAction::
-                    addRegister;
-            registerEmptySecondaryAction_ =
-                EmptyStateAction::
-                    clearTagFilter;
-        } else {
-            hint = QStringLiteral(
-                "The current scope contains %1. Clear the Tag filter to show them.")
-                       .arg(quantityLabel(
-                           totalCount,
-                           QStringLiteral("Register"),
-                           QStringLiteral("Registers")));
-            primaryText = QStringLiteral("Clear Filter");
-            registerEmptyPrimaryAction_ =
-                EmptyStateAction::clearTagFilter;
-        }
-    } else if (totalCount == 0) {
-        title = QStringLiteral("No Registers yet");
-        hint = QStringLiteral(
-            "Create the first Register; Workbench will use the selected Page or an available Block.");
-        primaryText = QStringLiteral("Create First Register");
-        registerEmptyPrimaryAction_ =
-            EmptyStateAction::firstRegister;
-    }
-
-    const bool visible = !title.isEmpty();
-    registerEmptyState_->setVisible(visible);
-    if (!visible) {
-        return;
-    }
-    registerEmptyTitleLabel_->setText(title);
-    registerEmptyHintLabel_->setText(hint);
-    registerEmptyPrimaryButton_->setText(primaryText);
-    registerEmptySecondaryButton_->setText(secondaryText);
-    registerEmptyTertiaryButton_->setText(tertiaryText);
-    registerEmptyPrimaryButton_->setToolTip(
-        registerEmptyRecentProjectPath_.isEmpty()
-            ? QString{}
-            : QDir::toNativeSeparators(
-                  registerEmptyRecentProjectPath_));
-    registerEmptyPrimaryButton_->setVisible(
-        registerEmptyPrimaryAction_ !=
-        EmptyStateAction::none);
-    registerEmptySecondaryButton_->setVisible(
-        registerEmptySecondaryAction_ !=
-        EmptyStateAction::none);
-    registerEmptyTertiaryButton_->setVisible(
-        registerEmptyTertiaryAction_ !=
-        EmptyStateAction::none);
-}
-
 void MainWindow::updateRowSelectionPresentation()
 {
     const auto update = [](
@@ -17256,11 +16490,6 @@ void MainWindow::updateRowSelectionPresentation()
             QStringLiteral(
                 "Complete-row selection. Batch edit, full-object copy, delete, and reorder use these rows. Ordinary copy and paste continue to use selected cells."));
     };
-    update(
-        registerView_,
-        registerSelectionLabel_,
-        QStringLiteral("Register"),
-        QStringLiteral("Registers"));
     update(
         fieldView_,
         fieldSelectionLabel_,
@@ -17310,97 +16539,6 @@ void MainWindow::clearInlineFailure()
     }
     if (fieldFeedbackBar_ != nullptr) {
         fieldFeedbackBar_->setVisible(false);
-    }
-}
-
-void MainWindow::triggerRegisterEmptyAction(
-    EmptyStateAction action)
-{
-    switch (action) {
-    case EmptyStateAction::recentProject:
-        if (registerEmptyRecentProjectPath_.isEmpty()) {
-            updateRegisterEmptyState();
-            statusBar()->showMessage(
-                QStringLiteral("Recent project is no longer available"),
-                4000);
-            break;
-        }
-        openRecentProject(registerEmptyRecentProjectPath_);
-        break;
-    case EmptyStateAction::firstRegister:
-        addFirstRegister();
-        break;
-    case EmptyStateAction::addBlock:
-        addBlock(selectedAddressId_);
-        break;
-    case EmptyStateAction::addRegister:
-        addRegister(selectedBlockId_);
-        break;
-    case EmptyStateAction::selectBlock: {
-        const auto* workspace =
-            controller_.workspace();
-        std::vector<
-            const regmap::RegisterBlock*>
-            blocks;
-        if (workspace != nullptr) {
-            for (const auto& page :
-                 workspace->addressSpaces) {
-                if (
-                    !selectedAddressId_.empty() &&
-                    page.id !=
-                        selectedAddressId_) {
-                    continue;
-                }
-                for (const auto& block :
-                     page.blocks) {
-                    blocks.push_back(
-                        &block);
-                }
-            }
-        }
-        if (blocks.size() == 1 &&
-            navigateToObject(
-                blocks.front()->id)) {
-            statusBar()->showMessage(
-                QStringLiteral(
-                    "Opened Block %1; add a Register with + or Insert")
-                    .arg(
-                        fromUtf8(
-                            blocks.front()
-                                ->name)),
-                5000);
-        } else {
-            hierarchyView_->setFocus(
-                Qt::ShortcutFocusReason);
-            if (
-                !selectedAddressId_.empty()) {
-                const QModelIndex current =
-                    hierarchyView_
-                        ->currentIndex();
-                if (current.isValid()) {
-                    hierarchyView_
-                        ->setExpanded(
-                            current,
-                            true);
-                }
-            }
-            statusBar()->showMessage(
-                QStringLiteral(
-                    "Choose the destination Register Block in Workspace; no Register was added"),
-                6000);
-        }
-        break;
-    }
-    case EmptyStateAction::clearTagFilter:
-        selectedTagFilter_.clear();
-        updateTagFilter();
-        populateRegisters();
-        statusBar()->showMessage(
-            QStringLiteral("Tag filter cleared"),
-            3000);
-        break;
-    case EmptyStateAction::none:
-        break;
     }
 }
 
@@ -24572,7 +23710,6 @@ void MainWindow::refreshSearchCompletion()
             result);
     }
     if (searchQuery_.isEmpty()) {
-        if (auto* action = findChild<QAction*>("allResultsToolbarAction")) action->setVisible(false);
         searchResultLabel_->clear();
         searchResultLabel_->setProperty(
             "state", QStringLiteral("idle"));
@@ -24590,7 +23727,6 @@ void MainWindow::refreshSearchCompletion()
         !searchResults_.empty();
     if (allSearchResultsButton_) {
         allSearchResultsButton_->setVisible(hasMatches);
-        if (auto* action = findChild<QAction*>("allResultsToolbarAction")) action->setVisible(hasMatches);
         allSearchResultsButton_->setText(QStringLiteral("All (%1)").arg(searchResults_.size()));
     }
     searchResultLabel_->setText(
@@ -24697,7 +23833,6 @@ void MainWindow::runSearch()
 
 void MainWindow::clearSearch()
 {
-    if (auto* action = findChild<QAction*>("allResultsToolbarAction")) action->setVisible(false);
     if (allSearchResultsButton_) allSearchResultsButton_->hide();
     globalSearchEdit_->clear();
     searchQuery_.clear();
@@ -26871,11 +26006,6 @@ void MainWindow::updateEditActions()
                           .arg(kind));
         };
     updateBatchButton(
-        registerBatchEditButton_,
-        registerIds.size(),
-        QStringLiteral(
-            "Register"));
-    updateBatchButton(
         fieldBatchEditButton_,
         fieldView_ != nullptr &&
                 fieldView_->isVisible()
@@ -27660,7 +26790,7 @@ void MainWindow::updateEditActions()
             ? QStringLiteral(
                   "Selected Registers are already at the bottom")
             : reorderToolTip);
-    updateSyncPresentation();
+    updateOutputStatus();
 }
 
 void MainWindow::resizeEvent(

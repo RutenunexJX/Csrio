@@ -1,8 +1,9 @@
 # Csrio
 
-In release 0.4.18, the Register table sits directly below the Page and Block properties.
-This release removes the address map and the global Find, Find Next, Find Previous,
-Next Problem and Previous Problem commands. Use the toolbar search box or select a row in Problems to locate an object.
+In 0.4.19, New Project and Open Project are at the bottom of the Workspace pane.
+Search is centered in the title bar and Results opens from the lower left. The Register
+table sits directly below the Page and Block properties. Select a row in Problems to locate
+the affected object.
 
 Workbench and `regmapc` edit the same YAML project and export a read-only XLSX workbook.
 Older schema-v2 projects open directly, and their XLSX settings are retained.
@@ -79,9 +80,8 @@ Workspace -> Page -> Register Block -> Register -> Field -> Enum Value
 
 ## Quick start
 
-1. Start `Csrio.exe` and choose **New Project**, or open an existing
-   `.regmap.yaml` file.
-2. For a new map, use **+ First Register**. To control names and layout explicitly,
+1. Use **New Project** or **Open Project** at the bottom of the Workspace pane.
+2. For a new map, click **+** in the Workspace header to add the first Register. To control names and layout explicitly,
    right-click the Workspace/Page/Block tree and create the required Page, Block, and Register.
 3. Select a Block. Single-click a cell to select it; double-click or press `F2` to edit it.
    Registers occupy fixed four-byte address slots.
@@ -89,9 +89,8 @@ Workspace -> Page -> Register Block -> Register -> Field -> Enum Value
    action to edit the bit layout. Scalar Registers need no Field setup.
 5. Resolve entries shown in **Problems**. Rejected edits leave the previous valid value unchanged
    and identify the affected cell or object.
-6. Choose **Save**. The state badge must show **Synchronized** before treating outputs as
-   current.
-7. Open the generated XLSX from **Outputs**. Its first sheet is a Workspace overview; each Page
+6. Choose **File > Save**. In **Results > Generated**, verify that the workbook is **Synchronized**.
+7. Open the workbook with **File > Open XLSX**. Its first sheet is a Workspace overview; each Page
    has a separate detail sheet.
 
 The minimum portable CLI flow is:
@@ -199,10 +198,9 @@ contracts.
   were kept; a blocked save keeps the current project open with its pending edits intact. Selecting
   or dropping the project that is already open is a no-op with explicit feedback; it never presents
   a replacement prompt or discards pending edits.
-- One visible **Save** action and a persistent state badge for unsaved, synchronizing,
-  synchronized, blocked, partial-output-failure, and conflict states. Valid active text and Access
-  choice cell editors are committed before saving; rejected edits block the save.
-  **More** includes the Generate command.
+- **File > Save** commits the active cell and writes the project. Invalid edits keep focus in the editor.
+  **Project > Generate** updates the workbook. The **Results** button below the result list
+  opens and closes the drawer. Its status tip gives the current save and output state.
   Narrow windows give an open Field/Enum editor the full editing area, with **Back to Registers**
   returning to the selected Register. Implicit Boolean values expand on demand.
   Wide windows retain the side-by-side editors and their saved proportions.
@@ -211,12 +209,12 @@ contracts.
   **Synchronized** without rewriting unchanged files.
   External edits or deletion of these read-only files are detected automatically and surfaced in
   **Generated** with a direct retry path.
-- Toolbar search covers pages, blocks, register and field names, addresses, tags, enum values,
+- Title-bar search covers pages, blocks, register and field names, addresses, tags, enum values,
   and descriptions. Suggestions show each object's type and full Page/Block path.
   Pressing Enter in the search box opens the next matching Workbench object.
   **All (N)** or `Ctrl+Shift+F` opens every matching result, including matches beyond the first 40
-  suggestions, with object-type and Block filters. **Back** / **Forward** (`Ctrl+Alt+Left` /
-  `Ctrl+Alt+Right`) return through object jumps, restoring the selected cell, filters, open editor,
+  suggestions, with object-type and Block filters. `Ctrl+Alt+Left` and `Ctrl+Alt+Right`
+  step through object jumps, restoring the selected cell, filters, open editor,
   and scroll position within the current project.
 - Spreadsheet-style cell selection plus tab-separated copy and paste for editable table cells.
   Copy and matrix paste follow the columns currently visible on screen, so hidden detailed
@@ -447,13 +445,9 @@ automation and embedding hosts.
 
 ## Use
 
-Create a Workbench-first project with **File > New Project**, or open an existing
-`.regmap.yaml` project from **File > Open Project**. A single project file can also be dragged
-from the file manager and dropped anywhere on the Workbench window. A new project starts with an
-empty, valid workspace. With no project open, use the toolbar's **New Project** or **Open Project**
-commands; the empty-state card provides guidance without duplicating those buttons. When a valid
-recent project exists, the card retains its direct **Reopen** action. Click **+ First Register**
-once to create the default Page, Register Block,
+The two buttons at the bottom of **Workspace** create and open projects. You can also drop one
+local `.regmap.yaml` file onto the window or choose **File > Open Recent**. A new project starts
+with an empty workspace. Click **+** in the Workspace header to create the default Page, Register Block,
 and first Register as one undoable edit. The hierarchy context menu remains available when explicit
 Page or Block naming is required. The window title shows
 the Workspace name together with the manifest's containing directory and file name, so separate
@@ -543,8 +537,7 @@ unique. All selections made before the Tag popup closes remain immediately visib
 Undo step, so one `Ctrl+Z` restores the complete Tag edit. A Register created while **Tag Filter** is active inherits that tag and remains visible
 in the filtered table. If an edit temporarily leaves the active Tag with no matches, the filter
 stays selected so Undo/Redo restores the same view; choose **All tags** to clear it explicitly.
-When a selected Block has no match, its empty state can add a Register that inherits the active
-Tag in one action; **Clear Filter** remains available as the secondary action.
+Choose **View > Filter Registers by Tag** to apply a tag or return to **All tags**.
 Search, Favorites, and Problems keep the active Tag Filter when the
 target Register already matches it; the filter is cleared with explicit feedback only when it
 would otherwise hide the target.
@@ -631,14 +624,10 @@ transaction, while multi-cell paste rejects the destructive Type cell. **Add Enu
 requires the Type cell when conversion would remove a Range.
 
 `Ctrl+S` validates and atomically saves the project, then updates its read-only XLSX workbook.
-The status badge reports model validation and workbook generation failures separately.
-The compact **XLSX** button in the main toolbar and **Open XLSX** in the File menu open the
-generated workbook in one step. While Workbench has unsaved edits, the toolbar button uses a
-warning color and the File action changes to **Open Last Saved XLSX**; both tooltips and result
-feedback state that the opened workbook does not contain those edits. After an output failure,
-the File action changes to **Open Existing XLSX** so an older workbook is never presented as the
-current synchronized result. The compact toolbar label stays fixed so the global search remains
-available in narrower windows.
+Open **Results** to inspect validation problems and workbook generation failures.
+**File > Open XLSX** opens the generated workbook. With unsaved edits, the menu shows
+**Open Last Saved XLSX**. After generation fails it shows **Open Existing XLSX** when an
+older workbook is still available.
 The Generated view lists each output's path, result, and last update time. If Excel is holding the
 XLSX file open, the project remains saved, the XLSX row reports failure, and **Retry outputs**
 runs the output step again after the workbook is closed.
@@ -647,7 +636,7 @@ the user to **Retry outputs** instead of attempting an invalid file launch. **Op
 disabled in that row's context menu while **Open Containing Folder** remains available when the
 directory exists.
 
-Use the toolbar search box to find an object or choose **All Search Results** to browse matches.
+Use the title-bar search box to find an object or choose **All Search Results** to browse matches.
 Double-clicking a Problem or Diff row selects the corresponding Workbench object.
 
 Older projects may contain Markdown, C header and RTL settings. Csrio ignores these entries

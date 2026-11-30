@@ -410,81 +410,21 @@ int main(int argumentCount, char* arguments[])
         [&application, &window, &result,
          output = options->output,
          showResults = options->width >= 1200] {
-            auto* pageHeader =
-                window.findChild<QWidget*>(
-                    QStringLiteral(
-                        "pageHeader"));
-            const auto criticalControlIsVisible =
-                [pageHeader, &window](
-                    const QString& objectName,
-                    const int minimumWidth) {
-                    QWidget* control =
-                        window.findChild<QWidget*>(
-                            objectName);
-                    if (pageHeader == nullptr ||
-                        control == nullptr ||
-                        !control->isVisibleTo(
-                            &window) ||
-                        control->width() <
-                            minimumWidth) {
-                        QTextStream(stderr)
-                            << QStringLiteral(
-                                   "critical control failed: %1 visible=%2 width=%3 minimum=%4\n")
-                                   .arg(objectName)
-                                   .arg(
-                                       control != nullptr &&
-                                       control->isVisibleTo(
-                                           &window))
-                                   .arg(
-                                       control == nullptr
-                                           ? -1
-                                           : control->width())
-                                   .arg(minimumWidth);
+            const auto controlsFit = [&window] {
+                QList<QRect> occupied;
+                for (const auto* name : {"newProjectButton", "openProjectButton", "globalSearchEdit", "resultsToggleButton"}) {
+                    const auto* widget = window.findChild<QWidget*>(name);
+                    if (!widget || !widget->isVisibleTo(&window)) return false;
+                    const QRect bounds(widget->mapTo(&window, QPoint()), widget->size());
+                    if (!window.rect().contains(bounds) || widget->width() < widget->minimumSizeHint().width())
                         return false;
-                    }
-                    const QRect bounds(
-                        control->mapTo(
-                            pageHeader,
-                            QPoint{0, 0}),
-                        control->size());
-                    const bool contained =
-                        pageHeader->rect()
-                            .contains(bounds);
-                    if (!contained) {
-                        QTextStream(stderr)
-                            << QStringLiteral(
-                                   "critical control outside header: %1 bounds=%2,%3 %4x%5 header=%6x%7\n")
-                                   .arg(objectName)
-                                   .arg(bounds.x())
-                                   .arg(bounds.y())
-                                   .arg(bounds.width())
-                                   .arg(bounds.height())
-                                   .arg(pageHeader->width())
-                                   .arg(pageHeader->height());
-                    }
-                    return contained;
-                };
-            if (!criticalControlIsVisible(
-                    QStringLiteral(
-                        "projectTitleLabel"),
-                    96) ||
-                !criticalControlIsVisible(
-                    QStringLiteral(
-                        "syncStateBadge"),
-                    60) ||
-                (showResults &&
-                 !criticalControlIsVisible(
-                     QStringLiteral(
-                         "syncStateBadge"),
-                     70)) ||
-                !criticalControlIsVisible(
-                    QStringLiteral(
-                        "moreProjectButton"),
-                    40) ||
-                !criticalControlIsVisible(
-                    QStringLiteral(
-                        "saveSyncButton"),
-                    104)) {
+                    for (const auto& prior : occupied)
+                        if (prior.intersects(bounds)) return false;
+                    occupied.push_back(bounds);
+                }
+                return true;
+            };
+            if (!controlsFit()) {
                 result = 9;
                 application.exit(result);
                 return;
@@ -543,7 +483,7 @@ int main(int argumentCount, char* arguments[])
                 400, &window,
                 [&application, &window,
                  &result, output,
-                 pageHeader, expectedSize = window.size()] {
+                 controlsFit, expectedSize = window.size()] {
                     if (window.size() != expectedSize) {
                         result = 8; application.exit(result); return;
                     }
@@ -579,50 +519,9 @@ int main(int argumentCount, char* arguments[])
                             result = 16; application.exit(result); return;
                         }
                     }
-                    const QStringList headerControls{
-                        QStringLiteral(
-                            "projectTitleLabel"),
-                        QStringLiteral(
-                            "fileStateBadge"),
-                        QStringLiteral(
-                            "syncStateBadge"),
-                        QStringLiteral(
-                            "generateButton"),
-                        QStringLiteral(
-                            "saveSyncButton")};
-                    QList<QRect> occupied;
-                    for (const QString& objectName :
-                         headerControls) {
-                        QWidget* control =
-                            window.findChild<QWidget*>(
-                                objectName);
-                        if (control == nullptr ||
-                            !control->isVisibleTo(
-                                &window)) {
-                            continue;
-                        }
-                        const QRect bounds(
-                            control->mapTo(
-                                pageHeader,
-                                QPoint{0, 0}),
-                            control->size());
-                        for (const QRect& prior :
-                             occupied) {
-                            if (prior.intersects(
-                                    bounds)) {
-                                QTextStream(stderr)
-                                    << QStringLiteral(
-                                           "header controls overlap after state update: %1\n")
-                                           .arg(
-                                               objectName);
-                                result = 11;
-                                application.exit(
-                                    result);
-                                return;
-                            }
-                        }
-                        occupied.push_back(
-                            bounds);
+                    if (!controlsFit()) {
+                        QTextStream(stderr) << "Workspace controls clipped or overlapping after update\n";
+                        result = 11; application.exit(result); return;
                     }
                     const QFileInfo target(output);
                     QDir{}.mkpath(

@@ -11,6 +11,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMenu>
 #include <QPointer>
 #include <QProxyStyle>
 #include <QSignalSpy>
@@ -357,29 +358,32 @@ private slots:
         QTest::qWait(50);
         auto* filter = window.findChild<QComboBox*>("tagFilter");
         auto* table = window.findChild<QTableView*>("registerView");
-        QVERIFY(filter && table && filter->lineEdit());
+        auto* menu = window.findChild<QMenu*>("registerTagFilterMenu");
+        QVERIFY(filter && table && filter->lineEdit() && menu);
         const int rows = table->model()->rowCount();
         const auto original = filter->currentText();
         QVERIFY(filter->findText("control") >= 0);
-        filter->lineEdit()->setFocus();
-        filter->lineEdit()->selectAll();
-        QTest::keyClicks(filter->lineEdit(), "control");
+        const auto typeFilter = [&](const QString& text) {
+            if (!menu->isVisible()) menu->popup(window.mapToGlobal(QPoint(100, 100)));
+            QTRY_VERIFY(filter->isVisible());
+            QTest::mouseClick(filter->lineEdit(), Qt::LeftButton);
+            QCoreApplication::processEvents();
+            filter->lineEdit()->selectAll();
+            QTest::keyClicks(filter->lineEdit(), text);
+        };
+        typeFilter("control");
         filter->completer()->popup()->hide();
+        menu->close();
         table->setFocus();
-        QCoreApplication::processEvents();
-        QCOMPARE(filter->currentText(), original);
+        QTRY_COMPARE(filter->currentText(), original);
         QCOMPARE(table->model()->rowCount(), rows);
 
-        filter->lineEdit()->setFocus();
-        filter->lineEdit()->selectAll();
-        QTest::keyClicks(filter->lineEdit(), "control");
+        typeFilter("control");
         QTest::keyClick(filter->lineEdit(), Qt::Key_Return);
         QTRY_COMPARE(filter->currentText(), QString("control"));
         QVERIFY(table->model()->rowCount() < rows);
 
-        filter->lineEdit()->setFocus();
-        filter->lineEdit()->selectAll();
-        QTest::keyClicks(filter->lineEdit(), "crit");
+        typeFilter("crit");
         auto* candidates = filter->completer()->popup();
         QTRY_VERIFY(candidates->isVisible());
         const auto candidate = candidates->model()->index(0, 0);
