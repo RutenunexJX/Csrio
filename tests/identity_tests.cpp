@@ -1,19 +1,42 @@
 #include "application_identity.hpp"
 #include "main_window.hpp"
 #include "project_controller.hpp"
+#include "regmap/core/project.hpp"
 #include "startup_options.hpp"
 
 #include <QAction>
 #include <QApplication>
+#include <QDir>
 #include <QFile>
+#include <QMap>
 #include <QMenu>
 #include <QSettings>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
 
 class IdentityTests final : public QObject {
     Q_OBJECT
     QTemporaryDir profile_;
+
+    static bool backUp(ProjectController& editor, const std::string& name)
+    {
+        return editor.editWorkspace("Rename workspace", [&](regmap::Workspace& workspace) {
+            workspace.name = name;
+        }) && QMetaObject::invokeMethod(&editor, "writeRecoveryDraft", Qt::DirectConnection);
+    }
+
+    static QMap<QString, QByteArray> recoveryContents(const QTemporaryDir& project)
+    {
+        QMap<QString, QByteArray> files;
+        const QDir directory(project.filePath(".regmap-workbench"));
+        for (const QString& name : directory.entryList({"*.yaml", "*.base.json", "*.meta.json"}, QDir::Files)) {
+            QFile file(directory.filePath(name));
+            if (!file.open(QIODevice::ReadOnly)) return {};
+            files.insert(name, file.readAll());
+        }
+        return files;
+    }
 
 private slots:
     void initTestCase()
@@ -110,6 +133,103 @@ private slots:
         QVERIFY(current.isDirty());
         QVERIFY(original.open(QIODevice::ReadOnly));
         QCOMPARE(original.readAll(), saved);
+    }
+
+    void isolatesDeskGridNodesFromStandaloneSaveAndDiscard()
+    {
+        QTemporaryDir project;
+        const QString manifest = project.filePath("shared.regmap.yaml");
+        const auto openNode = [&](ProjectController& node, const QString& owner) {
+            return node.openProjectSnapshot(regmap::loadProjectSnapshot(manifest.toStdWString()), owner);
+        };
+        ProjectController standalone;
+        QVERIFY(standalone.createProject(manifest));
+        {
+            ProjectController first, second;
+            QVERIFY(openNode(first, "node:first"));
+            QVERIFY(openNode(second, "node:second"));
+            QVERIFY(backUp(first, "First node"));
+            const auto firstFiles = recoveryContents(project);
+            QCOMPARE(firstFiles.size(), 3);
+            QVERIFY(backUp(second, "Second node"));
+            const auto nodeFiles = recoveryContents(project);
+            QCOMPARE(nodeFiles.size(), 6);
+            QVERIFY(backUp(standalone, "Standalone"));
+            QCOMPARE(recoveryContents(project).size(), 9);
+            standalone.save();
+            QVERIFY(!standalone.isDirty());
+            QCOMPARE(recoveryContents(project), nodeFiles);
+            QSignalSpy conflict(&first, &ProjectController::externalProjectSaveConflict);
+            first.save();
+            QCOMPARE(conflict.count(), 1);
+            QVERIFY(first.isDirty());
+            QVERIFY(second.isDirty());
+            QCOMPARE(recoveryContents(project), nodeFiles);
+        }
+        ProjectController second, first;
+        QVERIFY(openNode(second, "node:second"));
+        QVERIFY(second.restoreRecoveryDraft());
+        QCOMPARE(second.workspace()->name, std::string("Second node"));
+        second.discardRecoveryDraft();
+        QCOMPARE(recoveryContents(project).size(), 3);
+        QVERIFY(openNode(first, "node:first"));
+        const auto preview = first.recoveryDraftInfo(true);
+        QVERIFY(preview && preview->mergeBaseAvailable && preview->projectChangedSinceDraft);
+        QVERIFY(first.restoreRecoveryDraft(regmap::MergePreference::workbench, preview->revision));
+        QCOMPARE(first.workspace()->name, std::string("First node"));
+        QCOMPARE(regmap::openProject(manifest.toStdWString()).workspace->name, std::string("Standalone"));
+        first.save();
+        QVERIFY(!first.isDirty());
+        QVERIFY(recoveryContents(project).isEmpty());
+    }
+
+    void recoversUnclaimedConcurrentDraftAfterPrimaryIsDiscarded_data()
+    {
+        QTest::addColumn<QString>("newer");
+        QTest::newRow("no-primary-draft") << QString{};
+        QTest::newRow("unchanged-primary-draft") << QStringLiteral("unchanged");
+        QTest::newRow("invalid-primary-draft") << QStringLiteral("invalid");
+    }
+
+    void recoversUnclaimedConcurrentDraftAfterPrimaryIsDiscarded()
+    {
+        QFETCH(QString, newer);
+        QTemporaryDir project;
+        const QString manifest = project.filePath("shared.regmap.yaml");
+        {
+            ProjectController primary, secondary, observer;
+            QVERIFY(primary.createProject(manifest));
+            QVERIFY(secondary.openProject(manifest));
+            QVERIFY(backUp(primary, "Primary editor"));
+            QVERIFY(backUp(secondary, "Secondary editor"));
+            const auto files = recoveryContents(project);
+            QCOMPARE(files.size(), 6);
+            QVERIFY(observer.openProject(manifest));
+            QVERIFY(!observer.recoveryDraftAvailable());
+            observer.discardRecoveryDraft();
+            QCOMPARE(recoveryContents(project), files);
+            QVERIFY(!primary.openProject(project.filePath("missing.regmap.yaml"), true));
+            QCOMPARE(recoveryContents(project), files);
+            QVERIFY(primary.createProject(project.filePath("other.regmap.yaml"), true));
+            QCOMPARE(recoveryContents(project).size(), 3);
+        }
+        if (!newer.isEmpty()) {
+            QFile original(manifest);
+            QVERIFY(original.open(QIODevice::ReadOnly));
+            QFile primaryDraft(project.filePath(".regmap-workbench/shared.regmap.yaml.autosave.yaml"));
+            QVERIFY(primaryDraft.open(QIODevice::WriteOnly));
+            const auto content = newer == "invalid" ? QByteArray("invalid: [") : original.readAll();
+            QCOMPARE(primaryDraft.write(content), content.size());
+            QVERIFY(primaryDraft.flush());
+            QVERIFY(primaryDraft.setFileTime(QDateTime::currentDateTimeUtc().addSecs(60), QFileDevice::FileModificationTime));
+        }
+        ProjectController reopened;
+        QVERIFY(reopened.openProject(manifest));
+        QVERIFY(reopened.restoreRecoveryDraft());
+        QCOMPARE(reopened.workspace()->name, std::string("Secondary editor"));
+        reopened.save();
+        QVERIFY(!reopened.isDirty());
+        QCOMPARE(recoveryContents(project).size(), newer.isEmpty() ? 0 : 1);
     }
 };
 

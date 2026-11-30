@@ -26,6 +26,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <set>
 #include <utility>
@@ -52,8 +53,8 @@ public:
     ~ProjectController() override;
     [[nodiscard]] bool generationPending() const noexcept { return generationPending_; }
 
-    bool createProject(const QString& manifestPath);
-    bool openProjectSnapshot(regmap::ProjectLoadSnapshot snapshot);
+    bool createProject(const QString& manifestPath, bool discardCurrentDraft = false);
+    bool openProjectSnapshot(regmap::ProjectLoadSnapshot snapshot, const QString& deskGridOwner = {});
     [[nodiscard]] QString adoptedRevision() const;
     [[nodiscard]] QString diskRevision() const;
     QString adoptDiskRevision(const QString& expectedRevision, const QString& selectedId,
@@ -106,7 +107,6 @@ public:
             regmap::MergePreference::workbench,
         const QByteArray& expectedRevision = {});
     void discardRecoveryDraft();
-    void discardRecoveryDraft(const std::filesystem::path& projectPath);
     void deferExternalProjectReload();
 
     bool editWorkspace(
@@ -129,7 +129,7 @@ public:
     bool squashUndoSince(std::size_t startingDepth, const QString& description);
 
 public slots:
-    bool openProject(const QString& manifestPath);
+    bool openProject(const QString& manifestPath, bool discardCurrentDraft = false);
     void reload();
     void save();
     void finishPendingWorkbookSave();
@@ -161,6 +161,9 @@ private:
     QTimer stabilityTimer_;
     QTimer generatedFileRefreshTimer_;
     QTimer recoveryDraftTimer_;
+    struct RecoveryFiles;
+    std::unique_ptr<RecoveryFiles> recoveryFiles_;
+    QString recoveryOwner_;
     QDateTime recoveryBaseModified_;
     QByteArray acceptedManifestDigest_;
     QByteArray recoveryBaseDigest_;
@@ -210,7 +213,8 @@ private:
     void reloadImpl(
         bool automatic,
         regmap::ProjectLoadSnapshot* preloaded = nullptr, bool writeOutputs = true);
-    bool adoptOpenedProject(const std::filesystem::path& requestedPath, regmap::ProjectLoadSnapshot&& loaded);
+    bool adoptOpenedProject(const std::filesystem::path& requestedPath, regmap::ProjectLoadSnapshot&& loaded,
+                            const QString& recoveryOwner, bool discardCurrentDraft);
     void generateImpl(bool automatic, bool writeOutputs = true, bool loadingSnapshot = false);
     void rebuildDiagnostics();
     void refreshWatchPaths();
@@ -223,12 +227,6 @@ private:
     void persistProject();
     [[nodiscard]] bool manifestChangedOnDisk() const;
     void setExternalProjectChangePending(bool pending);
-    [[nodiscard]] static std::filesystem::path recoveryDraftPathFor(
-        const std::filesystem::path& projectPath);
-    [[nodiscard]] static std::filesystem::path recoveryBasePathFor(
-        const std::filesystem::path& projectPath);
-    [[nodiscard]] static std::filesystem::path recoveryMetadataPathFor(
-        const std::filesystem::path& projectPath);
     [[nodiscard]] std::optional<regmap::Workspace>
     loadRecoveryDraftBase() const;
 };

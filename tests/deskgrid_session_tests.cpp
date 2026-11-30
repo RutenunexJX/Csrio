@@ -165,9 +165,12 @@ public:
         peer->write(QJsonDocument(command).toJson(QJsonDocument::Compact) + '\n');
         peer->flush();
     }
-    void attach(QString parentPid = QString::number(QCoreApplication::applicationPid()))
+    void attach(QString parentPid = QString::number(QCoreApplication::applicationPid()),
+                const QString& recoveryOwner = {})
     {
-        send({{"op", "attach"}, {"parent", QString::number(surface.winId())}, {"parentPid", parentPid}});
+        QJsonObject message{{"op", "attach"}, {"parent", QString::number(surface.winId())}, {"parentPid", parentPid}};
+        if (!recoveryOwner.isEmpty()) message.insert("recoveryOwner", recoveryOwner);
+        send(message);
     }
     QJsonObject next(const QString& event, int timeout = 6000)
     {
@@ -186,9 +189,9 @@ public:
         detail += " awaiting " + event + ": " + QString::fromUtf8(process.readAll());
         return {};
     }
-    bool ready()
+    bool ready(const QString& recoveryOwner = {})
     {
-        attach();
+        attach(QString::number(QCoreApplication::applicationPid()), recoveryOwner);
         child = reinterpret_cast<HWND>(next("ready").value("hwnd").toString().toULongLong());
         if (!child || pidOf(child) != static_cast<DWORD>(process.processId()) ||
             GetParent(child) != hwnd(surface.winId()) || !(GetWindowLongPtrW(child, GWL_STYLE) & WS_CHILD)) return false;
@@ -344,6 +347,62 @@ private slots:
             QVERIFY(!retry.op("close", "closed").isEmpty());
             QVERIFY(retry.finished());
         }
+    }
+
+    void reopensCrashedNodeDraft_data()
+    {
+        QTest::addColumn<bool>("identified");
+        QTest::newRow("stable-node-id") << true;
+        QTest::newRow("legacy-host-target") << false;
+    }
+
+    void reopensCrashedNodeDraft()
+    {
+        QFETCH(bool, identified);
+        Projects files;
+        const auto location = locator(files.a, "reg-status", "field-ready");
+        const QString owner = identified ? QStringLiteral("map/node-A") : QString{};
+        {
+            Node writer;
+            QVERIFY2(writer.start(files.a, location), qPrintable(writer.detail));
+            QVERIFY2(writer.ready(owner), qPrintable(writer.detail));
+            QVERIFY(!writer.op("activate", "activated").isEmpty());
+            QTRY_VERIFY(writer.ownsFocus());
+            QVERIFY(writer.key(VK_DOWN));
+            QTRY_COMPARE(writer.state().value("selectedId").toString(), QStringLiteral("field-error"));
+            QVERIFY(writer.key(VK_UP));
+            QTRY_COMPARE(writer.state().value("selectedId").toString(), QStringLiteral("field-ready"));
+            QVERIFY(writer.key(VK_END));
+            QVERIFY(writer.key(VK_F2));
+            QTRY_VERIFY(writer.state().value("activeEditor").toBool());
+            QVERIFY(writer.key('A', true));
+            QVERIFY(writer.type("RECOVER_NODE"));
+            QVERIFY(writer.state().value("activeEditor").toBool());
+            QVERIFY(writer.key(VK_RETURN));
+            QTRY_VERIFY(writer.state().value("dirty").toBool());
+            const QDir drafts(QFileInfo(files.a).absoluteDir().filePath(".regmap-workbench"));
+            QTRY_COMPARE_WITH_TIMEOUT(drafts.entryList({"*.meta.json"}, QDir::Files).size(), 1, 6000);
+            writer.process.kill();
+            QVERIFY(writer.finished());
+        }
+        {
+            Node other;
+            const auto otherLocation = identified ? location : locator(files.a, "reg-control");
+            QVERIFY2(other.start(files.a, otherLocation), qPrintable(other.detail));
+            QVERIFY2(other.ready(identified ? QStringLiteral("map/node-B") : QString{}), qPrintable(other.detail));
+            QVERIFY(!other.op("activate", "activated").isEmpty());
+            QVERIFY2(!other.op("close", "closed").isEmpty(), qPrintable(other.detail));
+            QVERIFY(other.finished());
+        }
+        Node reopened;
+        QVERIFY2(reopened.start(files.a, location), qPrintable(reopened.detail));
+        QVERIFY2(reopened.ready(owner), qPrintable(reopened.detail));
+        QVERIFY(!reopened.op("activate", "activated").isEmpty());
+        QTRY_COMPARE(reopened.state().value("modal").toString(), QStringLiteral("Recovery Draft Found"));
+        QVERIFY(reopened.key(VK_ESCAPE));
+        QTRY_VERIFY(reopened.state().value("modal").toString().isEmpty());
+        QVERIFY(!reopened.op("close", "closed").isEmpty());
+        QVERIFY(reopened.finished());
     }
 
     void editsAndResumesIndependentNodes()

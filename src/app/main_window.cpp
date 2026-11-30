@@ -5673,7 +5673,7 @@ void MainWindow::buildActions()
         if (!confirmProjectReplacement()) {
             return;
         }
-        if (!controller_.createProject(path)) {
+        if (!controller_.createProject(path, discardRecoveryAfterReplacement_)) {
             finalizeProjectReplacement(false);
             const QString detail = statusBar()->currentMessage().isEmpty()
                 ? QStringLiteral(
@@ -8722,7 +8722,6 @@ bool MainWindow::confirmProjectReplacement()
 {
     if (deskGridManaged_) return false;
     discardRecoveryAfterReplacement_ = false;
-    discardedRecoveryProjectPath_.clear();
     if (!commitActiveEditor()) {
         return false;
     }
@@ -8747,13 +8746,12 @@ bool MainWindow::confirmProjectReplacement()
     }
 
     discardRecoveryAfterReplacement_ = true;
-    discardedRecoveryProjectPath_ = controller_.manifestPath();
     return true;
 }
 
 bool MainWindow::openProjectPath(const QString& path, bool offerRecovery)
 {
-    const bool opened = controller_.openProject(path);
+    const bool opened = controller_.openProject(path, discardRecoveryAfterReplacement_);
     finalizeProjectReplacement(opened);
     if (opened && offerRecovery) promptRecoveryDraft();
     return opened;
@@ -8826,12 +8824,7 @@ void MainWindow::finalizeProjectReplacement(bool succeeded)
         blockedAutoRevision_.clear();
         lastSaveConflictRevision_.clear();
     }
-    if (succeeded && discardRecoveryAfterReplacement_ &&
-        !discardedRecoveryProjectPath_.empty()) {
-        controller_.discardRecoveryDraft(discardedRecoveryProjectPath_);
-    }
     discardRecoveryAfterReplacement_ = false;
-    discardedRecoveryProjectPath_.clear();
 }
 
 bool MainWindow::keepCurrentProjectIfSame(

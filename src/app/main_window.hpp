@@ -56,7 +56,8 @@ class MainWindow final : public QMainWindow {
 public:
     explicit MainWindow(QWidget* parent = nullptr, bool deskGridManaged = false);
 
-    bool openDeskGridProject(const regmap::workbench::ProjectTarget& target, QString& code, QString& reason);
+    bool openDeskGridProject(const regmap::workbench::ProjectTarget& target, QString& code, QString& reason,
+                             const QString& recoveryOwner = {});
     QJsonObject deskGridState() const;
     QWidget* deskGridFocusTarget() const;
     void offerDeskGridRecovery();
@@ -265,7 +266,6 @@ private:
     std::vector<std::string> recentObjectIds_;
     std::string navigationWorkspaceId_;
     std::string activeNavigationObjectId_;
-    std::filesystem::path discardedRecoveryProjectPath_;
     bool modelEditInProgress_{false};
     bool refreshPending_{false};
     bool incrementalRefreshAmbiguous_{false};

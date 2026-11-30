@@ -9,12 +9,15 @@
 #include <QByteArray>
 #include <QCryptographicHash>
 #include <QCoreApplication>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLockFile>
 #include <QPointer>
 #include <QSaveFile>
+#include <QUuid>
 #include <QVariant>
 #include <QtConcurrentRun>
 
@@ -185,6 +188,66 @@ void useProjectSources(
 
 } // namespace
 
+struct ProjectController::RecoveryFiles {
+    explicit RecoveryFiles(const QString& stem)
+        : lock(stem + ".lock"), draft((stem + ".yaml").toStdWString()),
+          base((stem + ".base.json").toStdWString()), metadata((stem + ".meta.json").toStdWString())
+    {
+        lock.setStaleLockTime(0);
+    }
+
+    std::optional<regmap::Workspace> differentDraft(const regmap::Workspace& current) const
+    {
+        auto loaded = regmap::loadWorkspaceFromProjectFile(draft);
+        if (!loaded.workspace || loaded.workspace->id != current.id ||
+            regmap::serializeWorkspaceState(*loaded.workspace, false) == regmap::serializeWorkspaceState(current, false))
+            return std::nullopt;
+        return std::move(loaded.workspace);
+    }
+
+    static std::unique_ptr<RecoveryFiles> claim(const std::filesystem::path& project,
+                                                const QString& owner, const regmap::Workspace* recoverFor = nullptr)
+    {
+        const QFileInfo manifest(fromPath(project));
+        const QDir directory(manifest.absoluteDir().filePath(".regmap-workbench"));
+        QString stem = manifest.fileName() + ".autosave";
+        if (!owner.isEmpty()) {
+            const auto digest = QCryptographicHash::hash(owner.toUtf8(), QCryptographicHash::Sha256);
+            stem += ".deskgrid-" + QString::fromLatin1(digest.toHex().left(32));
+        }
+        const auto tryClaim = [&](const QString& name) -> std::unique_ptr<RecoveryFiles> {
+            auto files = std::make_unique<RecoveryFiles>(directory.filePath(name));
+            if (!files->lock.tryLock()) return {};
+            return files;
+        };
+        const QString secondary = stem + ".session-";
+        if (recoverFor) {
+            // A crashed secondary writer can leave the only draft even when the primary slot is free.
+            for (const auto& filename : directory.entryList({"*.yaml"}, QDir::Files, QDir::Time)) {
+                const QString name = filename.chopped(5);
+#ifdef Q_OS_WIN
+                constexpr auto sensitivity = Qt::CaseInsensitive;
+#else
+                constexpr auto sensitivity = Qt::CaseSensitive;
+#endif
+                if (name.compare(stem, sensitivity) != 0 &&
+                    (!name.startsWith(secondary, sensitivity) || QUuid(name.sliced(secondary.size())).isNull()))
+                    continue;
+                auto files = tryClaim(name);
+                if (files && files->differentDraft(*recoverFor)) return files;
+            }
+            return {};
+        }
+        if (!directory.mkpath(".")) return {};
+        auto primary = tryClaim(stem);
+        if (primary && !QFileInfo::exists(fromPath(primary->draft))) return primary;
+        return tryClaim(secondary + QUuid::createUuid().toString(QUuid::WithoutBraces));
+    }
+
+    QLockFile lock;
+    std::filesystem::path draft, base, metadata;
+};
+
 ProjectController::ProjectController(QObject* parent)
     : QObject(parent)
 {
@@ -222,7 +285,7 @@ ProjectController::ProjectController(QObject* parent)
         &ProjectController::writeRecoveryDraft);
 }
 
-bool ProjectController::createProject(const QString& manifestPath)
+bool ProjectController::createProject(const QString& manifestPath, bool discardCurrentDraft)
 {
     const std::filesystem::path path =
         std::filesystem::absolute(std::filesystem::path(manifestPath.toStdWString()))
@@ -269,7 +332,7 @@ bool ProjectController::createProject(const QString& manifestPath)
                 .arg(fromPath(path), detail, retainedState));
         return false;
     }
-    openProject(fromPath(path));
+    openProject(fromPath(path), discardCurrentDraft);
     return manifestPath_ == path && manifest_.has_value() &&
         store_.workspace() != nullptr &&
         store_.workspace()->id == workspace.id;
@@ -343,37 +406,26 @@ std::optional<RecoveryDraftInfo>
 ProjectController::recoveryDraftInfo(bool includePreview) const
 {
     const auto* current = store_.workspace();
-    if (manifestPath_.empty() || current == nullptr) {
+    if (!recoveryFiles_ || current == nullptr) {
         return std::nullopt;
     }
-    const std::filesystem::path path = recoveryDraftPathFor(manifestPath_);
+    const auto& path = recoveryFiles_->draft;
     const QFileInfo draftInfo(fromPath(path));
     if (!draftInfo.exists() || !draftInfo.isFile()) {
         return std::nullopt;
     }
-    auto loaded = regmap::loadWorkspaceFromProjectFile(path);
-    if (!loaded.workspace ||
-        loaded.workspace->id !=
-            current->id ||
-        regmap::serializeWorkspaceState(
-            *loaded.workspace,
-            false) ==
-            regmap::serializeWorkspaceState(
-                *current,
-                false)) {
-        return std::nullopt;
-    }
+    const auto draft = recoveryFiles_->differentDraft(*current);
+    if (!draft) return std::nullopt;
 
     RecoveryDraftInfo info;
     if (includePreview) {
-        info.differences = regmap::ui::inspectDifferences(*current, *loaded.workspace);
+        info.differences = regmap::ui::inspectDifferences(*current, *draft);
         const QByteArray currentState = QByteArray::fromStdString(
             regmap::serializeWorkspaceState(*current, false));
         const QByteArray draftState = QByteArray::fromStdString(
-            regmap::serializeWorkspaceState(*loaded.workspace, false));
+            regmap::serializeWorkspaceState(*draft, false));
         info.revision = QCryptographicHash::hash(currentState + draftState +
-            fileDigest(recoveryBasePathFor(manifestPath_)) +
-            fileDigest(recoveryMetadataPathFor(manifestPath_)), QCryptographicHash::Sha256);
+            fileDigest(recoveryFiles_->base) + fileDigest(recoveryFiles_->metadata), QCryptographicHash::Sha256);
     }
     if (const auto base =
             loadRecoveryDraftBase();
@@ -391,7 +443,7 @@ ProjectController::recoveryDraftInfo(bool includePreview) const
         const auto merge =
             regmap::mergeWorkspaces(
                 *base,
-                *loaded.workspace,
+                *draft,
                 *current,
                 regmap::MergePreference::
                     workbench);
@@ -436,9 +488,9 @@ void ProjectController::deferRecoveryDraft()
 
 QDateTime ProjectController::recoveryDraftModified() const
 {
-    return manifestPath_.empty()
+    return !recoveryFiles_
         ? QDateTime {}
-        : QFileInfo(fromPath(recoveryDraftPathFor(manifestPath_))).lastModified();
+        : QFileInfo(fromPath(recoveryFiles_->draft)).lastModified();
 }
 
 bool ProjectController::hasExternalProjectChange() const noexcept
@@ -600,8 +652,7 @@ bool ProjectController::restoreRecoveryDraft(
                 "Recovery draft is invalid, unchanged, or older than the saved project"));
         return false;
     }
-    auto loaded = regmap::loadWorkspaceFromProjectFile(
-        recoveryDraftPathFor(manifestPath_));
+    auto loaded = regmap::loadWorkspaceFromProjectFile(recoveryFiles_->draft);
     if (!loaded.workspace || loaded.workspace->id != current->id) {
         emit recoveryDraftStatusChanged(
             QStringLiteral("Recovery draft is invalid or belongs to another project"));
@@ -682,30 +733,10 @@ bool ProjectController::restoreRecoveryDraft(
 void ProjectController::discardRecoveryDraft()
 {
     recoveryDraftDeferred_ = false;
-    discardRecoveryDraft(manifestPath_);
-}
-
-void ProjectController::discardRecoveryDraft(
-    const std::filesystem::path& projectPath)
-{
-    if (projectPath.empty()) {
-        return;
-    }
-    static_cast<void>(
-        QFile::remove(
-            fromPath(
-                recoveryDraftPathFor(
-                    projectPath))));
-    static_cast<void>(
-        QFile::remove(
-            fromPath(
-                recoveryBasePathFor(
-                    projectPath))));
-    static_cast<void>(
-        QFile::remove(
-            fromPath(
-                recoveryMetadataPathFor(
-                    projectPath))));
+    if (!recoveryFiles_) return;
+    QFile::remove(fromPath(recoveryFiles_->draft));
+    QFile::remove(fromPath(recoveryFiles_->base));
+    QFile::remove(fromPath(recoveryFiles_->metadata));
 }
 
 void ProjectController::writeRecoveryDraft()
@@ -714,16 +745,15 @@ void ProjectController::writeRecoveryDraft()
     if (!manifest_ || !store_.workspace() || !store_.dirty()) {
         return;
     }
+    if (!recoveryFiles_) recoveryFiles_ = RecoveryFiles::claim(manifestPath_, recoveryOwner_);
+    if (!recoveryFiles_) {
+        emit recoveryDraftStatusChanged(QStringLiteral("Recovery draft could not be saved"));
+        return;
+    }
     regmap::ProjectManifest draftManifest = *manifest_;
-    const std::filesystem::path draftPath =
-        recoveryDraftPathFor(
-            manifestPath_);
-    const std::filesystem::path basePath =
-        recoveryBasePathFor(
-            manifestPath_);
-    const std::filesystem::path metadataPath =
-        recoveryMetadataPathFor(
-            manifestPath_);
+    const auto& draftPath = recoveryFiles_->draft;
+    const auto& basePath = recoveryFiles_->base;
+    const auto& metadataPath = recoveryFiles_->metadata;
     draftManifest.manifestPath =
         draftPath;
     std::vector<regmap::Diagnostic> diagnostics;
@@ -852,7 +882,7 @@ bool ProjectController::squashUndoSince(
     return squashed;
 }
 
-bool ProjectController::openProject(const QString& manifestPath)
+bool ProjectController::openProject(const QString& manifestPath, bool discardCurrentDraft)
 {
     const std::filesystem::path requestedPath =
         std::filesystem::absolute(std::filesystem::path(manifestPath.toStdWString()))
@@ -861,18 +891,20 @@ bool ProjectController::openProject(const QString& manifestPath)
         const PhaseTimer timer(this, "phaseLoadSnapshotMs");
         return regmap::loadProjectSnapshot(requestedPath);
     }();
-    return adoptOpenedProject(requestedPath, std::move(loaded));
+    return adoptOpenedProject(requestedPath, std::move(loaded), {}, discardCurrentDraft);
 }
 
-bool ProjectController::openProjectSnapshot(regmap::ProjectLoadSnapshot loaded)
+bool ProjectController::openProjectSnapshot(regmap::ProjectLoadSnapshot loaded, const QString& deskGridOwner)
 {
     if (!loaded.manifest() || !loaded.workspace()) return false;
     const auto path = loaded.manifest()->manifestPath;
-    return adoptOpenedProject(path, std::move(loaded));
+    return adoptOpenedProject(path, std::move(loaded),
+                              deskGridOwner.isEmpty() ? QStringLiteral("target:") : deskGridOwner, false);
 }
 
 bool ProjectController::adoptOpenedProject(const std::filesystem::path& requestedPath,
-                                          regmap::ProjectLoadSnapshot&& loaded)
+                                          regmap::ProjectLoadSnapshot&& loaded,
+                                          const QString& recoveryOwner, bool discardCurrentDraft)
 {
     const std::optional<std::string> requestedWorkspaceId =
         loaded.workspace() ? std::optional<std::string>(loaded.workspace()->id)
@@ -893,6 +925,11 @@ bool ProjectController::adoptOpenedProject(const std::filesystem::path& requeste
         return false;
     }
 
+    recoveryDraftTimer_.stop();
+    if (discardCurrentDraft) discardRecoveryDraft();
+    recoveryFiles_.reset();
+    recoveryOwner_ = recoveryOwner;
+    if (loaded.workspace()) recoveryFiles_ = RecoveryFiles::claim(requestedPath, recoveryOwner_, &*loaded.workspace());
     manifestPath_ = requestedPath;
     recoveryBaseModified_ =
         QFileInfo(fromPath(requestedPath))
@@ -1573,58 +1610,13 @@ void ProjectController::refreshExternalChangesFromDisk()
     emit externalProjectChangeChanged();
 }
 
-std::filesystem::path ProjectController::recoveryDraftPathFor(
-    const std::filesystem::path& projectPath)
-{
-    if (projectPath.empty()) {
-        return {};
-    }
-    return projectPath.parent_path() /
-        ".regmap-workbench" /
-        (projectPath.filename().generic_string() +
-         ".autosave.yaml");
-}
-
-std::filesystem::path ProjectController::recoveryBasePathFor(
-    const std::filesystem::path& projectPath)
-{
-    if (projectPath.empty()) {
-        return {};
-    }
-    return projectPath.parent_path() /
-        ".regmap-workbench" /
-        (projectPath.filename().generic_string() +
-         ".autosave.base.json");
-}
-
-std::filesystem::path ProjectController::recoveryMetadataPathFor(
-    const std::filesystem::path& projectPath)
-{
-    if (projectPath.empty()) {
-        return {};
-    }
-    return projectPath.parent_path() /
-        ".regmap-workbench" /
-        (projectPath.filename().generic_string() +
-         ".autosave.meta.json");
-}
-
 std::optional<regmap::Workspace>
 ProjectController::loadRecoveryDraftBase() const
 {
-    if (manifestPath_.empty()) {
-        return std::nullopt;
-    }
-    const std::filesystem::path draftPath =
-        recoveryDraftPathFor(
-            manifestPath_);
-    const std::filesystem::path basePath =
-        recoveryBasePathFor(
-            manifestPath_);
-    QFile metadataFile(
-        fromPath(
-            recoveryMetadataPathFor(
-                manifestPath_)));
+    if (!recoveryFiles_) return std::nullopt;
+    const auto& draftPath = recoveryFiles_->draft;
+    const auto& basePath = recoveryFiles_->base;
+    QFile metadataFile(fromPath(recoveryFiles_->metadata));
     if (!metadataFile.open(
             QIODevice::ReadOnly)) {
         return std::nullopt;

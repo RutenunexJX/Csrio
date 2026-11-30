@@ -185,7 +185,8 @@ void DeskGridSession::attach(const QJsonObject& message)
     window_.windowHandle()->setParent(surface_.get());
     if (GetParent(native(child_)) != parent || !(GetWindowLongPtrW(native(child_), GWL_STYLE) & WS_CHILD))
         return fail("attach_failed", tr("Windows did not attach the Workbench as a child window."));
-    if (!window_.openDeskGridProject(target, code, reason)) return fail(code, reason);
+    if (!window_.openDeskGridProject(target, code, reason, message.value("recoveryOwner").toString()))
+        return fail(code, reason);
     timeout_.stop();
     phase_ = Phase::suspended;
     qApp->installNativeEventFilter(this);

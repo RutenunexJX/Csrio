@@ -37,34 +37,8 @@ FetchContent_Declare(
         "${CMAKE_COMMAND}"
         "-DGIT_EXECUTABLE=${GIT_EXECUTABLE}"
         "-DSOURCE_DIR=<SOURCE_DIR>"
-        "-DPATCH_FILE=${CMAKE_CURRENT_LIST_DIR}/patches/qxlsx-absolute-opc-targets.patch"
-        -P "${CMAKE_CURRENT_LIST_DIR}/ApplyPatch.cmake"
-        COMMAND
-        "${CMAKE_COMMAND}"
-        "-DGIT_EXECUTABLE=${GIT_EXECUTABLE}"
-        "-DSOURCE_DIR=<SOURCE_DIR>"
-        "-DPATCH_FILE=${CMAKE_CURRENT_LIST_DIR}/patches/qxlsx-summary-rows-above.patch"
-        -P "${CMAKE_CURRENT_LIST_DIR}/ApplyPatch.cmake"
-        COMMAND
-        "${CMAKE_COMMAND}"
-        "-DGIT_EXECUTABLE=${GIT_EXECUTABLE}"
-        "-DSOURCE_DIR=<SOURCE_DIR>"
-        "-DPATCH_FILE=${CMAKE_CURRENT_LIST_DIR}/patches/qxlsx-freeze-filter.patch"
-        -P "${CMAKE_CURRENT_LIST_DIR}/ApplyPatch.cmake"
-        COMMAND
-        "${CMAKE_COMMAND}"
-        "-DGIT_EXECUTABLE=${GIT_EXECUTABLE}"
-        "-DSOURCE_DIR=<SOURCE_DIR>"
-        "-DPATCH_FILE=${CMAKE_CURRENT_LIST_DIR}/patches/qxlsx-deterministic-properties.patch"
-        -P "${CMAKE_CURRENT_LIST_DIR}/ApplyPatch.cmake"
-        COMMAND
-        "${CMAKE_COMMAND}"
-        "-DGIT_EXECUTABLE=${GIT_EXECUTABLE}"
-        "-DSOURCE_DIR=<SOURCE_DIR>"
-        "-DPATCH_FILE=${CMAKE_CURRENT_LIST_DIR}/patches/qxlsx-internal-hyperlinks.patch"
-        -P "${CMAKE_CURRENT_LIST_DIR}/ApplyPatch.cmake"
+        -P "${CMAKE_CURRENT_LIST_DIR}/ApplyQXlsxPatches.cmake"
 )
-FetchContent_MakeAvailable(QXlsx)
 
 # A source override skips FetchContent's patch step.
 if(FETCHCONTENT_SOURCE_DIR_QXLSX)
@@ -72,11 +46,11 @@ if(FETCHCONTENT_SOURCE_DIR_QXLSX)
         COMMAND "${CMAKE_COMMAND}"
             "-DGIT_EXECUTABLE=${GIT_EXECUTABLE}"
             "-DSOURCE_DIR=${FETCHCONTENT_SOURCE_DIR_QXLSX}"
-            "-DPATCH_FILE=${CMAKE_CURRENT_LIST_DIR}/patches/qxlsx-internal-hyperlinks.patch"
-            -P "${CMAKE_CURRENT_LIST_DIR}/ApplyPatch.cmake"
+            -P "${CMAKE_CURRENT_LIST_DIR}/ApplyQXlsxPatches.cmake"
         COMMAND_ERROR_IS_FATAL ANY
     )
 endif()
+FetchContent_MakeAvailable(QXlsx)
 
 if(TARGET QXlsx::QXlsx)
     set(REGMAP_XLSX_TARGET QXlsx::QXlsx)

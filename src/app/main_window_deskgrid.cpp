@@ -9,7 +9,7 @@
 #include <QTreeView>
 
 bool MainWindow::openDeskGridProject(const regmap::workbench::ProjectTarget& target,
-                                     QString& code, QString& reason)
+                                     QString& code, QString& reason, const QString& recoveryOwner)
 {
     code = QStringLiteral("invalid_project");
     auto snapshot = regmap::loadProjectSnapshot(std::filesystem::path(target.projectPath.toStdWString()));
@@ -38,7 +38,10 @@ bool MainWindow::openDeskGridProject(const regmap::workbench::ProjectTarget& tar
     }
     // Adopt the very snapshot whose object ownership was checked.
     const auto workspaceId = snapshot.workspace()->id;
-    const bool opened = controller_.openProjectSnapshot(std::move(snapshot));
+    // Older hosts identify a target but cannot distinguish two nodes at the same target.
+    const QString owner = recoveryOwner.isEmpty() ? QStringLiteral("target:") + target.objectId
+                                                  : QStringLiteral("node:") + recoveryOwner;
+    const bool opened = controller_.openProjectSnapshot(std::move(snapshot), owner);
     finalizeProjectReplacement(opened);
     const auto* current = currentWorkspaceForSuite(target.projectPath);
     if (!opened || !current || current->id != workspaceId) {

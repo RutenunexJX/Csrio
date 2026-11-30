@@ -277,7 +277,11 @@ contracts.
   from the first row.
 - Unsaved edits are written to a project-local recovery draft after a short idle period. A later
   project open offers Restore, Discard, or Not Now; restoring does not modify the project or
-  read-only outputs until **Save**. Each new draft records the saved-project model it was
+  read-only outputs until **Save**. Each standalone editor or DeskGrid node owns its own draft.
+  Reopen the same node to recover its edits. Standalone Csrio also opens drafts from older releases.
+  Older DeskGrid hosts identify drafts by the project's selected object. When multiple sessions
+  share an identity, reopening offers the most recent available draft and skips editors still using theirs.
+  Each new draft records the saved-project model it was
   based on. If CLI or another process later changes the project, independent disk and draft edits
   are merged. For values changed on both sides, the dialog states the conflict count and requires
   an explicit choice between disk and draft values; disk values are the default.

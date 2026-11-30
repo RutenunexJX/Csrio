@@ -28582,36 +28582,38 @@ void GuiSmokeTests::reusesAndRepairsRecoveryBaseline()
     createTwoRegisterProject(manifest);
     const QString basePath = directory.filePath(
         ".regmap-workbench/project.regmap.yaml.autosave.base.json");
-    ProjectController editing;
-    QVERIFY(editing.openProject(manifest));
-    const auto edit = [&](const std::string& description) {
-        return editing.editWorkspace("Edit recovery description", [&](regmap::Workspace& workspace) {
-            regmap::findRegister(workspace, "reg-control")->description = description;
-        });
-    };
-    QVERIFY(edit("First draft"));
-    QVERIFY(QMetaObject::invokeMethod(&editing, "writeRecoveryDraft", Qt::DirectConnection));
-    QFile base(basePath);
-    QVERIFY(base.open(QIODevice::ReadWrite));
-    const QByteArray original = base.readAll();
-    QVERIFY(!original.isEmpty());
-    QVERIFY(base.setFileTime(QDateTime::fromSecsSinceEpoch(946684800),
-                             QFileDevice::FileModificationTime));
-    base.close();
-    const auto retainedTime = QFileInfo(basePath).lastModified();
-    QVERIFY(edit("Second draft"));
-    QVERIFY(QMetaObject::invokeMethod(&editing, "writeRecoveryDraft", Qt::DirectConnection));
-    QCOMPARE(QFileInfo(basePath).lastModified(), retainedTime);
-    QVERIFY(base.open(QIODevice::WriteOnly | QIODevice::Truncate));
-    QCOMPARE(base.write("corrupted", 9), qint64{9});
-    base.close();
-    QVERIFY(QMetaObject::invokeMethod(&editing, "writeRecoveryDraft", Qt::DirectConnection));
-    QVERIFY(base.open(QIODevice::ReadOnly));
-    QCOMPARE(base.readAll(), original);
-    base.close();
-    QVERIFY(QFile::remove(basePath));
-    QVERIFY(edit("Latest draft"));
-    QVERIFY(QMetaObject::invokeMethod(&editing, "writeRecoveryDraft", Qt::DirectConnection));
+    {
+        ProjectController editing;
+        QVERIFY(editing.openProject(manifest));
+        const auto edit = [&](const std::string& description) {
+            return editing.editWorkspace("Edit recovery description", [&](regmap::Workspace& workspace) {
+                regmap::findRegister(workspace, "reg-control")->description = description;
+            });
+        };
+        QVERIFY(edit("First draft"));
+        QVERIFY(QMetaObject::invokeMethod(&editing, "writeRecoveryDraft", Qt::DirectConnection));
+        QFile base(basePath);
+        QVERIFY(base.open(QIODevice::ReadWrite));
+        const QByteArray original = base.readAll();
+        QVERIFY(!original.isEmpty());
+        QVERIFY(base.setFileTime(QDateTime::fromSecsSinceEpoch(946684800),
+                                 QFileDevice::FileModificationTime));
+        base.close();
+        const auto retainedTime = QFileInfo(basePath).lastModified();
+        QVERIFY(edit("Second draft"));
+        QVERIFY(QMetaObject::invokeMethod(&editing, "writeRecoveryDraft", Qt::DirectConnection));
+        QCOMPARE(QFileInfo(basePath).lastModified(), retainedTime);
+        QVERIFY(base.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        QCOMPARE(base.write("corrupted", 9), qint64{9});
+        base.close();
+        QVERIFY(QMetaObject::invokeMethod(&editing, "writeRecoveryDraft", Qt::DirectConnection));
+        QVERIFY(base.open(QIODevice::ReadOnly));
+        QCOMPARE(base.readAll(), original);
+        base.close();
+        QVERIFY(QFile::remove(basePath));
+        QVERIFY(edit("Latest draft"));
+        QVERIFY(QMetaObject::invokeMethod(&editing, "writeRecoveryDraft", Qt::DirectConnection));
+    }
     ProjectController recovered;
     QVERIFY(recovered.openProject(manifest));
     const auto recoveryInfo = recovered.recoveryDraftInfo();
@@ -28640,18 +28642,20 @@ void GuiSmokeTests::recoversAutosavedDrafts()
         QStringLiteral(
             ".regmap-workbench/project.regmap.yaml.autosave.meta.json"));
 
-    ProjectController editingController;
-    QVERIFY(editingController.openProject(manifest));
-    QVERIFY(editingController.editWorkspace(
-        QStringLiteral("Create recovery draft"),
-        [](regmap::Workspace& workspace) {
-            auto* reg = regmap::findRegister(workspace, "reg-control");
-            QVERIFY(reg != nullptr);
-            reg->description = "Recovered description";
-        }));
-    QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(draftPath), 5000);
-    QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(basePath), 5000);
-    QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(metadataPath), 5000);
+    {
+        ProjectController editingController;
+        QVERIFY(editingController.openProject(manifest));
+        QVERIFY(editingController.editWorkspace(
+            QStringLiteral("Create recovery draft"),
+            [](regmap::Workspace& workspace) {
+                auto* reg = regmap::findRegister(workspace, "reg-control");
+                QVERIFY(reg != nullptr);
+                reg->description = "Recovered description";
+            }));
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(draftPath), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(basePath), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(metadataPath), 5000);
+    }
 
     ProjectController recoveredController;
     QVERIFY(recoveredController.openProject(manifest));
