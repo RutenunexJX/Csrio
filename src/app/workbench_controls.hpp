@@ -52,7 +52,8 @@ QToolBar* toolBar(const QString& title, QWidget* parent);
 void addAction(QToolBar* toolbar, QAction* action);
 QTabWidget* tabWidget(QWidget* parent);
 QStatusBar* statusBar(QWidget* parent);
-QWidget* installWindowChrome(QMainWindow* window, QWidget* search = nullptr);
+QWidget* installWindowChrome(QMainWindow* window, QWidget* content = nullptr,
+                             const QList<QWidget*>& captionControls = {});
 bool windowChromeNativeEvent(QWidget* chrome, const QByteArray& type, void* message, qintptr* result);
 QListView* listView(QWidget* parent);
 QListWidget* listWidget(QWidget* parent);

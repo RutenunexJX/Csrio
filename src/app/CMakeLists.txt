@@ -34,6 +34,8 @@ add_library(
     workbench_panel_motion.cpp
     workbench_cell_editors.cpp
     workbench_window_chrome.cpp
+    workspace_header.cpp
+    workspace_header.hpp
 )
 add_library(RegMap::WorkbenchUi ALIAS regmap_workbench_ui)
 if(SuiteApp_FOUND)

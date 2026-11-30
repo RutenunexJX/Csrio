@@ -4499,7 +4499,7 @@ void GuiSmokeTests::placesNewHierarchyObjectsWithoutAddressErrors()
         }));
     QTRY_VERIFY_WITH_TIMEOUT(
         selectHierarchyObject(QStringLiteral("space-main")), 2000);
-    QCOMPARE(add->text(), QStringLiteral("+"));
+    QCOMPARE(add->text(), QStringLiteral("+ Block"));
     QCOMPARE(add->accessibleName(),
              QStringLiteral("Add Register Block"));
     add->click();
@@ -4534,7 +4534,7 @@ void GuiSmokeTests::placesNewHierarchyObjectsWithoutAddressErrors()
         }));
     QTRY_VERIFY_WITH_TIMEOUT(
         selectHierarchyObject(QStringLiteral("space-main")), 2000);
-    QCOMPARE(add->text(), QStringLiteral("+"));
+    QCOMPARE(add->text(), QStringLiteral("+ Block"));
     QCOMPARE(add->accessibleName(),
              QStringLiteral("Add Register Block"));
     add->click();
@@ -4570,7 +4570,7 @@ void GuiSmokeTests::placesNewHierarchyObjectsWithoutAddressErrors()
         QStringLiteral("no free address range")));
 
     QVERIFY(selectHierarchyObject(smallBlockId));
-    QCOMPARE(add->text(), QStringLiteral("+"));
+    QCOMPARE(add->text(), QStringLiteral("+ Register"));
     QCOMPARE(add->accessibleName(),
              QStringLiteral("Add Register"));
     add->click();
@@ -25192,7 +25192,7 @@ void GuiSmokeTests::createsFirstRegisterWithOneAction()
     QVERIFY(add != nullptr);
     QVERIFY(registers != nullptr);
     QVERIFY(controller != nullptr);
-    QCOMPARE(add->text(), QStringLiteral("+"));
+    QCOMPARE(add->text(), QStringLiteral("+ First Register"));
     QCOMPARE(add->accessibleName(),
              QStringLiteral("Create First Register"));
     QCOMPARE(registers->model()->rowCount(), 1);
@@ -25226,7 +25226,7 @@ void GuiSmokeTests::createsFirstRegisterWithOneAction()
         controller->workspace()->addressSpaces.empty(),
         2000);
     QTRY_COMPARE_WITH_TIMEOUT(
-        add->text(), QStringLiteral("+"), 2000);
+        add->text(), QStringLiteral("+ First Register"), 2000);
     QCOMPARE(add->accessibleName(),
              QStringLiteral("Create First Register"));
     QVERIFY(!controller->isDirty());

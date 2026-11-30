@@ -98,6 +98,6 @@ void MainWindow::leaveDeskGrid(bool lostNativeWindow)
     newProjectAction_->setEnabled(true);
     openProjectAction_->setEnabled(true);
     recentProjectsMenu_->setEnabled(true);
-    installWindowSearch();
+    installWorkspaceHeader();
     updateResponsiveLayout();
 }

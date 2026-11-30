@@ -1,7 +1,8 @@
 # Csrio
 
-In 0.4.19, New Project and Open Project are at the bottom of the Workspace pane.
-Search is centered in the title bar and Results opens from the lower left. The Register
+The top bar groups the menus, project search and current filename. An asterisk marks
+unsaved edits. New Project and Open Project are at the bottom of the Workspace pane,
+and Results opens from the lower left. The Register
 table sits directly below the Page and Block properties. Select a row in Problems to locate
 the affected object.
 
@@ -81,7 +82,7 @@ Workspace -> Page -> Register Block -> Register -> Field -> Enum Value
 ## Quick start
 
 1. Use **New Project** or **Open Project** at the bottom of the Workspace pane.
-2. For a new map, click **+** in the Workspace header to add the first Register. To control names and layout explicitly,
+2. For a new map, click **+ First Register** on the selected Workspace row. To control names and layout explicitly,
    right-click the Workspace/Page/Block tree and create the required Page, Block, and Register.
 3. Select a Block. Single-click a cell to select it; double-click or press `F2` to edit it.
    Registers occupy fixed four-byte address slots.
@@ -447,9 +448,10 @@ automation and embedding hosts.
 
 The two buttons at the bottom of **Workspace** create and open projects. You can also drop one
 local `.regmap.yaml` file onto the window or choose **File > Open Recent**. A new project starts
-with an empty workspace. Click **+** in the Workspace header to create the default Page, Register Block,
+with an empty workspace. Click **+ First Register** on the Workspace row to create the default Page, Register Block,
 and first Register as one undoable edit. The hierarchy context menu remains available when explicit
-Page or Block naming is required. The window title shows
+Page or Block naming is required. Selecting a Page or Block puts **+ Block** or **+ Register**
+on that row. The Windows task switcher shows
 the Workspace name together with the manifest's containing directory and file name, so separate
 projects remain distinguishable in the task switcher. Project directories and filenames support
 native Unicode characters and spaces across Workbench and `regmapc`.

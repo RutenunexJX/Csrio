@@ -61,6 +61,7 @@ class ELA_EXPORT ElaAppBar : public QWidget
     Q_PROPERTY_CREATE_Q_H(int, RibbonHeight)
 public:
     explicit ElaAppBar(QWidget* parent = nullptr);
+    ElaAppBar(QWidget* parent, QWidget* captionContent, const QList<QWidget*>& captionControls);
     ~ElaAppBar() override;
 
     void setCustomWidget(ElaAppBarType::CustomArea customArea, QWidget* customWidget, QObject* hitTestObject = nullptr, const QString& hitTestFunctionName = "");

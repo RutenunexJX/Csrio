@@ -6,6 +6,7 @@
 #include "table_selection_utils.hpp"
 #include "workbench_theme.hpp"
 #include "workbench_controls.hpp"
+#include "workspace_header.hpp"
 
 #include "regmap/core/model_tokens.hpp"
 #include "regmap/core/serialization.hpp"
@@ -849,28 +850,6 @@ parseNumericRangeText(const QString& value)
     return WorkbenchTheme::monospaceFont();
 }
 
-void layoutWindowSearch(QWidget* search, int windowWidth)
-{
-    int width = std::clamp(windowWidth / 3, 190, 520);
-    auto* menu = qobject_cast<QMenuBar*>(search->parentWidget());
-    if (!menu) {
-        search->setFixedWidth(width);
-        return;
-    }
-    // A DeskGrid child or a system caption uses the highest application-owned row.
-    const int spacing = WorkbenchTheme::metrics().baseSpacing;
-    int menuEnd = 0;
-    for (auto* action : menu->actions()) {
-        if (action->isVisible()) menuEnd = qMax(menuEnd, menu->actionGeometry(action).right() + 1);
-    }
-    width = qMin(width, qMax(0, menu->width() - menuEnd - 2 * spacing));
-    search->setFixedWidth(width);
-    const int height = search->sizeHint().height();
-    menu->setMinimumHeight(height + 2);
-    search->setGeometry(qMax(menuEnd + spacing, (menu->width() - width) / 2),
-                        (menu->height() - height) / 2, width, height);
-}
-
 class PanelScrollArea final : public QScrollArea {
 public:
     using QScrollArea::QScrollArea;
@@ -1537,9 +1516,23 @@ public:
 
 class HierarchyItemDelegate final : public QStyledItemDelegate {
 public:
-    explicit HierarchyItemDelegate(QObject* parent = nullptr)
-        : QStyledItemDelegate(parent)
+    HierarchyItemDelegate(QPushButton* rowAction, QObject* parent)
+        : QStyledItemDelegate(parent), rowAction_(rowAction) {}
+
+    void paint(QPainter* painter, const QStyleOptionViewItem& option,
+               const QModelIndex& index) const override
     {
+        QStyleOptionViewItem item(option);
+        initStyleOption(&item, index);
+        if (item.state.testFlag(QStyle::State_Selected)) {
+            item.font.setBold(true);
+            item.backgroundBrush = WorkbenchTheme::currentTokens().selection;
+            item.state &= ~(QStyle::State_Selected | QStyle::State_MouseOver);
+            if (!rowAction_->isHidden())
+                item.rect.setRight(qMin(item.rect.right(), rowAction_->x() - 4));
+        }
+        QStyle* style = item.widget ? item.widget->style() : QApplication::style();
+        style->drawControl(QStyle::CE_ItemViewItem, &item, painter, item.widget);
     }
 
     [[nodiscard]] QWidget* createEditor(
@@ -1559,7 +1552,7 @@ public:
                                  const QModelIndex& index) const override
     {
         QSize result = QStyledItemDelegate::sizeHint(option, index);
-        result.setHeight(std::max(result.height(), 30));
+        result.setHeight(std::max(result.height(), 32));
         return result;
     }
 
@@ -1569,6 +1562,8 @@ public:
         Q_UNUSED(index)
         editor->setGeometry(option.rect.adjusted(1, 1, -1, -1));
     }
+private:
+    QPushButton* rowAction_;
 };
 
 class FieldHierarchyDelegate final : public QStyledItemDelegate {
@@ -1870,7 +1865,72 @@ public:
 
     void setDropHandler(DropHandler handler) { dropHandler_ = std::move(handler); }
 
+    void setRowAction(QPushButton* button)
+    {
+        rowAction_ = button;
+        setItemDelegate(new HierarchyItemDelegate(button, this));
+        syncRowAction();
+    }
+
+    void syncRowAction()
+    {
+        if (!rowAction_) return;
+        const QRect row = visualRect(currentIndex());
+        if (state() == EditingState || !row.intersects(viewport()->rect())) {
+            rowAction_->hide();
+            return;
+        }
+        const int width = rowAction_->sizeHint().width();
+        const int height = qMin(row.height() - 2, rowAction_->sizeHint().height());
+        rowAction_->setGeometry(viewport()->width() - width - 5, row.top() + (row.height() - height) / 2,
+                                width, height);
+        rowAction_->show();
+    }
+
 protected:
+    void paintEvent(QPaintEvent* event) override
+    {
+        syncRowAction();
+        QTreeView::paintEvent(event);
+    }
+
+    void scrollContentsBy(int dx, int dy) override
+    {
+        QTreeView::scrollContentsBy(dx, dy);
+        syncRowAction();
+    }
+
+    void drawRow(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override
+    {
+        const bool selected = selectionModel()->isSelected(index);
+        const QRect row(0, option.rect.y(), viewport()->width(), option.rect.height());
+        if (selected) painter->fillRect(row, WorkbenchTheme::currentTokens().selection);
+        QTreeView::drawRow(painter, option, index);
+        if (selected) painter->fillRect(row.left(), row.top(), 3, row.height(), WorkbenchTheme::currentTokens().focus);
+    }
+
+    void drawBranches(QPainter* painter, const QRect& rect, const QModelIndex& index) const override
+    {
+        if (index.parent().isValid()) {
+            painter->save();
+            painter->setPen(QPen(WorkbenchTheme::currentTokens().border, 1, Qt::DotLine));
+            int x = rect.right() - indentation() / 2;
+            const int y = rect.center().y();
+            const int gap = model()->hasChildren(index) ? 5 : 0;
+            painter->drawLine(x, rect.top(), x, y - gap);
+            if (index.row() + 1 < model()->rowCount(index.parent()))
+                painter->drawLine(x, y + gap, x, rect.bottom());
+            painter->drawLine(x + gap, y, rect.right(), y);
+            for (auto parent = index.parent(); parent.parent().isValid(); parent = parent.parent()) {
+                x -= indentation();
+                if (parent.row() + 1 < model()->rowCount(parent.parent()))
+                    painter->drawLine(x, rect.top(), x, rect.bottom());
+            }
+            painter->restore();
+        }
+        QTreeView::drawBranches(painter, rect, index);
+    }
+
     void startDrag(Qt::DropActions supportedActions) override
     {
         const QModelIndex source = currentIndex();
@@ -1955,6 +2015,7 @@ protected:
     }
 
 private:
+    QPushButton* rowAction_{nullptr};
     int objectRole_;
     DropHandler dropHandler_;
 };
@@ -4340,7 +4401,7 @@ MainWindow::MainWindow(QWidget* parent, bool deskGridManaged)
     setStatusBar(WorkbenchControls::statusBar(this));
     buildUi();
     buildActions();
-    installWindowSearch();
+    installWorkspaceHeader();
     connectSignals();
     buildWorkflowActions();
     refreshRangeClipboardState();
@@ -4383,7 +4444,11 @@ void MainWindow::buildUi()
     hierarchyView_->setModel(hierarchyModel_);
     hierarchyView_->setHeaderHidden(true);
     hierarchyView_->setUniformRowHeights(true);
-    hierarchyView_->setItemDelegate(new HierarchyItemDelegate(hierarchyView_));
+    hierarchyView_->setIndentation(20);
+    hierarchyView_->setIconSize(QSize(17, 17));
+    hierarchyView_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    hierarchyView_->header()->setStretchLastSection(false);
+    hierarchyView_->header()->setSectionResizeMode(QHeaderView::Stretch);
     hierarchyView_->setEditTriggers(QAbstractItemView::DoubleClicked |
                                     QAbstractItemView::EditKeyPressed);
     hierarchyView_->setExpandsOnDoubleClick(false);
@@ -4417,7 +4482,7 @@ void MainWindow::buildUi()
         QSizePolicy::Expanding);
     auto* hierarchyLayout = new QVBoxLayout(hierarchyPanel);
     hierarchyLayout->setContentsMargins(0, 0, 0, 0);
-    hierarchyLayout->setSpacing(density.baseSpacing);
+    hierarchyLayout->setSpacing(0);
     auto* hierarchyHeader = new QWidget(hierarchyPanel);
     hierarchyHeader->setObjectName(QStringLiteral("hierarchyHeaderBar"));
     auto* hierarchyHeaderLayout = new QHBoxLayout(hierarchyHeader);
@@ -4431,9 +4496,12 @@ void MainWindow::buildUi()
         WorkbenchControls::label(QStringLiteral("Workspace"), hierarchyHeader);
     hierarchyTitle->setObjectName(QStringLiteral("hierarchyTitle"));
     hierarchyTitle->setToolTip(QStringLiteral("Workspace / Pages / Blocks"));
-    hierarchyAddButton_ = WorkbenchControls::pushButton(QStringLiteral("+ Page"), hierarchyHeader);
+    hierarchyAddButton_ = new QPushButton(QStringLiteral("+ Page"), hierarchyTree->viewport());
     hierarchyAddButton_->setObjectName(QStringLiteral("hierarchyAddButton"));
+    hierarchyAddButton_->setFlat(true);
+    hierarchyAddButton_->setFocusPolicy(Qt::TabFocus);
     hierarchyAddButton_->setEnabled(false);
+    hierarchyTree->setRowAction(hierarchyAddButton_);
     favoriteToggleButton_ = WorkbenchControls::toolButton(hierarchyHeader);
     favoriteToggleButton_->setObjectName(QStringLiteral("favoriteToggleButton"));
     favoriteToggleButton_->setText(QStringLiteral("\u2606"));
@@ -4468,7 +4536,6 @@ void MainWindow::buildUi()
     hierarchyHeaderLayout->addWidget(hierarchyTitle, 1);
     hierarchyHeaderLayout->addWidget(favoriteToggleButton_);
     hierarchyHeaderLayout->addWidget(quickNavigationButton_);
-    hierarchyHeaderLayout->addWidget(hierarchyAddButton_);
     hierarchyLayout->addWidget(hierarchyHeader);
     hierarchyLayout->addWidget(hierarchyView_, 1);
     connect(
@@ -5248,7 +5315,7 @@ void MainWindow::buildUi()
     workspaceSplitter_->handle(1)->setAccessibleName(
         QStringLiteral(
             "Resize Workspace navigation"));
-    workspaceSplitter_->setSizes({230, 1260});
+    workspaceSplitter_->setSizes({270, 1220});
 
     problemsView_ = WorkbenchControls::resultTable(this);
     problemsView_->setObjectName(QStringLiteral("problemsView"));
@@ -5564,20 +5631,22 @@ void MainWindow::buildUi()
     WorkbenchControls::installPanelMotion(fieldPanel_, Qt::RightEdge);
 }
 
-void MainWindow::installWindowSearch()
+void MainWindow::installWorkspaceHeader()
 {
-    auto* menu = menuBar();
-    const bool wasInMenu = windowSearch_->parentWidget() == menu;
-    if (!deskGridManaged_) windowChrome_ = WorkbenchControls::installWindowChrome(this, windowSearch_);
-    if (windowChrome_ && wasInMenu) {
-        menu->removeEventFilter(this);
-        menu->setMinimumHeight(0);
-    } else if (!windowChrome_ && !wasInMenu) {
-        windowSearch_->setParent(menu);
-        menu->installEventFilter(this);
-        windowSearch_->show();
+    if (!workspaceHeader_)
+        workspaceHeader_ = new WorkspaceHeader(appMenus_, windowSearch_, this);
+    if (!deskGridManaged_ && !windowChrome_)
+        windowChrome_ = WorkbenchControls::installWindowChrome(this, workspaceHeader_, {appMenus_, windowSearch_});
+    if (windowChrome_) {
+        // On DeskGrid release the header has been reparented into the native caption.
+        if (menuWidget()) setMenuWidget(nullptr);
+    } else if (!menuWidget()) {
+        auto* host = new QWidget(this);
+        auto* layout = new QVBoxLayout(host);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->addWidget(workspaceHeader_);
+        setMenuWidget(host);
     }
-    layoutWindowSearch(windowSearch_, width());
 }
 
 void MainWindow::buildActions()
@@ -6148,24 +6217,35 @@ void MainWindow::buildActions()
     exitAction->setShortcut(QKeySequence::Quit);
     connect(exitAction, &QAction::triggered, this, &QWidget::close);
 
-    setMenuBar(WorkbenchControls::menuBar(this));
-    QMenu* fileMenu = WorkbenchControls::addMenu(menuBar(), QStringLiteral("File"));
+    appMenus_ = WorkbenchControls::menuBar(this);
+    appMenus_->setObjectName(QStringLiteral("workspaceMenus"));
+    QMenu* fileMenu = WorkbenchControls::addMenu(appMenus_, QStringLiteral("File"));
     addAction(newProjectAction_);
     addAction(openProjectAction_);
     auto* workspacePane = hierarchyView_->parentWidget();
-    auto* projectButtons = new QHBoxLayout;
+    auto* footer = new QWidget(workspacePane);
+    footer->setObjectName(QStringLiteral("workspaceProjectActions"));
+    auto* projectButtons = new QHBoxLayout(footer);
+    projectButtons->setContentsMargins(6, 7, 6, 6);
+    projectButtons->setSpacing(6);
+    int projectButtonWidth = 0;
     for (auto* action : {newProjectAction_, openProjectAction_}) {
-        auto* button = WorkbenchControls::toolButton(workspacePane);
+        auto* button = WorkbenchControls::toolButton(footer);
         button->setObjectName(action == newProjectAction_ ? QStringLiteral("newProjectButton")
                                                          : QStringLiteral("openProjectButton"));
         button->setDefaultAction(action);
-        button->setToolButtonStyle(Qt::ToolButtonTextOnly);
+        button->setIcon(workspaceIcon(action == newProjectAction_ ? WorkspaceGlyph::newProject : WorkspaceGlyph::folder));
+        button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
         button->setProperty("requiresEditorCommit", true);
         button->installEventFilter(this);
-        projectButtons->addWidget(button);
+        button->ensurePolished();
+        projectButtonWidth = qMax(projectButtonWidth, button->minimumSizeHint().width());
+        projectButtons->addWidget(button, 1);
     }
-    projectButtons->addStretch();
-    static_cast<QVBoxLayout*>(workspacePane->layout())->addLayout(projectButtons);
+    for (int i = 0; i < projectButtons->count(); ++i)
+        projectButtons->itemAt(i)->widget()->setMinimumWidth(projectButtonWidth);
+    static_cast<QVBoxLayout*>(workspacePane->layout())->addWidget(footer);
     recentProjectsMenu_ =
         WorkbenchControls::addMenu(fileMenu, QStringLiteral("Open Recent"));
     recentProjectsMenu_->setObjectName(
@@ -6178,7 +6258,7 @@ void MainWindow::buildActions()
     fileMenu->addAction(reloadAction_);
     fileMenu->addSeparator();
     fileMenu->addAction(exitAction);
-    QMenu* editMenu = WorkbenchControls::addMenu(menuBar(), QStringLiteral("Edit"));
+    QMenu* editMenu = WorkbenchControls::addMenu(appMenus_, QStringLiteral("Edit"));
     editMenu->addAction(undoAction_);
     editMenu->addAction(redoAction_);
     editMenu->addSeparator();
@@ -6199,7 +6279,7 @@ void MainWindow::buildActions()
     connect(referencesAction,&QAction::triggered,this,&MainWindow::showReferenceChecks);
     editMenu->addAction(referencesAction);
 
-    QMenu* viewMenu = WorkbenchControls::addMenu(menuBar(), QStringLiteral("View"));
+    QMenu* viewMenu = WorkbenchControls::addMenu(appMenus_, QStringLiteral("View"));
     viewMenu->addAction(
         toggleResultsAction_);
     viewMenu->addSeparator();
@@ -6273,7 +6353,7 @@ void MainWindow::buildActions()
                 WorkbenchTheme::Mode::dark);
         });
 
-    QMenu* projectMenu = WorkbenchControls::addMenu(menuBar(), QStringLiteral("Project"));
+    QMenu* projectMenu = WorkbenchControls::addMenu(appMenus_, QStringLiteral("Project"));
     projectMenu->addAction(generateAction_);
     projectMenu->addAction(openSourceAction_);
 
@@ -6304,6 +6384,7 @@ void MainWindow::buildActions()
     searchLayout->setSpacing(WorkbenchTheme::metrics().baseSpacing);
     globalSearchEdit_ = WorkbenchControls::lineEdit(windowSearch_);
     globalSearchEdit_->setObjectName(QStringLiteral("globalSearchEdit"));
+    globalSearchEdit_->addAction(workspaceIcon(WorkspaceGlyph::search), QLineEdit::LeadingPosition);
     globalSearchEdit_->setAccessibleName(
         QStringLiteral(
             "Global register-map search"));
@@ -7065,6 +7146,7 @@ void MainWindow::connectSignals()
     });
 
     connect(hierarchyAddButton_, &QPushButton::clicked, this, [this] {
+        if (hierarchyInteractionBlocked_) return;
         const auto* workspace =
             controller_.workspace();
         if (workspace == nullptr) {
@@ -7729,9 +7811,6 @@ bool MainWindow::eventFilter(
     QObject* watched,
     QEvent* event)
 {
-    if (windowSearch_ && watched == windowSearch_->parentWidget() && qobject_cast<QMenuBar*>(watched) &&
-        (event->type() == QEvent::Resize || event->type() == QEvent::Show || event->type() == QEvent::LayoutRequest))
-        layoutWindowSearch(windowSearch_, width());
     if (watched == diffView_ && event->type() == QEvent::Show)
         QTimer::singleShot(0, this, &MainWindow::refreshChangeDetails);
     if (watched->property("requiresEditorCommit").toBool() &&
@@ -7912,8 +7991,8 @@ bool MainWindow::eventFilter(
         isViewportOf(problemsView_) ||
         isViewportOf(generatedView_) ||
         isViewportOf(diffView_);
-    const bool hierarchyViewport =
-        isViewportOf(hierarchyView_);
+    const bool hierarchyInteraction =
+        isViewportOf(hierarchyView_) || watched == hierarchyAddButton_;
     const bool editorTableViewport =
         isViewportOf(registerView_) ||
         isViewportOf(fieldView_) ||
@@ -7933,7 +8012,6 @@ bool MainWindow::eventFilter(
         watched ==
             customizeBooleanValuesButton_ ||
         watched == retryOutputsButton_ ||
-        watched == hierarchyAddButton_ ||
         watched ==
             fieldBatchEditButton_ ||
         watched ==
@@ -7945,13 +8023,13 @@ bool MainWindow::eventFilter(
          event->type() ==
              QEvent::MouseButtonDblClick);
     if ((resultViewport ||
-         hierarchyViewport ||
+         hierarchyInteraction ||
          editorTableViewport ||
          directAuxiliaryInteraction) &&
         mouseActivation) {
         if ((resultViewport &&
              resultInteractionBlocked_) ||
-            (hierarchyViewport &&
+            (hierarchyInteraction &&
              hierarchyInteractionBlocked_) ||
             (editorTableViewport &&
              tableInteractionBlocked_) ||
@@ -8002,7 +8080,7 @@ bool MainWindow::eventFilter(
                 resultInteractionBlocked_ =
                     true;
             } else if (
-                hierarchyViewport) {
+                hierarchyInteraction) {
                 hierarchyInteractionBlocked_ =
                     true;
             } else if (
@@ -8023,14 +8101,14 @@ bool MainWindow::eventFilter(
                 this,
                 [this,
                  resultViewport,
-                 hierarchyViewport,
+                 hierarchyInteraction,
                  editorTableViewport,
                  guardedEditorContext] {
                     if (resultViewport) {
                         resultInteractionBlocked_ =
                             false;
                     } else if (
-                        hierarchyViewport) {
+                        hierarchyInteraction) {
                         hierarchyInteractionBlocked_ =
                             false;
                         populateHierarchy();
@@ -8216,15 +8294,7 @@ void MainWindow::updateResponsiveLayout()
             findChild<QWidget*>(
                 QStringLiteral(
                     "hierarchyPanel"))) {
-        hierarchyPanel->setMinimumWidth(
-            compactLayout_ ? 220 : 304);
-    }
-    if (windowSearch_) layoutWindowSearch(windowSearch_, width());
-    if (quickNavigationButton_ != nullptr) {
-        quickNavigationButton_->setText(
-            compactLayout_
-                ? QStringLiteral("Go")
-                : QStringLiteral("Navigate"));
+        hierarchyPanel->setMinimumWidth(qMax(compactLayout_ ? 224 : 264, hierarchyPanel->minimumSizeHint().width()));
     }
     if (bitfieldView_ != nullptr) {
         // The bitfield painter includes endpoints, a 54px bar and a legend.
@@ -9686,6 +9756,7 @@ void MainWindow::refreshProject()
     if (const auto* workspace = controller_.workspace()) {
         const QString manifestPath =
             fromPath(controller_.manifestPath());
+        workspaceHeader_->setDocument(manifestPath, controller_.isDirty());
         setWindowFilePath(manifestPath);
         setWindowModified(controller_.isDirty());
         setWindowTitle(fromUtf8(workspace->name) +
@@ -9694,6 +9765,7 @@ void MainWindow::refreshProject()
                            controller_.manifestPath()) +
                        QStringLiteral(" — Csrio"));
     } else {
+        workspaceHeader_->setDocument({}, false);
         setWindowFilePath(QString{});
         setWindowModified(false);
         setWindowTitle(QStringLiteral("Csrio"));
@@ -9851,9 +9923,14 @@ void MainWindow::populateHierarchy()
         return;
     }
 
-    auto* workspaceItem =
-        editableItem(fromUtf8(workspace->name), workspace->id, "name", objectIdRole, propertyRole);
-    workspaceItem->setData(fromUtf8(workspace->id), objectIdRole);
+    const auto node = [](const std::string& name, const regmap::ObjectId& id, WorkspaceGlyph glyph) {
+        auto* entry = editableItem(fromUtf8(name), id, "name", objectIdRole, propertyRole);
+        entry->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        entry->setIcon(workspaceIcon(glyph));
+        entry->setToolTip(entry->text());
+        return entry;
+    };
+    auto* workspaceItem = node(workspace->name, workspace->id, WorkspaceGlyph::folder);
     Qt::ItemFlags workspaceFlags = workspaceItem->flags();
     workspaceFlags.setFlag(Qt::ItemIsDragEnabled, false);
     workspaceFlags.setFlag(Qt::ItemIsDropEnabled, true);
@@ -9863,9 +9940,7 @@ void MainWindow::populateHierarchy()
     QModelIndex firstPageIndex;
     QModelIndex firstBlockIndex;
     for (const auto& addressSpace : workspace->addressSpaces) {
-        auto* addressItem = editableItem(fromUtf8(addressSpace.name), addressSpace.id, "name",
-                                         objectIdRole, propertyRole);
-        addressItem->setData(fromUtf8(addressSpace.id), objectIdRole);
+        auto* addressItem = node(addressSpace.name, addressSpace.id, WorkspaceGlyph::page);
         addressItem->setData(fromUtf8(addressSpace.id), addressIdRole);
         Qt::ItemFlags addressFlags = addressItem->flags();
         addressFlags.setFlag(Qt::ItemIsDragEnabled, true);
@@ -9880,9 +9955,7 @@ void MainWindow::populateHierarchy()
             selected = addressItem->index();
         }
         for (const auto& block : addressSpace.blocks) {
-            auto* blockItem =
-                editableItem(fromUtf8(block.name), block.id, "name", objectIdRole, propertyRole);
-            blockItem->setData(fromUtf8(block.id), objectIdRole);
+            auto* blockItem = node(block.name, block.id, WorkspaceGlyph::block);
             blockItem->setData(fromUtf8(addressSpace.id), addressIdRole);
             blockItem->setData(fromUtf8(block.id), blockIdRole);
             Qt::ItemFlags blockFlags = blockItem->flags();
@@ -9971,7 +10044,6 @@ void MainWindow::populateHierarchy()
         }
     }
     hierarchyInitialized_ = true;
-    hierarchyView_->resizeColumnToContents(0);
 }
 
 void MainWindow::updateHierarchyAddAction()
@@ -9981,10 +10053,7 @@ void MainWindow::updateHierarchyAddAction()
                const QString& accessibleName,
                const QString& toolTip,
                const bool enabled) {
-            hierarchyAddButton_->setText(
-                compactLayout_
-                    ? QStringLiteral("+")
-                    : wideText);
+            hierarchyAddButton_->setText(wideText);
             hierarchyAddButton_
                 ->setAccessibleName(
                     accessibleName);
@@ -9992,6 +10061,7 @@ void MainWindow::updateHierarchyAddAction()
                 toolTip);
             hierarchyAddButton_->setEnabled(
                 enabled);
+            static_cast<HierarchyTreeView*>(hierarchyView_)->syncRowAction();
         };
     const auto* workspace =
         controller_.workspace();
@@ -13697,9 +13767,6 @@ MainWindow::applyPropertyEdit(const std::string& objectId, const std::string& pr
             focusBelongsToWidgetIncludingPopup(
                 focused,
                 retryOutputsButton_) ||
-            focusBelongsToWidgetIncludingPopup(
-                focused,
-                hierarchyAddButton_) ||
             focusBelongsToWidgetIncludingPopup(
                 focused,
                 fieldBatchEditButton_) ||

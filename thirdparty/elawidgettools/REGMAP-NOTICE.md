@@ -82,3 +82,7 @@ Drawer settling optimization, 2026-09-27 (`patches/12-regmap-drawer-settling.pat
 - Height constraints and content visibility invalidate layouts when required;
   settling no longer adds a redundant geometry invalidation. Animation duration,
   reversal, input, resize, destruction and reduced-motion behavior are retained.
+
+Csrio's workspace caption (`patches/13-workspace-caption.patch`) accepts an
+application-owned header and its interactive controls. Menus and search receive
+client input while the remaining caption space supports native window dragging.

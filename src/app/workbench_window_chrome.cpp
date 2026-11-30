@@ -2,7 +2,6 @@
 
 #include <QAbstractButton>
 #include <QApplication>
-#include <QBoxLayout>
 #include <QLabel>
 #include <QMainWindow>
 #include <QMenu>
@@ -13,34 +12,30 @@
 #endif
 
 namespace WorkbenchControls {
-QWidget* installWindowChrome(QMainWindow* window, QWidget* search)
+QWidget* installWindowChrome(QMainWindow* window, QWidget* content, const QList<QWidget*>& captionControls)
 {
 #ifdef REGMAP_ENABLE_ELA
     if (backend() != Backend::ela) return nullptr;
-    auto* bar = new ElaAppBar(window);
+    auto* bar = new ElaAppBar(window, content, captionControls);
     bar->setObjectName(QStringLiteral("workbenchAppBar"));
     bar->setWindowButtonFlags(ElaAppBarType::MinimizeButtonHint
         | ElaAppBarType::MaximizeButtonHint | ElaAppBarType::CloseButtonHint);
-    bar->setAppBarHeight(qMax(36, window->fontMetrics().height() + 16));
+    bar->setAppBarHeight(content ? content->sizeHint().height() : qMax(36, window->fontMetrics().height() + 16));
     bar->setAccessibleName(QStringLiteral("Window title bar"));
     bar->setIsDefaultClosed(true);
     for (auto* button : bar->findChildren<QAbstractButton*>()) {
+        if (content && content->isAncestorOf(button)) continue;
         button->setFocusPolicy(Qt::TabFocus);
         installToolTip(button);
     }
-    if (search) {
-        bar->setCustomWidget(ElaAppBarType::MiddleArea, search);
-        auto* layout = static_cast<QBoxLayout*>(bar->layout());
-        // Balance the caption and window controls on either side of the search.
-        layout->setStretch(layout->count() - 1, 1);
-        search->show();
-    }
+    if (content) content->show();
     bar->resize(window->width(), bar->height());
     bar->raise();
     return bar;
 #else
     Q_UNUSED(window);
-    Q_UNUSED(search);
+    Q_UNUSED(content);
+    Q_UNUSED(captionControls);
     return nullptr;
 #endif
 }

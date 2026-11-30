@@ -37,7 +37,7 @@ void MainWindow::buildWorkflowActions()
     recoveryDraftAction_ = new QAction("Recovery Draft...", this);
     recoveryDraftAction_->setObjectName("recoveryDraftAction");
     recoveryDraftAction_->setEnabled(false);
-    for (auto* action : menuBar()->actions()) {
+    for (auto* action : appMenus_->actions()) {
         if (action->menu() && action->menu()->actions().contains(generateAction_)) {
             action->menu()->addSeparator();
             action->menu()->addAction(recoveryDraftAction_);
@@ -78,7 +78,7 @@ void MainWindow::buildWorkflowActions()
     connect(globalSearchEdit_, &QLineEdit::textChanged, this, [this](const QString& text) {
         if (text.trimmed().isEmpty()) allSearchResultsButton_->hide();
     });
-    for (auto* action : menuBar()->actions()) {
+    for (auto* action : appMenus_->actions()) {
         if (action->menu() && action->menu()->actions().contains(undoAction_))
             action->menu()->addAction(allSearchResultsAction_);
     }

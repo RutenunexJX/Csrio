@@ -30,6 +30,8 @@ class QEvent;
 class QLabel;
 class QLineEdit;
 class QMenu;
+class QMenuBar;
+class WorkspaceHeader;
 class QPoint;
 class QModelIndex;
 class QPushButton;
@@ -122,6 +124,8 @@ private:
     ProjectController controller_;
     bool deskGridManaged_{false};
     QWidget* windowChrome_{nullptr};
+    WorkspaceHeader* workspaceHeader_{nullptr};
+    QMenuBar* appMenus_{nullptr};
 
     QTreeView* hierarchyView_{nullptr};
     QPushButton* hierarchyAddButton_{nullptr};
@@ -342,7 +346,7 @@ private:
     bool uiStateRestoreComplete_{false};
 
     void buildUi();
-    void installWindowSearch();
+    void installWorkspaceHeader();
     void buildActions();
     void buildWorkflowActions();
     void updateFocusedEditorLayout();

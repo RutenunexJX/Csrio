@@ -8,10 +8,12 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QFile>
+#include <QFileInfo>
 #include <QLabel>
 #include <QLayout>
 #include <QLineEdit>
 #include <QMenu>
+#include <QMenuBar>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QScrollBar>
@@ -23,6 +25,8 @@
 #include <QTest>
 #include <QTimer>
 #include <QToolButton>
+#include <QTreeView>
+#include <array>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #endif
@@ -96,6 +100,138 @@ private slots:
         WorkbenchTheme::apply(*qApp, WorkbenchTheme::Mode::light);
     }
     void init() { QSettings{}.clear(); }
+    void verifiesWorkspaceChrome()
+    {
+        QTemporaryDir directory;
+        const auto path = directory.filePath("test.regmap.yaml");
+        ProjectController creator;
+        QVERIFY(creator.createProject(path));
+        QVERIFY(creator.editWorkspace("Populate navigation", [](regmap::Workspace& workspace) {
+            workspace.name = "test";
+            constexpr std::array names{"MAIN", "NEW_PAGE", "NEW_PAGE_2"};
+            for (std::size_t i = 0; i < names.size(); ++i) {
+                regmap::AddressSpace page;
+                page.id = "page-" + std::to_string(i);
+                page.name = names[i];
+                page.baseAddress = static_cast<std::uint64_t>(i) * 0x10000;
+                page.addressWidth = 32;
+                if (i == 2) {
+                    for (int b = 0; b < 2; ++b) {
+                        regmap::RegisterBlock block;
+                        block.id = "block-" + std::to_string(b);
+                        block.name = b ? "NEW_BLOCK_2" : "NEW_BLOCK";
+                        block.baseAddress = static_cast<std::uint64_t>(b) * 0x1000;
+                        block.size = 0x1000;
+                        page.blocks.push_back(block);
+                    }
+                }
+                workspace.addressSpaces.push_back(page);
+            }
+        }));
+        creator.save();
+        QVERIFY(!creator.isDirty());
+        MainWindow window;
+        window.resize(1440, 900);
+        window.show();
+        auto* header = window.findChild<QWidget*>("workspaceHeader");
+        auto* menus = window.findChild<QMenuBar*>("workspaceMenus");
+        auto* search = window.findChild<QWidget*>("windowSearch");
+        auto* doc = window.findChild<QLabel*>("workspaceDocument");
+        auto* tree = window.findChild<QTreeView*>("hierarchyView");
+        auto* add = window.findChild<QPushButton*>("hierarchyAddButton");
+        auto* controller = window.findChild<ProjectController*>();
+        QVERIFY(header && menus && search && doc && tree && add && controller);
+        QVERIFY(!doc->isVisible() && !add->isVisible());
+        QVERIFY(window.openProjectPath(path));
+        QTRY_COMPARE(doc->text(), QString("test.regmap.yaml"));
+        QCOMPARE(QFileInfo(doc->toolTip()), QFileInfo(path));
+        QCOMPARE(window.findChildren<QMenuBar*>().size(), 1);
+        const auto menuActions = menus->actions();
+        QCOMPARE(menuActions.size(), 4);
+        for (auto* action : menuActions) {
+            auto* menu = action->menu();
+            QVERIFY(menu);
+            const QPoint hit = menus->actionGeometry(action).center();
+#ifdef Q_OS_WIN
+            if (QApplication::platformName() == "windows" && window.findChild<QWidget*>("workbenchAppBar")) {
+                const auto handle = reinterpret_cast<HWND>(window.winId());
+                const QPoint client = menus->mapTo(&window, hit);
+                POINT point{qRound(client.x() * window.devicePixelRatioF()), qRound(client.y() * window.devicePixelRatioF())};
+                ClientToScreen(handle, &point);
+                QCOMPARE(SendMessageW(handle, WM_NCHITTEST, 0, MAKELPARAM(point.x, point.y)), LRESULT(HTCLIENT));
+            }
+#endif
+            QTest::mouseClick(menus, Qt::LeftButton, Qt::NoModifier, hit);
+            QTRY_VERIFY(menu->isVisible());
+            QTest::keyClick(menu, Qt::Key_Escape);
+            QTRY_VERIFY(!menu->isVisible());
+        }
+        const auto firstPage = [&] { return tree->model()->index(0, 0, tree->model()->index(0, 0)); };
+        tree->expandAll();
+        tree->setCurrentIndex(firstPage());
+        tree->setFocus();
+        QTest::qWait(80);
+        QTRY_VERIFY(add->isVisible() && add->text() == "+ Block");
+        QCOMPARE(add->parentWidget(), tree->viewport());
+        QCOMPARE(firstPage().data(Qt::TextAlignmentRole).toInt(), int(Qt::AlignLeft | Qt::AlignVCenter));
+        QVERIFY(!firstPage().data(Qt::DecorationRole).value<QIcon>().isNull());
+        QTest::mouseClick(add, Qt::LeftButton);
+        QTRY_COMPARE(controller->workspace()->addressSpaces.front().blocks.size(), std::size_t(1));
+        QCOMPARE(controller->workspace()->addressSpaces.back().blocks.size(), std::size_t(2));
+        QTRY_VERIFY(doc->text().endsWith(" *"));
+        QTest::qWait(100);
+        QTRY_VERIFY(tree->findChild<QLineEdit*>() && tree->findChild<QLineEdit*>()->isVisible());
+        auto* editor = tree->findChild<QLineEdit*>();
+        QTRY_VERIFY(!add->isVisible());
+        QTest::keyClick(editor, Qt::Key_Escape);
+        controller->undo();
+        QTRY_COMPARE(doc->text(), QString("test.regmap.yaml"));
+        QVERIFY(controller->workspace()->addressSpaces.front().blocks.empty());
+        QVERIFY(controller->editWorkspace("Describe the third page", [](regmap::Workspace& workspace) {
+            workspace.addressSpaces.back().description = "Peripheral register banks";
+        }));
+        tree->expandAll();
+        tree->setCurrentIndex(firstPage());
+        for (const auto size : {QSize(1440, 900), QSize(960, 720)}) {
+            window.resize(size);
+            QTest::qWait(60);
+            const QRect menuRect(menus->mapTo(header, QPoint()), menus->size());
+            QVERIFY(menuRect.right() < search->geometry().left());
+            QVERIFY(search->geometry().right() < doc->geometry().left());
+            QVERIFY(qAbs(search->mapTo(&window, search->rect().center()).x() - window.width() / 2) <= 2);
+            QVERIFY(header->rect().contains(menuRect));
+            QVERIFY(doc->isVisible() && doc->text().endsWith(" *"));
+            QVERIFY(tree->visualRect(firstPage()).contains(add->geometry().center()));
+            auto* create = window.findChild<QToolButton*>("newProjectButton");
+            auto* open = window.findChild<QToolButton*>("openProjectButton");
+            QVERIFY(create && open && !create->icon().isNull() && !open->icon().isNull());
+            QVERIFY(qAbs(create->width() - open->width()) <= 1);
+            const auto output = qEnvironmentVariable("REGMAP_UI_ARTIFACT_DIR");
+            if (!output.isEmpty())
+                QVERIFY(window.grab().save(output + QString("/workspace-%1.png").arg(size.width())));
+        }
+        QVERIFY(controller->editWorkspace("Add scrollable siblings", [](regmap::Workspace& workspace) {
+            for (int i = 3; i < 40; ++i) {
+                auto page = workspace.addressSpaces.front();
+                page.id = "page-" + std::to_string(i);
+                page.name = "LONG_PAGE_NAME_FOR_NAVIGATION_" + std::to_string(i);
+                page.baseAddress = static_cast<std::uint64_t>(i) * 0x10000;
+                workspace.addressSpaces.push_back(page);
+            }
+        }));
+        tree->expandAll();
+        tree->setCurrentIndex(firstPage());
+        tree->verticalScrollBar()->setValue(tree->verticalScrollBar()->maximum());
+        QTRY_VERIFY(!add->isVisible());
+        const auto last = tree->model()->index(39, 0, firstPage().parent());
+        tree->setCurrentIndex(last);
+        QTRY_VERIFY(add->isVisible() && tree->visualRect(last).contains(add->geometry().center()));
+        QTRY_COMPARE(tree->horizontalScrollBar()->maximum(), 0);
+        QCOMPARE(last.data(Qt::ToolTipRole), last.data(Qt::DisplayRole));
+        QTest::mouseClick(add, Qt::LeftButton);
+        QTRY_COMPARE(controller->workspace()->addressSpaces.back().blocks.size(), std::size_t(1));
+        QVERIFY(controller->workspace()->addressSpaces.front().blocks.empty());
+    }
     void simplifiesHeaderAndCompactEditing()
     {
         QTemporaryDir directory;

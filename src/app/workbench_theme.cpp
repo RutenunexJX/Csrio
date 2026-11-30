@@ -258,7 +258,6 @@ QTextEdit:focus, QPlainTextEdit:focus { border: 2px solid {{focus}}; }
 QLineEdit[readOnly="true"] { background: {{panel}}; color: {{muted}}; }
 )QSS");
     const QString viewActions = elaControls ? QString() : QStringLiteral(R"QSS(
-QPushButton#hierarchyAddButton { background: {{raised}}; color: {{header}}; border-color: {{border}}; }
 QWidget#externalDecisionBar QPushButton { min-height: {{compact}}px; }
 )QSS");
     const QString dataViewItems = elaControls ? QStringLiteral(R"QSS(
@@ -310,11 +309,21 @@ QTableView, QTreeView, QTreeWidget, QListWidget {
 {{dataViewItems}}
 QWidget#hierarchyPanel, QWidget#fieldPanel { background: {{canvas}}; }
 QWidget#hierarchyHeaderBar {
-    background: {{header}};
-    border: 1px solid {{header}};
-    border-radius: {{radiusSmall}}px {{radiusSmall}}px 0 0;
+    background: {{panel}};
+    border-bottom: 1px solid {{border}};
 }
-QLabel#hierarchyTitle { color: {{onAccent}}; font-weight: 600; }
+QLabel#hierarchyTitle, QLabel#workspaceBrand { color: {{text}}; font-weight: 700; }
+QWidget#workspaceHeader { background: {{application}}; border-bottom: 1px solid {{border}}; }
+QMenuBar#workspaceMenus { background: transparent; color: {{text}}; border: none; }
+QLabel#workspaceDocument { color: {{muted}}; }
+QWidget#workspaceProjectActions { background: {{canvas}}; border-top: 1px solid {{border}}; }
+QPushButton#hierarchyAddButton {
+    background: transparent; color: {{focus}}; border: 1px solid transparent;
+    border-radius: {{radiusSmall}}px; padding: 0 5px; min-height: 22px; font-weight: 600;
+}
+QPushButton#hierarchyAddButton:hover, QPushButton#hierarchyAddButton:focus {
+    background: {{raised}}; border-color: {{focus}};
+}
 
 QWidget#registerContextBar, QWidget#fieldHeaderBar,
 QWidget#diagnosticsToolbar {

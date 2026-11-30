@@ -55,6 +55,11 @@ Q_PROPERTY_CREATE_Q_CPP(ElaAppBar, bool, IsDefaultClosed)
 Q_PROPERTY_CREATE_Q_CPP(ElaAppBar, bool, IsOnlyAllowMinAndClose)
 
 ElaAppBar::ElaAppBar(QWidget* parent)
+    : ElaAppBar(parent, nullptr, {})
+{
+}
+
+ElaAppBar::ElaAppBar(QWidget* parent, QWidget* captionContent, const QList<QWidget*>& captionControls)
     : QWidget{parent}, d_ptr(new ElaAppBarPrivate())
 {
     Q_D(ElaAppBar);
@@ -203,7 +208,22 @@ ElaAppBar::ElaAppBar(QWidget* parent)
     leftLayout->addLayout(d->_createVLayout(d->_navigationButton));
     leftLayout->addLayout(d->_iconLabelLayout);
     leftLayout->addLayout(d->_titleLabelLayout, 1);
-    d->_mainLayout->addLayout(leftLayout, 1);
+    if (captionContent)
+    {
+        auto* defaultCaption = new QWidget(this);
+        defaultCaption->setLayout(leftLayout);
+        defaultCaption->hide();
+        d->_mainLayout->addWidget(captionContent, 1);
+        for (auto* control : captionControls)
+        {
+            d->_clientWidgetList.append(control);
+            connect(control, &QObject::destroyed, d, [d, control] { d->_clientWidgetList.removeAll(control); });
+        }
+    }
+    else
+    {
+        d->_mainLayout->addLayout(leftLayout, 1);
+    }
 
     auto leftAreaWidget = new QWidget(this);
     leftAreaWidget->setVisible(false);
