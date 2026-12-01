@@ -100,6 +100,8 @@ private slots:
     void sanitizesXlsxWorksheetNames();
     void diffsByStableId();
     void plansExternalChangesWithDependenciesAndValidation();
+    void ordersAcceptedExternalRegisters_data();
+    void ordersAcceptedExternalRegisters();
 };
 
 namespace {
@@ -2941,6 +2943,12 @@ void CoreTests::generatesReadOnlyArtifacts()
         regmap::GeneratedArtifactState::
             modified);
     QVERIFY(!modifiedInspection.synchronized());
+    const QString emptyPath = workbookPath + QStringLiteral(".empty.xlsx");
+    writeTextFile(emptyPath, {});
+    QVERIFY(QFile::setPermissions(emptyPath, QFileDevice::ReadOwner));
+    const regmap::GeneratedArtifact unrendered{workbookArtifact->kind, emptyPath.toStdWString(), {}};
+    QCOMPARE(regmap::inspectGeneratedArtifact(unrendered).state, regmap::GeneratedArtifactState::modified);
+    QVERIFY(QFile::setPermissions(emptyPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
     QVERIFY(regmap::writeGeneratedArtifacts(generation.artifacts).empty());
     QFile restoredWorkbook(workbookPath);
     QVERIFY(restoredWorkbook.open(QIODevice::ReadOnly));
@@ -2977,6 +2985,10 @@ void CoreTests::sanitizesXlsxWorksheetNames()
     appendPage("   ");
     appendPage("''");
     appendPage("Overview");
+    appendPage("History (2)");
+    appendPage("History");
+    appendPage("  'hIsToRy'  ");
+    appendPage("History Log");
 
     const auto exported = regmap::exportReadOnlyWorkbook(workspace);
     for (const auto& diagnostic : exported.diagnostics) {
@@ -2999,7 +3011,7 @@ void CoreTests::sanitizesXlsxWorksheetNames()
     QXlsx::Document workbook(path);
     QVERIFY(workbook.load());
     const QStringList names = workbook.sheetNames();
-    QCOMPARE(names.size(), 10);
+    QCOMPARE(names.size(), 14);
     QCOMPARE(names.at(0), QStringLiteral("Overview"));
     QCOMPARE(names.at(1), QStringLiteral("Status"));
     QCOMPARE(names.at(2), QStringLiteral("status (2)"));
@@ -3009,6 +3021,12 @@ void CoreTests::sanitizesXlsxWorksheetNames()
     QCOMPARE(names.at(7), QStringLiteral("Page"));
     QCOMPARE(names.at(8), QStringLiteral("Page (2)"));
     QCOMPARE(names.at(9), QStringLiteral("Overview (2)"));
+    QCOMPARE(names.at(10), QStringLiteral("History (2)"));
+    QCOMPARE(names.at(11), QStringLiteral("History (3)"));
+    QCOMPARE(names.at(12), QStringLiteral("hIsToRy (4)"));
+    QCOMPARE(names.at(13), QStringLiteral("History Log"));
+    QVERIFY(workbook.selectSheet(names.at(11)));
+    QCOMPARE(workbook.read(1, 1).toString(), QStringLiteral("Page - History"));
 
     for (qsizetype index = 0; index < names.size(); ++index) {
         QVERIFY(names.at(index).size() <= 31);
@@ -3243,6 +3261,59 @@ void CoreTests::plansExternalChangesWithDependenciesAndValidation()
             return diagnostic.code == "RM3024" &&
                 diagnostic.severity == regmap::DiagnosticSeverity::error;
         }));
+}
+
+void CoreTests::ordersAcceptedExternalRegisters_data()
+{
+    QTest::addColumn<QString>("local");
+    QTest::addColumn<QString>("disk");
+    QTest::addColumn<QString>("accept");
+    QTest::addColumn<QString>("expected");
+    QTest::newRow("accept-all") << "AB" << "CBD" << "*" << "CBD";
+    QTest::newRow("insert-before-retained") << "AB" << "CBD" << "C" << "ACB";
+    QTest::newRow("insert-after-retained") << "AB" << "CBD" << "D" << "ABD";
+    QTest::newRow("keep-local-reject-removal") << "AB" << "CBD" << "DC" << "ACBD";
+    QTest::newRow("accept-removal-and-tail") << "AB" << "CBD" << "AD" << "BD";
+    QTest::newRow("unrelated-local-rows") << "AB" << "CD" << "DC" << "ABCD";
+    QTest::newRow("moves-and-addition-around-fixed-sibling") << "ABCDE" << "EDCFBA" << "*" << "EDCFBA";
+    QTest::newRow("move-and-insert-keep-other-local-order") << "ABCDE" << "EABFCD" << "EF" << "EABFCD";
+}
+
+void CoreTests::ordersAcceptedExternalRegisters()
+{
+    QFETCH(QString, local);
+    QFETCH(QString, disk);
+    QFETCH(QString, accept);
+    QFETCH(QString, expected);
+    const auto makeMap = [](const QString& names) {
+        auto workspace = stableWorkspace();
+        auto& registers = workspace.addressSpaces.front().blocks.front().registers;
+        registers.clear();
+        for (const QChar name : names) {
+            regmap::Register reg;
+            reg.id = reg.name = QString(name).toStdString();
+            reg.offset = static_cast<std::uint64_t>(name.toLatin1() - 'A') * 4;
+            registers.push_back(std::move(reg));
+        }
+        return workspace;
+    };
+    const auto current = makeMap(local);
+    const auto external = makeMap(disk);
+    std::vector<std::string> selected;
+    for (const auto& change : regmap::diffWorkspaces(current, external)) {
+        if (accept == "*" || accept.contains(QString::fromStdString(change.id)))
+            selected.push_back(change.stableId);
+    }
+    std::ranges::reverse(selected);
+    const auto plan = regmap::planWorkspaceChanges(current, external, selected);
+    QVERIFY(plan.valid());
+    QString result;
+    for (const auto& reg : plan.workspace->addressSpaces.front().blocks.front().registers) {
+        result += QString::fromStdString(reg.id);
+        QCOMPARE(reg.offset, static_cast<std::uint64_t>(reg.id.front() - 'A') * 4);
+    }
+    QCOMPARE(result, expected);
+    if (accept == "*") QVERIFY(regmap::diffWorkspaces(*plan.workspace, external).empty());
 }
 
 QTEST_MAIN(CoreTests)

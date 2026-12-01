@@ -2,6 +2,7 @@
 #include "project_controller.hpp"
 #include "workbench_theme.hpp"
 #include "workspace_inspection.hpp"
+#include <QAbstractAnimation>
 #include <QAction>
 #include <QApplication>
 #include <QComboBox>
@@ -21,11 +22,14 @@
 #include <QSplitter>
 #include <QTabWidget>
 #include <QTableView>
+#include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
+#include <QToolBar>
 #include <QToolButton>
 #include <QTreeView>
+#include <algorithm>
 #include <array>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
@@ -134,43 +138,49 @@ private slots:
         window.resize(1440, 900);
         window.show();
         auto* header = window.findChild<QWidget*>("workspaceHeader");
-        auto* menus = window.findChild<QMenuBar*>("workspaceMenus");
+        auto* theme = header ? header->findChild<QToolButton*>("themeButton") : nullptr;
         auto* search = window.findChild<QWidget*>("windowSearch");
         auto* doc = window.findChild<QLabel*>("workspaceDocument");
         auto* tree = window.findChild<QTreeView*>("hierarchyView");
         auto* add = window.findChild<QPushButton*>("hierarchyAddButton");
         auto* controller = window.findChild<ProjectController*>();
-        QVERIFY(header && menus && search && doc && tree && add && controller);
+        QVERIFY(header && theme && search && doc && tree && add && controller);
         QTRY_COMPARE(doc->text(), QString("Untitled"));
         QVERIFY(add->isEnabled());
         QVERIFY(window.openProjectPath(path));
         QTRY_COMPARE(doc->text(), QString("test.regmap.yaml"));
         QCOMPARE(QFileInfo(doc->toolTip()), QFileInfo(path));
-        QCOMPARE(window.findChildren<QMenuBar*>().size(), 1);
-        const auto menuActions = menus->actions();
-        QStringList menuTitles;
-        for (const auto* action : menuActions) menuTitles << action->text();
-        QCOMPARE(menuTitles, QStringList({"Edit", "View", "Project"}));
+        QVERIFY(window.findChildren<QMenuBar*>().isEmpty());
+        auto* tools = header->findChild<QToolBar*>("workbenchHistoryToolBar");
+        QVERIFY(tools);
+        auto* undo = tools->findChild<QToolButton*>("undoButton");
+        auto* redo = tools->findChild<QToolButton*>("redoButton");
+        QVERIFY(undo && redo && !undo->icon().isNull() && !redo->icon().isNull());
+        QCOMPARE(undo->defaultAction(), window.findChild<QAction*>("undoAction"));
+        QCOMPARE(redo->defaultAction(), window.findChild<QAction*>("redoAction"));
+        QVERIFY(!undo->isEnabled() && !redo->isEnabled());
+        QVERIFY(!theme->icon().isNull());
+        QCOMPARE(theme->toolTip(), QString("Switch to dark theme"));
+        QTest::mouseClick(theme, Qt::LeftButton);
+        QCOMPARE(WorkbenchTheme::currentMode(), WorkbenchTheme::Mode::dark);
+        QCOMPARE(theme->toolTip(), QString("Switch to light theme"));
+        QTest::mouseClick(theme, Qt::LeftButton);
+        QCOMPARE(WorkbenchTheme::currentMode(), WorkbenchTheme::Mode::light);
+#ifdef Q_OS_WIN
+        const auto verifyCaptionHit = [&window](QWidget* control, const QPoint& hit) {
+            if (QApplication::platformName() != "windows" || !window.findChild<QWidget*>("workbenchAppBar")) return;
+            const auto handle = reinterpret_cast<HWND>(window.winId());
+            const QPoint client = control->mapTo(&window, hit);
+            POINT point{qRound(client.x() * window.devicePixelRatioF()), qRound(client.y() * window.devicePixelRatioF())};
+            ClientToScreen(handle, &point);
+            QCOMPARE(SendMessageW(handle, WM_NCHITTEST, 0, MAKELPARAM(point.x, point.y)), LRESULT(HTCLIENT));
+        };
+        verifyCaptionHit(undo, undo->rect().center());
+        verifyCaptionHit(redo, redo->rect().center());
+        verifyCaptionHit(theme, theme->rect().center());
+#endif
         auto* openButton = window.findChild<QToolButton*>("openProjectButton");
         QVERIFY(openButton && openButton->menu() && openButton->menu()->title() == "Open Recent");
-        for (auto* action : menuActions) {
-            auto* menu = action->menu();
-            QVERIFY(menu);
-            const QPoint hit = menus->actionGeometry(action).center();
-#ifdef Q_OS_WIN
-            if (QApplication::platformName() == "windows" && window.findChild<QWidget*>("workbenchAppBar")) {
-                const auto handle = reinterpret_cast<HWND>(window.winId());
-                const QPoint client = menus->mapTo(&window, hit);
-                POINT point{qRound(client.x() * window.devicePixelRatioF()), qRound(client.y() * window.devicePixelRatioF())};
-                ClientToScreen(handle, &point);
-                QCOMPARE(SendMessageW(handle, WM_NCHITTEST, 0, MAKELPARAM(point.x, point.y)), LRESULT(HTCLIENT));
-            }
-#endif
-            QTest::mouseClick(menus, Qt::LeftButton, Qt::NoModifier, hit);
-            QTRY_VERIFY(menu->isVisible());
-            QTest::keyClick(menu, Qt::Key_Escape);
-            QTRY_VERIFY(!menu->isVisible());
-        }
         const auto firstPage = [&] { return tree->model()->index(0, 0, tree->model()->index(0, 0)); };
         tree->expandAll();
         tree->setCurrentIndex(firstPage());
@@ -195,16 +205,23 @@ private slots:
         QVERIFY(controller->editWorkspace("Describe the third page", [](regmap::Workspace& workspace) {
             workspace.addressSpaces.back().description = "Peripheral register banks";
         }));
+        QTRY_VERIFY(undo->isEnabled() && undo->toolTip().contains("Describe the third page"));
+        QTest::mouseClick(undo, Qt::LeftButton);
+        QTRY_VERIFY(controller->workspace()->addressSpaces.back().description.empty());
+        QTRY_VERIFY(redo->isEnabled() && redo->toolTip().contains("Describe the third page"));
+        QTest::mouseClick(redo, Qt::LeftButton);
+        QTRY_COMPARE(controller->workspace()->addressSpaces.back().description, std::string("Peripheral register banks"));
         tree->expandAll();
         tree->setCurrentIndex(firstPage());
         for (const auto size : {QSize(1440, 900), QSize(960, 720)}) {
             window.resize(size);
             QTest::qWait(60);
-            const QRect menuRect(menus->mapTo(header, QPoint()), menus->size());
-            QVERIFY(menuRect.right() < search->geometry().left());
+            const QRect toolsRect(tools->mapTo(header, QPoint()), tools->size());
+            QVERIFY(toolsRect.right() < search->geometry().left());
             QVERIFY(search->geometry().right() < doc->geometry().left());
             QVERIFY(qAbs(search->mapTo(&window, search->rect().center()).x() - window.width() / 2) <= 2);
-            QVERIFY(header->rect().contains(menuRect));
+            QVERIFY(doc->geometry().right() < theme->geometry().left());
+            QVERIFY(header->rect().contains(theme->geometry()));
             QVERIFY(doc->isVisible() && doc->text().endsWith(" *"));
             QVERIFY(tree->visualRect(firstPage()).contains(add->geometry().center()));
             auto* create = window.findChild<QToolButton*>("newProjectButton");
@@ -212,8 +229,10 @@ private slots:
             QVERIFY(create && open && !create->icon().isNull() && !open->icon().isNull());
             QVERIFY(qAbs(create->width() - open->width()) <= 1);
             const auto output = qEnvironmentVariable("REGMAP_UI_ARTIFACT_DIR");
-            if (!output.isEmpty())
+            if (!output.isEmpty()) {
                 QVERIFY(window.grab().save(output + QString("/workspace-%1.png").arg(size.width())));
+                if (size.width() == 1440) QVERIFY(header->grab().save(output + "/workbench-toolbar.png"));
+            }
         }
         QVERIFY(controller->editWorkspace("Add scrollable siblings", [](regmap::Workspace& workspace) {
             for (int i = 3; i < 40; ++i) {
@@ -236,6 +255,54 @@ private slots:
         QTest::mouseClick(add, Qt::LeftButton);
         QTRY_COMPARE(controller->workspace()->addressSpaces.back().blocks.size(), std::size_t(1));
         QVERIFY(controller->workspace()->addressSpaces.front().blocks.empty());
+    }
+    void checksSelectedAndPendingReferencesFromObjectMenu()
+    {
+        QTemporaryDir directory;
+        const auto path = makeProject(directory.path());
+        QVERIFY(!path.isEmpty());
+        MainWindow window;
+        QVERIFY(window.openStartupProjectPath(path, "reg-0"));
+        auto* controller = window.findChild<ProjectController*>();
+        QVERIFY(controller && controller->editWorkspace("Rename and delete registers", [](regmap::Workspace& workspace) {
+            regmap::findRegister(workspace, "reg-3")->description = "Compare REG_0, REG_1 and REG_2.";
+            regmap::findRegister(workspace, "reg-1")->name = "RENAMED";
+            static_cast<void>(regmap::removeObject(workspace, "reg-2"));
+        }));
+        window.resize(1440, 900);
+        window.show();
+        auto* registers = window.findChild<QTableView*>("registerView");
+        QVERIFY(registers);
+        const auto index = registers->model()->index(0, 0);
+        QCOMPARE(index.data(Qt::UserRole + 1).toString(), QString("reg-0"));
+        const QPoint position = registers->visualRect(index).center();
+        bool clicked = false;
+        bool captured = false;
+        QTimer::singleShot(300, &window, [&] {
+            auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+            if (!menu) return;
+            auto* action = menu->findChild<QAction*>("checkReferencesAction");
+            const auto output = qEnvironmentVariable("REGMAP_UI_ARTIFACT_DIR");
+            captured = output.isEmpty() || menu->grab().save(output + "/object-menu.png");
+            if (!action) { menu->close(); return; }
+            QTest::mouseClick(menu, Qt::LeftButton, Qt::NoModifier, menu->actionGeometry(action).center());
+            clicked = true;
+        });
+        Q_EMIT registers->customContextMenuRequested(position);
+        QVERIFY(clicked && captured);
+        auto* dialog = window.findChild<QDialog*>("referenceChecksDialog");
+        QVERIFY(dialog && !dialog->isModal());
+        auto* table = dialog->findChild<QTableWidget*>("referenceChecksTable");
+        QVERIFY(table);
+        QStringList targets;
+        for (int row = 0; row < table->rowCount(); ++row) {
+            if (table->item(row, 0)->data(Qt::UserRole).toString() != "reg-3" ||
+                table->item(row, 3)->text() != "description") continue;
+            targets << table->item(row, 1)->text().section('\n', -1);
+        }
+        targets.sort();
+        QCOMPARE(targets, QStringList({"reg-0", "reg-1", "reg-2"}));
+        dialog->close();
     }
     void simplifiesHeaderAndCompactEditing()
     {
@@ -420,7 +487,12 @@ private slots:
         const auto path = makeProject(directory.path());
         QVERIFY(!path.isEmpty());
         MainWindow window; QVERIFY(window.openProjectPath(path)); window.show();
-        window.findChild<QLineEdit*>("globalSearchEdit")->setText("REG_");
+        auto* search = window.findChild<QLineEdit*>("globalSearchEdit");
+        QVERIFY(search);
+        window.activateWindow();
+        QTRY_VERIFY(window.isActiveWindow());
+        search->setFocus();
+        search->setText("REG_");
         bool inspected = false;
         QString selected;
         QTimer::singleShot(0, &window, [&] {
@@ -442,7 +514,11 @@ private slots:
         QTimer::singleShot(5000, &window, [&window] {
             if (auto* dialog = window.findChild<QDialog*>("allSearchResultsDialog")) dialog->reject();
         });
-        window.findChild<QAction*>("allSearchResultsAction")->trigger();
+        auto* results = window.findChild<QAction*>("allSearchResultsAction");
+        auto* resultsButton = window.findChild<QToolButton*>("allSearchResultsButton");
+        QVERIFY(results && resultsButton && resultsButton->defaultAction() == results);
+        QCOMPARE(results->shortcut(), QKeySequence("Ctrl+Shift+F"));
+        QTest::keyClick(search, Qt::Key_F, Qt::ControlModifier | Qt::ShiftModifier);
         QVERIFY(inspected);
         QCOMPARE(window.findChild<QTableView*>("registerView")->currentIndex()
                      .data(Qt::UserRole + 1).toString(), selected);
@@ -492,7 +568,14 @@ private slots:
                 dialog->detailedText().contains("Draft description");
             dialog->findChild<QPushButton*>("restoreRecoveryKeepDraftButton")->click();
         });
-        window.findChild<QAction*>("recoveryDraftAction")->trigger();
+        auto* tree = window.findChild<QTreeView*>("hierarchyView");
+        QVERIFY(tree);
+        const auto root = tree->model()->index(0, 0);
+        Q_EMIT tree->customContextMenuRequested(tree->visualRect(root).center());
+        auto* menu = window.findChild<QMenu*>("hierarchyContextMenu");
+        auto* recovery = window.findChild<QAction*>("recoveryDraftAction");
+        QVERIFY(menu && recovery && menu->actions().contains(recovery));
+        QTest::mouseClick(menu, Qt::LeftButton, Qt::NoModifier, menu->actionGeometry(recovery).center());
         QVERIFY(conflictPreviewed);
         QCOMPARE(regmap::findRegister(*controller->workspace(), "reg-1")->description,
                  std::string("Draft description"));

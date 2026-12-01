@@ -22,6 +22,9 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QPushButton>
+#include <QSignalSpy>
+#include <QTableView>
 #include <QTemporaryDir>
 #include <QUrl>
 #include <QXmlStreamReader>
@@ -176,6 +179,8 @@ private slots:
     void exportsNamedLinksThroughCliAndGui();
     void comparesWindowAndOffscreenExports();
     void preservesOutputsDuringCancelledGeneration();
+    void retriesInterruptedSavedWorkbook_data();
+    void retriesInterruptedSavedWorkbook();
     void reportsMissingRendererAndRecovers();
     void exportsEmptyWorkspace();
 };
@@ -573,6 +578,73 @@ void XlsxEnumLinksTests::preservesOutputsDuringCancelledGeneration()
     QTRY_VERIFY_WITH_TIMEOUT(!recovered.generationPending(), 30000);
     QVERIFY(!recovered.hasProjectErrors());
     QVERIFY(read(fixture.xlsx) != original);
+}
+
+void XlsxEnumLinksTests::retriesInterruptedSavedWorkbook_data()
+{
+    QTest::addColumn<bool>("undoBeforeFinished");
+    QTest::addColumn<bool>("previousWorkbook");
+    QTest::newRow("first-save-undo-before-cancellation-finishes") << true << false;
+    QTest::newRow("first-save-undo-after-cancellation-finishes") << false << false;
+    QTest::newRow("later-save-retains-older-workbook") << false << true;
+}
+
+void XlsxEnumLinksTests::retriesInterruptedSavedWorkbook()
+{
+    QFETCH(bool, undoBeforeFinished);
+    QFETCH(bool, previousWorkbook);
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString path = directory.filePath("first.regmap.yaml");
+    const QString xlsx = directory.filePath("generated/register-map.xlsx");
+    MainWindow window;
+    auto* controller = window.findChild<ProjectController*>();
+    auto* generated = window.findChild<QTableView*>("generatedView");
+    auto* retry = window.findChild<QPushButton*>("retryOutputsButton");
+    QVERIFY(controller && controller->isUntitled() && generated && retry);
+    if (previousWorkbook) {
+        QVERIFY(controller->createProject(path));
+        controller->finishPendingWorkbookSave();
+        QVERIFY(controller->generatedArtifactIsCurrent(0));
+    }
+    const auto oldOutput = read(xlsx);
+    QVERIFY(controller->editWorkspace("Name the saved model", [](Workspace& model) { model.name = "Saved map"; }));
+    if (previousWorkbook) controller->save();
+    else QVERIFY(controller->createProject(path));
+    QVERIFY(controller->generationPending());
+    const auto savedModel = read(path);
+    QVERIFY(!savedModel.isEmpty());
+    // Publishing runs on the event loop; edit before delivering the finished signal.
+    QVERIFY(controller->editWorkspace("Interrupt generation", [](Workspace& model) { model.name = "Local edit"; }));
+    if (!undoBeforeFinished) controller->finishPendingWorkbookSave();
+    QSignalSpy status(controller, &ProjectController::syncStatusChanged);
+    controller->undo();
+    QVERIFY(!controller->isDirty());
+    QCOMPARE(controller->workspace()->name, std::string("Saved map"));
+    QVERIFY(!status.isEmpty());
+    QVERIFY2(status.last().front().toString().contains("need regeneration"),
+             qPrintable(status.last().front().toString()));
+    controller->finishPendingWorkbookSave();
+    QVERIFY(!controller->generationPending());
+    QCOMPARE(read(path), savedModel);
+    QCOMPARE(QFileInfo::exists(xlsx), previousWorkbook);
+    QCOMPARE(read(xlsx), oldOutput);
+    QCOMPARE(generated->model()->rowCount(), 1);
+    const auto state = [&] { return generated->model()->index(0, 2).data().toString(); };
+    QCOMPARE(state(), previousWorkbook ? QStringLiteral("Out of date") : QStringLiteral("Missing"));
+    QVERIFY(!controller->generatedArtifactIsCurrent(0));
+    QVERIFY(!retry->isHidden());
+
+    retry->click();
+    controller->finishPendingWorkbookSave();
+    QVERIFY(controller->generatedArtifactIsCurrent(0));
+    QCOMPARE(read(path), savedModel);
+    QCOMPARE(state(), QStringLiteral("Synchronized"));
+    QVERIFY(retry->isHidden());
+    QXlsx::Document workbook(xlsx);
+    QVERIFY(workbook.load());
+    QVERIFY(workbook.read(1, 1).toString().contains("Saved map"));
+    QVERIFY(QFile::setPermissions(xlsx, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
 }
 
 void XlsxEnumLinksTests::reportsMissingRendererAndRecovers()

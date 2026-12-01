@@ -519,7 +519,7 @@ void ProjectController::deferRecoveryDraft()
     recoveryDraftDeferred_ = true;
     recoveryDraftTimer_.stop();
     emit recoveryDraftStatusChanged(QStringLiteral(
-        "Earlier recovery draft kept; use Project > Recovery Draft to review it"));
+        "Earlier recovery draft kept; right-click the project and choose Recovery Draft to review it"));
 }
 
 QDateTime ProjectController::recoveryDraftModified() const
@@ -1152,14 +1152,7 @@ void ProjectController::reloadImpl(
             refreshExternalChangesFromDisk();
         }
         lastAcceptedModelWasValid_ = true;
-        artifacts_.clear();
-        for (const auto& target : manifest_->targets) {
-            regmap::GeneratedArtifact workbook;
-            workbook.kind = target.kind;
-            workbook.path = target.path.resolved;
-            artifacts_.push_back(std::move(workbook));
-        }
-        ++artifactsRevision_;
+        resetExpectedArtifacts();
         generationDiagnostics_.clear();
         rebuildDiagnostics();
         generateImpl(true, writeOutputs, true);
@@ -1332,7 +1325,11 @@ void ProjectController::persistProject()
 
 void ProjectController::finishProjectSave()
 {
-    acceptedManifestDigest_ = fileDigest(manifestPath_);
+    const auto digest = fileDigest(manifestPath_);
+    if (!acceptedManifestDigestKnown_ || acceptedManifestDigest_ != digest) {
+        resetExpectedArtifacts();
+    }
+    acceptedManifestDigest_ = digest;
     acceptedManifestDigestKnown_ = true;
     setExternalProjectChangePending(false);
     clearExternalComparison();
@@ -1357,6 +1354,14 @@ void ProjectController::finishProjectSave()
     emit diagnosticsChanged();
     emit editStateChanged();
     emit comparisonChanged();
+}
+
+void ProjectController::resetExpectedArtifacts()
+{
+    artifacts_.clear();
+    for (const auto& target : manifest_->targets)
+        artifacts_.push_back({target.kind, target.path.resolved, {}});
+    ++artifactsRevision_;
 }
 
 bool ProjectController::manifestChangedOnDisk() const
@@ -1563,13 +1568,9 @@ void ProjectController::notifyModelEdited()
                     "Saved model restored; one or more read-only outputs "
                     "remain failed"));
         } else {
-            bool outputsCurrent = true;
-            for (std::size_t index = 0;
-                 index < artifacts_.size(); ++index) {
-                if (!generatedArtifactIsCurrent(index)) {
-                    outputsCurrent = false;
-                    break;
-                }
+            bool outputsCurrent = manifest_ && !generationPending_ && artifacts_.size() == manifest_->targets.size();
+            for (std::size_t index = 0; outputsCurrent && index < artifacts_.size(); ++index) {
+                outputsCurrent = generatedArtifactIsCurrent(index);
             }
             emit syncStatusChanged(
                 outputsCurrent

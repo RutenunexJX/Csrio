@@ -1,6 +1,6 @@
 # Csrio
 
-The top bar groups the menus, project search and current filename. An asterisk marks
+The top bar contains Undo, Redo, project search, the current filename and the theme switch. An asterisk marks
 unsaved edits. New Project and Open Project are at the bottom of the Workspace pane,
 and Results opens from the lower left. The Register
 table sits directly below the Page and Block properties. Select a row in Problems to locate
@@ -200,7 +200,7 @@ contracts.
   or dropping the project that is already open is a no-op with explicit feedback; it never presents
   a replacement prompt or discards pending edits.
 - `Ctrl+S` commits the active cell and writes the project. Invalid edits keep focus in the editor.
-  **Project > Generate** updates the workbook. The **Results** button below the result list
+  A successful save updates the workbook automatically. The **Results** button below the result list
   opens and closes the drawer. Its status tip gives the current save and output state.
   Narrow windows give an open Field/Enum editor the full editing area, with **Back to Registers**
   returning to the selected Register. Implicit Boolean values expand on demand.
@@ -224,8 +224,8 @@ contracts.
   never enter the selection. Quoted TSV cells round-trip embedded tabs, line breaks, and quotes
   from spreadsheet applications; malformed quoted input is rejected before any model edit.
   A single plain-text value without table separators is pasted literally, including any leading
-  or trailing quote characters. The Register, Field, and Enum context menus expose the same
-  ordinary cell Copy/Paste commands and disabled-reason tooltips as the Edit menu. Right-clicking
+  or trailing quote characters. The Register, Field, and Enum context menus offer cell Copy/Paste
+  commands and explain when they are unavailable. Right-clicking
   an unselected cell targets only that cell; right-clicking within an existing row selection keeps
   the selection intact for multi-cell and full-object commands.
   Popup text inputs retain normal text editing, while Tag/Access choice editors cannot redirect
@@ -288,14 +288,14 @@ contracts.
   Invalid, unchanged, or mismatched drafts cannot replace the loaded project, and restored source
   links continue to target that project.
   The recovery dialog previews changed values and actual conflicts. **Not Now** keeps the earlier
-  draft available from **Project > Recovery Draft...** and prevents later autosaves from replacing
+  draft available from **Recovery Draft...** on the project root’s context menu and prevents later autosaves from replacing
   it. A changed project or draft invalidates the preview and requires reopening it before restoring.
   A persistent status badge distinguishes a pending crash backup, its last successful update, and
   a backup-write failure. Every state explicitly says that the project itself remains unsaved
   until **Save** completes.
 - Pages, Blocks, and Registers can be starred as Favorites. The navigation menu keeps Favorites
   and the 12 most recently selected objects per Workspace, displays their complete Page/Block path,
-  and opens from **Navigate** or `Ctrl+K`. The star button, View menu, Page/Block/Register context
+  and opens from **Navigate** or `Ctrl+K`. The star button, Page/Block/Register context
   menus, and `Ctrl+Alt+F` all expose the same add/remove operation.
 - `Ctrl+D` duplicates the current Register or Field only while its table (or active cell editor)
   has focus. It commits a valid in-place edit before copying, rejects an invalid edit without
@@ -539,15 +539,16 @@ move as one group. Contiguous rows can instead move with `Alt+Up` / `Alt+Down`. 
 from the Register context menu
 or `Ctrl+Alt+L` when an Offset must remain anchored while other Registers are reordered or shifted.
 The star and **Navigate** controls above the hierarchy manage Favorites and recent objects.
-`Ctrl+K` opens navigation and `Ctrl+Alt+F` toggles the active favorite. Workspace Undo and
-Redo leave a short status message naming the restored operation and its reverse shortcut.
+`Ctrl+K` opens navigation and `Ctrl+Alt+F` toggles the active favorite. The workbench toolbar
+offers Undo and Redo. Hover over either button to see its operation and shortcut.
+The sun or moon button at the upper right switches the theme.
 Double-click a register **Tags** cell to open the tag selector: typing filters the drop-down,
 clicking an existing tag selects it, and the adjacent `+` creates a tag only when its name is
 unique. All selections made before the Tag popup closes remain immediately visible but form one
 Undo step, so one `Ctrl+Z` restores the complete Tag edit. A Register created while **Tag Filter** is active inherits that tag and remains visible
 in the filtered table. If an edit temporarily leaves the active Tag with no matches, the filter
 stays selected so Undo/Redo restores the same view; choose **All tags** to clear it explicitly.
-Choose **View > Filter Registers by Tag** to apply a tag or return to **All tags**.
+Use **Filter by tag** above the register table to select a tag. The clear button restores **All tags**.
 Search, Favorites, and Problems keep the active Tag Filter when the
 target Register already matches it; the filter is cleared with explicit feedback only when it
 would otherwise hide the target.
@@ -635,9 +636,7 @@ requires the Type cell when conversion would remove a Range.
 
 `Ctrl+S` validates and atomically saves the project, then updates its read-only XLSX workbook.
 Open **Results** to inspect validation problems and workbook generation failures.
-**Project > Open XLSX** opens the generated workbook. With unsaved edits, the menu shows
-**Open Last Saved XLSX**. After generation fails it shows **Open Existing XLSX** when an
-older workbook is still available.
+Double-click the workbook in **Results → Generated** to open the saved XLSX.
 The Generated view lists each output's path, result, and last update time. If Excel is holding the
 XLSX file open, the project remains saved, the XLSX row reports failure, and **Retry outputs**
 runs the output step again after the workbook is closed.

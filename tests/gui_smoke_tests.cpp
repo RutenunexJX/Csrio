@@ -219,7 +219,7 @@ private slots:
     void cancelsBitfieldDragWithEscape();
     void cancelsInterruptedFieldDrag();
     void editsTagsAndAccessFromDoubleClick();
-    void searchesTagFilterMenuExactly();
+    void searchesTagFilterExactlyAndClears();
     void opensRegisterChoiceEditorsFromKeyboard();
     void editsTypesWithPresetAndCustomChoices();
     void closesAnchoredPopupEditorsWithEscape();
@@ -946,13 +946,13 @@ bool invokeTableContextAction(MainWindow& window,
     QCoreApplication::processEvents();
     bool triggered = false;
     QTimer::singleShot(0, &window, [&] {
-        auto* action =
-            window.findChild<QAction*>(actionObjectName);
-        auto* menu =
-            action == nullptr
-                ? qobject_cast<QMenu*>(
-                      QApplication::activePopupWidget())
-                : qobject_cast<QMenu*>(action->parent());
+        auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+        QAction* action = nullptr;
+        if (menu) {
+            for (auto* entry : menu->actions()) {
+                if (entry->objectName() == actionObjectName) { action = entry; break; }
+            }
+        }
         if (action == nullptr || menu == nullptr ||
             !action->isEnabled()) {
             failure = QStringLiteral(
@@ -9610,15 +9610,12 @@ void GuiSmokeTests::retargetsEnumContextMenuAndProtectsAddRow()
 {
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
-    const QString manifest =
-        directory.filePath(
-            QStringLiteral(
-                "enum-context-target.regmap.yaml"));
+    const QString manifest = directory.filePath(QStringLiteral("enum-context-target.regmap.yaml"));
     createProject(manifest);
 
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest));
-    window.resize(1100, 720);
+    window.resize(1600, 900);
     window.show();
     QTest::qWait(50);
 
@@ -9640,15 +9637,17 @@ void GuiSmokeTests::retargetsEnumContextMenuAndProtectsAddRow()
 
     QVERIFY(controller->editWorkspace(
         QStringLiteral("Configure Enum context fixture"),
-        [](regmap::Workspace& workspace) {
+        [&directory](regmap::Workspace& workspace) {
+            regmap::findRegister(workspace, "reg-status")->source.workbook =
+                std::filesystem::path(directory.filePath("register-source.yaml").toStdWString());
             auto* ready =
                 regmap::findField(
                     workspace,
                     "field-ready");
             QVERIFY(ready != nullptr);
+            ready->source.workbook = std::filesystem::path(directory.filePath("field-source.yaml").toStdWString());
             ready->msb = 1;
-            ready->type =
-                regmap::FieldType::enumeration;
+            ready->type = regmap::FieldType::enumeration;
             ready->enumValues.clear();
 
             regmap::EnumValue zero;
@@ -9662,6 +9661,7 @@ void GuiSmokeTests::retargetsEnumContextMenuAndProtectsAddRow()
             regmap::EnumValue one;
             one.id = "enum-ready-one";
             one.name = "ONE";
+            one.source.workbook = std::filesystem::path(directory.filePath("enum-source.yaml").toStdWString());
             one.value =
                 regmap::UnsignedValue(1);
             ready->enumValues.push_back(
@@ -9690,6 +9690,22 @@ void GuiSmokeTests::retargetsEnumContextMenuAndProtectsAddRow()
     QTRY_COMPARE_WITH_TIMEOUT(
         enums->model()->rowCount(),
         3, 2000);
+
+    FileUrlHandlerScope urls;
+    enums->setCurrentIndex(enums->model()->index(1, 0));
+    window.activateWindow();
+    QTRY_VERIFY(window.isActiveWindow());
+    const auto verifyShortcut = [&](QTableView* table, const QString& expected) {
+        table->setFocus(Qt::OtherFocusReason);
+        QTRY_VERIFY(table->hasFocus() || table->isAncestorOf(QApplication::focusWidget()));
+        const auto before = urls.probe.openedUrls.size();
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_L, Qt::ControlModifier);
+        QTRY_COMPARE(urls.probe.openedUrls.size(), before + 1);
+        QCOMPARE(QFileInfo(urls.probe.openedUrls.back().toLocalFile()).fileName(), expected);
+    };
+    verifyShortcut(registers, "register-source.yaml");
+    verifyShortcut(fields, "field-source.yaml");
+    verifyShortcut(enums, "enum-source.yaml");
 
     const QModelIndex first =
         enums->model()->index(0, 0);
@@ -9875,8 +9891,11 @@ void GuiSmokeTests::retargetsEnumContextMenuAndProtectsAddRow()
         }
     }
 
-    makeGeneratedFilesWritable(
-        directory.path());
+    const auto previousOpens = urls.probe.openedUrls.size();
+    QVERIFY2(invokeTableContextAction(window, enums, 1, "openSourceAction", failure), qPrintable(failure));
+    QTRY_COMPARE(urls.probe.openedUrls.size(), previousOpens + 1);
+    QCOMPARE(QFileInfo(urls.probe.openedUrls.back().toLocalFile()).fileName(), QString("enum-source.yaml"));
+    makeGeneratedFilesWritable(directory.path());
 }
 
 void GuiSmokeTests::preservesCellCommandContextAcrossNeutralFocus()
@@ -14304,7 +14323,7 @@ void GuiSmokeTests::opensRegisterChoiceEditorsFromKeyboard()
     makeGeneratedFilesWritable(directory.path());
 }
 
-void GuiSmokeTests::searchesTagFilterMenuExactly()
+void GuiSmokeTests::searchesTagFilterExactlyAndClears()
 {
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
@@ -14355,11 +14374,7 @@ void GuiSmokeTests::searchesTagFilterMenuExactly()
     QCOMPARE(registers->model()->rowCount(),
              3);
 
-    auto* menu = window.findChild<QMenu*>("registerTagFilterMenu");
-    QVERIFY(menu);
-    const auto enterText =
-        [editor, menu, &window](const QString& text) {
-            if (!menu->isVisible()) menu->popup(window.mapToGlobal(QPoint(100, 100)));
+    const auto enterText = [editor](const QString& text) {
             QTRY_VERIFY(editor->isVisible());
             QTest::mouseClick(
                 editor,
@@ -14491,8 +14506,16 @@ void GuiSmokeTests::searchesTagFilterMenuExactly()
             .toString(),
         QStringLiteral("reg-status"));
 
-    makeGeneratedFilesWritable(
-        directory.path());
+    auto* clear = editor->findChild<QAction*>("clearTagFilterAction");
+    QVERIFY(clear && clear->isVisible());
+    const auto buttons = editor->findChildren<QToolButton*>();
+    const auto button = std::ranges::find_if(buttons, [clear](const auto* tool) { return tool->defaultAction() == clear; });
+    QVERIFY(button != buttons.end() && (*button)->isVisible());
+    QTest::mouseClick(*button, Qt::LeftButton);
+    QTRY_COMPARE(filter->currentText(), QStringLiteral("All tags"));
+    QCOMPARE(registers->model()->rowCount(), 3);
+    QVERIFY(!clear->isVisible());
+    makeGeneratedFilesWritable(directory.path());
 }
 
 void GuiSmokeTests::editsTagsAndAccessFromDoubleClick()
@@ -16684,10 +16707,6 @@ void GuiSmokeTests::showsUnifiedSyncStateAndGeneratedResults()
                 "problemsView"));
     auto* retry = window.findChild<QPushButton*>(QStringLiteral("retryOutputsButton"));
     auto* save = window.findChild<QAction*>(QStringLiteral("saveSyncAction"));
-    auto* openXlsx =
-        window.findChild<QAction*>(
-            QStringLiteral(
-                "openXlsxAction"));
     auto* registers = window.findChild<QTableView*>(QStringLiteral("registerView"));
     auto* controller = window.findChild<ProjectController*>();
     auto* tabs = window.findChild<QTabWidget*>(QStringLiteral("resultTabs"));
@@ -16703,7 +16722,7 @@ void GuiSmokeTests::showsUnifiedSyncStateAndGeneratedResults()
     QVERIFY(problems != nullptr);
     QVERIFY(retry != nullptr);
     QVERIFY(save != nullptr);
-    QVERIFY(openXlsx != nullptr);
+    QVERIFY(!window.findChild<QAction*>(QStringLiteral("openXlsxAction")));
     QVERIFY(registers != nullptr);
     QVERIFY(controller != nullptr);
     QVERIFY(tabs != nullptr);
@@ -16763,45 +16782,26 @@ void GuiSmokeTests::showsUnifiedSyncStateAndGeneratedResults()
         tabs->isHidden(), 2000);
     QCOMPARE(save->text(), QStringLiteral("Save"));
     QVERIFY(save->isEnabled());
-    QVERIFY(openXlsx->isEnabled());
-    QCOMPARE(
-        openXlsx->text(),
-        QStringLiteral(
-            "Open XLSX"));
-    QVERIFY(
-        openXlsx->toolTip()
-            .contains(
-                QStringLiteral(
-                    "synchronized XLSX"),
-                Qt::CaseInsensitive));
-
     QVERIFY(registers->model()->setData(registers->model()->index(0, 11),
                                         QStringLiteral("Edited status description.")));
     QTRY_VERIFY_WITH_TIMEOUT(state->statusTip().startsWith(QStringLiteral("Unsaved")), 2000);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        openXlsx->toolTip()
-            .contains(
-                QStringLiteral(
-                     "Unsaved Workbench changes are not included")),
-        2000);
-    QCOMPARE(
-        openXlsx->text(),
-        QStringLiteral(
-            "Open Last Saved XLSX"));
     save->trigger();
     QTRY_VERIFY_WITH_TIMEOUT(state->statusTip().startsWith(QStringLiteral("Synchronized")), 4000);
     QCOMPARE(generated->model()->rowCount(), 1);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        openXlsx->toolTip()
-            .contains(
-                QStringLiteral(
-                    "synchronized XLSX"),
-                Qt::CaseInsensitive),
-        2000);
-    QCOMPARE(
-        openXlsx->text(),
-        QStringLiteral(
-            "Open XLSX"));
+    resultsToggle->click();
+    tabs->setCurrentIndex(1);
+    QTRY_VERIFY(generated->isVisible());
+    {
+        FileUrlHandlerScope handler;
+        const auto cell = generated->model()->index(0, 1);
+        const QPoint position = generated->visualRect(cell).center();
+        QTest::mouseClick(generated->viewport(), Qt::LeftButton, Qt::NoModifier, position);
+        QTest::mouseDClick(generated->viewport(), Qt::LeftButton, Qt::NoModifier, position);
+        QTRY_COMPARE(handler.probe.openedUrls.size(), 1);
+        QCOMPARE(QFileInfo(handler.probe.openedUrls.front().toLocalFile()), QFileInfo(cell.data().toString()));
+        QVERIFY(QFileInfo(handler.probe.openedUrls.front().toLocalFile()).isFile());
+    }
+    resultsToggle->click();
 
 #ifdef Q_OS_WIN
     const auto workbook = std::ranges::find_if(
@@ -16840,16 +16840,6 @@ void GuiSmokeTests::showsUnifiedSyncStateAndGeneratedResults()
 
     QVERIFY(workbookFailed);
     QVERIFY(workbookFailure.contains(QStringLiteral("open in Excel")));
-    QVERIFY(openXlsx->isEnabled());
-    QCOMPARE(
-        openXlsx->text(),
-        QStringLiteral(
-            "Open Existing XLSX"));
-    QVERIFY(
-        openXlsx->toolTip()
-            .contains(
-                QStringLiteral(
-                    "Current output status: Failed")));
     QCOMPARE(failureTab, 1);
     QVERIFY(retryVisible);
     QVERIFY(tabs->isVisible());
@@ -16904,10 +16894,6 @@ void GuiSmokeTests::showsUnifiedSyncStateAndGeneratedResults()
     QTRY_VERIFY_WITH_TIMEOUT(
         state->statusTip().startsWith(QStringLiteral("Synchronized")), 4000);
     QTRY_VERIFY_WITH_TIMEOUT(retry->isHidden(), 2000);
-    QCOMPARE(
-        openXlsx->text(),
-        QStringLiteral(
-            "Open XLSX"));
     for (int row = 0; row < generated->model()->rowCount(); ++row) {
         QCOMPARE(generated->model()->index(row, 2).data().toString(),
                  QStringLiteral("Synchronized"));
@@ -31482,6 +31468,16 @@ void GuiSmokeTests::keepsUndoRedoInsideActiveEditor()
         QStringLiteral("Committed description"));
 
     editor->setSelection(static_cast<int>(originalName.size()), 1);
+    QTest::keyClick(editor, Qt::Key_C, Qt::ControlModifier);
+    QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("X"));
+    editor->end(false);
+    QTest::keyClick(editor, Qt::Key_V, Qt::ControlModifier);
+    QCOMPARE(editor->text(), originalName + QStringLiteral("XX"));
+    QTest::keyClick(editor, Qt::Key_Z, Qt::ControlModifier);
+    QCOMPARE(editor->text(), originalName + QStringLiteral("X"));
+    QCOMPARE(controller->undoDepth(), workspaceUndoDepth);
+
+    editor->setSelection(static_cast<int>(originalName.size()), 1);
     QTest::keyClick(editor, Qt::Key_Delete);
     QVERIFY(regmap::findRegister(*controller->workspace(), "reg-status") != nullptr);
     QCOMPARE(registers->model()->rowCount(), 3);
@@ -31663,11 +31659,15 @@ void GuiSmokeTests::savesActiveEditorWithShortcut()
              QStringLiteral("STATUS"));
 
     QSignalSpy saveResetSpy(registers->model(), &QAbstractItemModel::modelReset);
+    auto* saveAction = window.findChild<QAction*>("saveSyncAction");
+    QVERIFY(saveAction);
+    QSignalSpy saveCalls(saveAction, &QAction::triggered);
     QTest::keyClick(editor, Qt::Key_S, Qt::ControlModifier);
     QTRY_COMPARE_WITH_TIMEOUT(registers->model()->index(0, 0).data().toString(),
                               savedName, 2000);
     QTRY_VERIFY_WITH_TIMEOUT(saveResetSpy.count() > 0, 2000);
     QTRY_VERIFY_WITH_TIMEOUT(!controller->isDirty(), 2000);
+    QCOMPARE(saveCalls.count(), 1);
 
     const auto reopened =
         regmap::openProject(std::filesystem::path(manifest.toStdWString()));

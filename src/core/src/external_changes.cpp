@@ -108,13 +108,30 @@ void appendError(std::vector<Diagnostic>& diagnostics,
                    std::move(message), std::move(objectId), {}});
 }
 
-template <typename Value>
-void insertAt(std::vector<Value>& values, Value value, std::size_t order)
-{
-    const auto position = values.begin() +
-        static_cast<std::ptrdiff_t>(std::min(order, values.size()));
-    values.insert(position, std::move(value));
-}
+struct SiblingPlacement {
+    const PositionIndex& disk;
+    std::set<ObjectId, std::less<>> repositioned;
+
+    template <typename Value>
+    void insert(std::vector<Value>& siblings, Value value, const ModelChange& change) const
+    {
+        auto predecessor = siblings.end();
+        auto successor = siblings.end();
+        for (auto it = siblings.begin(); it != siblings.end(); ++it) {
+            const auto position = disk.find(it->id);
+            if (position == disk.end() || position->second.parentId != change.afterParentId) continue;
+            if (position->second.order < change.afterOrder) {
+                predecessor = it;
+            } else if (successor == siblings.end() && !repositioned.contains(it->id)) {
+                successor = it;
+            }
+        }
+        // Earlier accepted siblings are already placed. A later sibling that will
+        // itself move is not an anchor; unmatched local siblings retain their order.
+        siblings.insert(predecessor == siblings.end() ? successor : std::next(predecessor),
+                        std::move(value));
+    }
+};
 
 [[nodiscard]] std::vector<Field>* fieldContainer(
     Workspace& workspace, std::string_view parentId)
@@ -142,7 +159,8 @@ void insertAt(std::vector<Value>& values, Value value, std::size_t order)
 
 [[nodiscard]] bool addExternalObject(Workspace& candidate,
                                      const Workspace& external,
-                                     const ModelChange& change)
+                                     const ModelChange& change,
+                                     const SiblingPlacement& placement)
 {
     switch (change.objectKind) {
     case ObjectKind::workspace:
@@ -154,7 +172,7 @@ void insertAt(std::vector<Value>& values, Value value, std::size_t order)
         }
         AddressSpace value = *source;
         value.blocks.clear();
-        insertAt(candidate.addressSpaces, std::move(value), change.afterOrder);
+        placement.insert(candidate.addressSpaces, std::move(value), change);
         return true;
     }
     case ObjectKind::registerBlock: {
@@ -165,7 +183,7 @@ void insertAt(std::vector<Value>& values, Value value, std::size_t order)
         }
         RegisterBlock value = *source;
         value.registers.clear();
-        insertAt(parent->blocks, std::move(value), change.afterOrder);
+        placement.insert(parent->blocks, std::move(value), change);
         return true;
     }
     case ObjectKind::reg: {
@@ -177,7 +195,7 @@ void insertAt(std::vector<Value>& values, Value value, std::size_t order)
         Register value = *source;
         value.fields.clear();
         value.enumValues.clear();
-        insertAt(parent->registers, std::move(value), change.afterOrder);
+        placement.insert(parent->registers, std::move(value), change);
         return true;
     }
     case ObjectKind::field: {
@@ -189,7 +207,7 @@ void insertAt(std::vector<Value>& values, Value value, std::size_t order)
         Field value = *source;
         value.members.clear();
         value.enumValues.clear();
-        insertAt(*parent, std::move(value), change.afterOrder);
+        placement.insert(*parent, std::move(value), change);
         return true;
     }
     case ObjectKind::enumValue: {
@@ -199,7 +217,7 @@ void insertAt(std::vector<Value>& values, Value value, std::size_t order)
         if (source == nullptr || parent == nullptr) {
             return false;
         }
-        insertAt(*parent, *source, change.afterOrder);
+        placement.insert(*parent, *source, change);
         return true;
     }
     }
@@ -245,13 +263,10 @@ void copyIntrinsic(Field& target, const Field& source)
 }
 
 [[nodiscard]] bool moveExternalObject(Workspace& candidate,
-                                      const Workspace& external,
-                                      const ModelChange& change)
+                                      const ModelChange& change,
+                                      const SiblingPlacement& placement)
 {
-    const bool structural =
-        change.beforeParentId != change.afterParentId ||
-        change.beforeOrder != change.afterOrder;
-    if (!structural) {
+    if (!placement.repositioned.contains(change.id)) {
         return true;
     }
     switch (change.objectKind) {
@@ -263,7 +278,7 @@ void copyIntrinsic(Field& target, const Field& source)
         AddressSpace value = *existing;
         if (!removeObject(candidate, change.id) ||
             change.afterParentId != candidate.id) return false;
-        insertAt(candidate.addressSpaces, std::move(value), change.afterOrder);
+        placement.insert(candidate.addressSpaces, std::move(value), change);
         return true;
     }
     case ObjectKind::registerBlock: {
@@ -273,7 +288,7 @@ void copyIntrinsic(Field& target, const Field& source)
         if (!removeObject(candidate, change.id)) return false;
         AddressSpace* parent = findAddressSpace(candidate, change.afterParentId);
         if (parent == nullptr) return false;
-        insertAt(parent->blocks, std::move(value), change.afterOrder);
+        placement.insert(parent->blocks, std::move(value), change);
         return true;
     }
     case ObjectKind::reg: {
@@ -283,7 +298,7 @@ void copyIntrinsic(Field& target, const Field& source)
         if (!removeObject(candidate, change.id)) return false;
         RegisterBlock* parent = findRegisterBlock(candidate, change.afterParentId);
         if (parent == nullptr) return false;
-        insertAt(parent->registers, std::move(value), change.afterOrder);
+        placement.insert(parent->registers, std::move(value), change);
         return true;
     }
     case ObjectKind::field: {
@@ -293,7 +308,7 @@ void copyIntrinsic(Field& target, const Field& source)
         if (!removeObject(candidate, change.id)) return false;
         std::vector<Field>* parent = fieldContainer(candidate, change.afterParentId);
         if (parent == nullptr) return false;
-        insertAt(*parent, std::move(value), change.afterOrder);
+        placement.insert(*parent, std::move(value), change);
         return true;
     }
     case ObjectKind::enumValue: {
@@ -304,19 +319,19 @@ void copyIntrinsic(Field& target, const Field& source)
         std::vector<EnumValue>* parent =
             enumContainer(candidate, change.afterParentId);
         if (parent == nullptr) return false;
-        insertAt(*parent, std::move(value), change.afterOrder);
+        placement.insert(*parent, std::move(value), change);
         return true;
     }
     }
-    static_cast<void>(external);
     return false;
 }
 
 [[nodiscard]] bool updateExternalObject(Workspace& candidate,
                                         const Workspace& external,
-                                        const ModelChange& change)
+                                        const ModelChange& change,
+                                        const SiblingPlacement& placement)
 {
-    if (!moveExternalObject(candidate, external, change)) {
+    if (!moveExternalObject(candidate, change, placement)) {
         return false;
     }
     switch (change.objectKind) {
@@ -461,21 +476,26 @@ WorkspaceChangePlan planWorkspaceChanges(
         }
     }
     Workspace candidate = current;
-    std::vector<ModelChange> additions;
-    std::vector<ModelChange> modifications;
+    SiblingPlacement placement{after, {}};
+    std::vector<ModelChange> updates;
     std::vector<ModelChange> removals;
     for (const ModelChange& change : plan.changes) {
-        if (change.change == ChangeKind::added) additions.push_back(change);
-        else if (change.change == ChangeKind::removed) removals.push_back(change);
-        else modifications.push_back(change);
+        if (change.change == ChangeKind::removed) {
+            removals.push_back(change);
+            continue;
+        }
+        updates.push_back(change);
+        if (change.change == ChangeKind::added || change.beforeParentId != change.afterParentId ||
+            change.beforeOrder != change.afterOrder) {
+            placement.repositioned.insert(change.id);
+        }
     }
     const auto afterOrder = [](const ModelChange& left,
                                const ModelChange& right) {
         return std::pair{left.afterDepth, left.afterOrder} <
             std::pair{right.afterDepth, right.afterOrder};
     };
-    std::ranges::sort(additions, afterOrder);
-    std::ranges::sort(modifications, afterOrder);
+    std::ranges::sort(updates, afterOrder);
     std::ranges::sort(
         removals,
         [](const ModelChange& left, const ModelChange& right) {
@@ -483,15 +503,13 @@ WorkspaceChangePlan planWorkspaceChanges(
                 std::pair{right.beforeDepth, right.beforeOrder};
         });
 
-    for (const ModelChange& change : additions) {
-        if (!addExternalObject(candidate, external, change)) {
-            appendError(plan.diagnostics, "RM5401",
-                        "A required parent for the external addition is unavailable.",
-                        change.id);
-        }
-    }
-    for (const ModelChange& change : modifications) {
-        if (!updateExternalObject(candidate, external, change)) {
+    for (const ModelChange& change : updates) {
+        if (change.change == ChangeKind::added) {
+            if (!addExternalObject(candidate, external, change, placement)) {
+                appendError(plan.diagnostics, "RM5401",
+                            "A required parent for the external addition is unavailable.", change.id);
+            }
+        } else if (!updateExternalObject(candidate, external, change, placement)) {
             appendError(plan.diagnostics, "RM5401",
                         "The external modification could not be applied without losing dependencies.",
                         change.id);

@@ -12,7 +12,6 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
-#include <QMenuBar>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QScopedValueRollback>
@@ -37,12 +36,6 @@ void MainWindow::buildWorkflowActions()
     recoveryDraftAction_ = new QAction("Recovery Draft...", this);
     recoveryDraftAction_->setObjectName("recoveryDraftAction");
     recoveryDraftAction_->setEnabled(false);
-    for (auto* action : appMenus_->actions()) {
-        if (action->menu() && action->menu()->actions().contains(generateAction_)) {
-            action->menu()->addSeparator();
-            action->menu()->addAction(recoveryDraftAction_);
-        }
-    }
     connect(recoveryDraftAction_, &QAction::triggered, this, [this] {
         if (!commitActiveEditor()) return;
         if (controller_.recoveryDraftAvailable()) promptRecoveryDraft();
@@ -78,10 +71,6 @@ void MainWindow::buildWorkflowActions()
     connect(globalSearchEdit_, &QLineEdit::textChanged, this, [this](const QString& text) {
         if (text.trimmed().isEmpty()) allSearchResultsButton_->hide();
     });
-    for (auto* action : appMenus_->actions()) {
-        if (action->menu() && action->menu()->actions().contains(undoAction_))
-            action->menu()->addAction(allSearchResultsAction_);
-    }
 
     enumValuesToggle_ = WorkbenchControls::toolButton(enumPanel_);
     enumValuesToggle_->setObjectName("enumValuesToggle");

@@ -171,18 +171,18 @@ GeneratedArtifactInspection inspectGeneratedArtifact(
         result.state = GeneratedArtifactState::unreadable;
         return result;
     }
-
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
         result.state = GeneratedArtifactState::unreadable;
         return result;
     }
-    const auto expected = QByteArray::fromRawData(reinterpret_cast<const char*>(artifact.binaryContent.data()),
-                                                  static_cast<qsizetype>(artifact.binaryContent.size()));
-    if (file.size() != expected.size()) {
+    // A declared XLSX target without rendered bytes has no content to verify yet.
+    if (artifact.binaryContent.empty() || file.size() != static_cast<qint64>(artifact.binaryContent.size())) {
         result.state = GeneratedArtifactState::modified;
         return result;
     }
+    const auto expected = QByteArray::fromRawData(reinterpret_cast<const char*>(artifact.binaryContent.data()),
+                                                  static_cast<qsizetype>(artifact.binaryContent.size()));
     result.state =
         file.readAll() == expected
             ? GeneratedArtifactState::current

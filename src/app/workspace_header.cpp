@@ -5,7 +5,6 @@
 #include <QHBoxLayout>
 #include <QIconEngine>
 #include <QLabel>
-#include <QMenuBar>
 #include <QPainter>
 #include <QPainterPath>
 #include <algorithm>
@@ -66,6 +65,31 @@ public:
             outline.addEllipse(QRectF(2.5, 2.5, 10.5, 10.5));
             outline.moveTo(11.5, 11.5); outline.lineTo(17, 17);
             break;
+        case WorkspaceGlyph::undo:
+        case WorkspaceGlyph::redo:
+            if (glyph_ == WorkspaceGlyph::redo) {
+                painter->translate(20, 0);
+                painter->scale(-1, 1);
+            }
+            outline.moveTo(7.5, 3.5); outline.lineTo(3, 8); outline.lineTo(7.5, 12.5);
+            outline.moveTo(3, 8); outline.lineTo(11, 8); outline.cubicTo(16, 8, 17, 11, 17, 16);
+            break;
+        case WorkspaceGlyph::sun:
+            outline.addEllipse(QRectF(6, 6, 8, 8));
+            for (int angle = 0; angle < 360; angle += 45) {
+                painter->save();
+                painter->translate(10, 10);
+                painter->rotate(angle);
+                painter->drawLine(QPointF(0, -6), QPointF(0, -8.5));
+                painter->restore();
+            }
+            break;
+        case WorkspaceGlyph::moon:
+            outline.moveTo(12, 2.5);
+            outline.cubicTo(1, 3, 1.5, 17, 11, 17.5);
+            outline.quadTo(15.5, 17.5, 18, 13);
+            outline.cubicTo(10.5, 15, 7.5, 7, 12, 2.5);
+            break;
         }
         painter->drawPath(outline);
         painter->restore();
@@ -80,8 +104,8 @@ QIcon workspaceIcon(WorkspaceGlyph glyph)
     return QIcon(new WorkspaceIconEngine(glyph));
 }
 
-WorkspaceHeader::WorkspaceHeader(QMenuBar* menu, QWidget* search, QWidget* parent)
-    : QWidget(parent), leading_(new QWidget(this)), search_(search), document_(new QLabel(this))
+WorkspaceHeader::WorkspaceHeader(QWidget* tools, QWidget* search, QWidget* theme, QWidget* parent)
+    : QWidget(parent), leading_(new QWidget(this)), search_(search), theme_(theme), document_(new QLabel(this))
 {
     setObjectName(QStringLiteral("workspaceHeader"));
     auto* row = new QHBoxLayout(leading_);
@@ -99,9 +123,9 @@ WorkspaceHeader::WorkspaceHeader(QMenuBar* menu, QWidget* search, QWidget* paren
     name->setObjectName(QStringLiteral("workspaceBrand"));
     row->addWidget(name);
     row->addSpacing(6);
-    menu->setNativeMenuBar(false);
-    row->addWidget(menu);
+    row->addWidget(tools);
     search_->setParent(this);
+    theme_->setParent(this);
     document_->setObjectName(QStringLiteral("workspaceDocument"));
     document_->setTextFormat(Qt::PlainText);
     document_->setAlignment(Qt::AlignCenter);
@@ -139,7 +163,10 @@ void WorkspaceHeader::arrange()
     const int leftWidth = leading_->sizeHint().width();
     leading_->setGeometry(margin, 0, leftWidth, height());
     const int start = margin + leftWidth + margin;
-    const int available = qMax(0, width() - start - margin);
+    const QSize themeSize = theme_->sizeHint();
+    const int themeLeft = width() - margin - themeSize.width();
+    theme_->setGeometry(themeLeft, (height() - themeSize.height()) / 2, themeSize.width(), themeSize.height());
+    const int available = qMax(0, themeLeft - start - margin);
     const int fullWidth = window()->width();
     const int minimumSearch = qMax(150, search_->minimumSizeHint().width());
     const int documentReserve = filename_.isEmpty() ? 0 : std::clamp(available - minimumSearch, 0, 80);
@@ -151,7 +178,7 @@ void WorkspaceHeader::arrange()
     const int searchHeight = qMin(height(), search_->sizeHint().height());
     search_->setGeometry(x, (height() - searchHeight) / 2, searchWidth, searchHeight);
     const int documentStart = x + searchWidth + margin;
-    const int documentWidth = qMax(0, width() - documentStart - margin);
+    const int documentWidth = qMax(0, themeLeft - documentStart - margin);
     document_->setGeometry(documentStart, 0, documentWidth, height());
     const auto suffix = modified_ ? QStringLiteral(" *") : QString{};
     const auto fm = document_->fontMetrics();

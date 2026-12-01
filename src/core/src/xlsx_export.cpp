@@ -673,13 +673,12 @@ void configureColumns(QXlsx::Document& document, const std::vector<double>& widt
     if (base.isEmpty())
         base = QStringLiteral("Page");
 
-    auto alreadyUsed = [&usedNames](const QString& candidate) {
-        return std::ranges::any_of(usedNames, [&candidate](const QString& used) {
-            return used.compare(candidate, Qt::CaseInsensitive) == 0;
-        });
+    const auto unavailable = [&usedNames](const QString& candidate) {
+        return candidate.compare(QStringLiteral("History"), Qt::CaseInsensitive) == 0 ||
+               usedNames.contains(candidate, Qt::CaseInsensitive);
     };
     QString candidate = base;
-    for (int suffixNumber = 2; alreadyUsed(candidate); ++suffixNumber) {
+    for (int suffixNumber = 2; unavailable(candidate); ++suffixNumber) {
         const QString suffix = QStringLiteral(" (%1)").arg(suffixNumber);
         candidate = base.left(31 - suffix.size()) + suffix;
     }

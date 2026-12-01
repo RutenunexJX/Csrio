@@ -225,7 +225,7 @@ QJsonObject MainWindow::guiCommit(const QJsonObject& parameters)
     return result;
 }
 
-void MainWindow::showReferenceChecks()
+void MainWindow::showReferenceChecks(const std::string& targetId)
 {
     if (!controller_.workspace() || !commitActiveEditor()) return;
     auto* dialog = new QDialog(this);
@@ -244,11 +244,9 @@ void MainWindow::showReferenceChecks()
     table->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
     table->horizontalHeader()->setStretchLastSection(true);
     layout->addWidget(table);
-    const auto refresh = [this,table] {
+    const auto refresh = [this,table,targetId] {
         if (!controller_.workspace()) { table->setRowCount(0); return; }
-        const auto selected = selectedSessionObjectId().toStdString();
-        auto findings = selected.empty() ? std::vector<regmap::ReferenceFinding>{}
-            : regmap::findReferences(*controller_.workspace(),{selected});
+        auto findings = regmap::findReferences(*controller_.workspace(), {targetId});
         auto pending = controller_.pendingReferenceChanges();
         findings.insert(findings.end(),pending.begin(),pending.end());
         table->setRowCount(static_cast<int>(findings.size()));

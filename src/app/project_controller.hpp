@@ -221,6 +221,7 @@ private:
     bool adoptOpenedProject(const std::filesystem::path& requestedPath, regmap::ProjectLoadSnapshot&& loaded,
                             const QString& recoveryOwner, bool discardCurrentDraft);
     void generateImpl(bool automatic, bool writeOutputs = true, bool loadingSnapshot = false);
+    void resetExpectedArtifacts();
     void rebuildDiagnostics();
     void refreshWatchPaths();
     void notifyModelEdited();

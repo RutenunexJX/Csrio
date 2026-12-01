@@ -30,7 +30,6 @@ class QEvent;
 class QLabel;
 class QLineEdit;
 class QMenu;
-class QMenuBar;
 class WorkspaceHeader;
 class QPoint;
 class QModelIndex;
@@ -41,6 +40,7 @@ class QStandardItem;
 class QStandardItemModel;
 class QTabWidget;
 class QTableView;
+class QToolBar;
 class QToolButton;
 class QTreeView;
 class QWidget;
@@ -84,7 +84,7 @@ private:
     QString sessionEpoch();
     QString adoptGuiRevision(const QString& revision, const QString& selectedId, QString* reason);
     void adoptExternalRevisionIfClean();
-    void showReferenceChecks();
+    void showReferenceChecks(const std::string& targetId);
     struct PendingGuiCommit {
         QString token, project, revision;
         std::uint64_t generation{0};
@@ -126,7 +126,8 @@ private:
     bool deskGridManaged_{false};
     QWidget* windowChrome_{nullptr};
     WorkspaceHeader* workspaceHeader_{nullptr};
-    QMenuBar* appMenus_{nullptr};
+    QToolButton* themeButton_{nullptr};
+    QToolBar* historyTools_{nullptr};
 
     QTreeView* hierarchyView_{nullptr};
     QPushButton* hierarchyAddButton_{nullptr};
@@ -142,6 +143,7 @@ private:
     QLineEdit* blockSizeEdit_{nullptr};
     QLineEdit* blockDescriptionEdit_{nullptr};
     QComboBox* tagFilter_{nullptr};
+    QAction* clearTagFilterAction_{nullptr};
     QCompleter* tagFilterCompleter_{nullptr};
     QLabel* pageDescriptionLabel_{nullptr};
     QLabel* blockDescriptionLabel_{nullptr};
@@ -213,9 +215,9 @@ private:
     QAction* newProjectAction_{nullptr};
     QAction* openProjectAction_{nullptr};
     QAction* saveAction_{nullptr};
-    QAction* openXlsxAction_{nullptr};
     QAction* undoAction_{nullptr};
     QAction* redoAction_{nullptr};
+    QAction* addEnumValueAction_{nullptr};
     QAction* generateAction_{nullptr};
     QAction* openSourceAction_{nullptr};
     QAction* deleteAction_{nullptr};
@@ -232,8 +234,6 @@ private:
     QAction* moveRegistersDownAction_{nullptr};
     QAction* toggleFavoriteAction_{nullptr};
     QAction* toggleResultsAction_{nullptr};
-    QAction* lightThemeAction_{nullptr};
-    QAction* darkThemeAction_{nullptr};
     QMenu* recentProjectsMenu_{nullptr};
 
     std::string selectedAddressId_;
@@ -400,8 +400,7 @@ private:
     void applyInlineDiagnosticsToRow(
         QStandardItemModel* model, int row, bool registerRow);
     void refreshGenerated();
-    void updateOpenXlsxAction();
-    void openGeneratedXlsx();
+    void addObjectContextActions(QMenu& menu, const std::string& id, const regmap::SourceLocation& source);
     void refreshDiff();
     void updateExternalDecisionBar();
     [[nodiscard]] std::vector<std::string>
@@ -431,6 +430,7 @@ private:
     void populateFields(const regmap::Register* reg);
     void populateEnumValues(const regmap::Register* reg, const regmap::Field* field);
     void setCurrentSource(const regmap::SourceLocation& source);
+    void updateFocusedSource();
     void selectRegister(const std::string& id);
     void selectField(const std::string& id);
     void beginHierarchyRename(const std::string& id);

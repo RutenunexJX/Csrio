@@ -14,6 +14,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLineEdit>
+#include <QMenu>
 #include <QProcess>
 #include <QSettings>
 #include <QScrollBar>
@@ -386,8 +387,13 @@ private slots:
         const auto removed = invoke({"apply",project,patch,"--expect",revision(project),"--session",QString::number(session),"--defer-generation"});
         QVERIFY2(removed.value("ok").toBool(),QJsonDocument(removed).toJson().constData());
         QCOMPARE(state(gui(project,session)).value("selected_id").toString(),QStringLiteral("block-ch0"));
-        auto* action = window.findChild<QAction*>("checkReferencesAction"); QVERIFY(action); QVERIFY(action->shortcut().isEmpty());
-        action->trigger();
+        const auto blockIndex = tree->currentIndex();
+        QCOMPARE(blockIndex.data(Qt::UserRole + 1).toString(), QString("block-ch0"));
+        Q_EMIT tree->customContextMenuRequested(tree->visualRect(blockIndex).center());
+        auto* menu = window.findChild<QMenu*>("hierarchyContextMenu"); QVERIFY(menu);
+        auto* action = menu->findChild<QAction*>("checkReferencesAction"); QVERIFY(action);
+        QVERIFY(action->shortcut().isEmpty());
+        QTest::mouseClick(menu, Qt::LeftButton, Qt::NoModifier, menu->actionGeometry(action).center());
         auto* dialog = window.findChild<QDialog*>("referenceChecksDialog"); QVERIFY(dialog); QVERIFY(!dialog->isModal());
         auto* references = dialog->findChild<QTableWidget*>("referenceChecksTable"); QVERIFY(references); QVERIFY(references->rowCount() > 0);
         dialog->close(); QVERIFY(window.close());

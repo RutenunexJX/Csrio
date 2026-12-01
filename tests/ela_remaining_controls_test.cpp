@@ -358,13 +358,11 @@ private slots:
         QTest::qWait(50);
         auto* filter = window.findChild<QComboBox*>("tagFilter");
         auto* table = window.findChild<QTableView*>("registerView");
-        auto* menu = window.findChild<QMenu*>("registerTagFilterMenu");
-        QVERIFY(filter && table && filter->lineEdit() && menu);
+        QVERIFY(filter && table && filter->lineEdit() && filter->isVisible());
         const int rows = table->model()->rowCount();
         const auto original = filter->currentText();
         QVERIFY(filter->findText("control") >= 0);
         const auto typeFilter = [&](const QString& text) {
-            if (!menu->isVisible()) menu->popup(window.mapToGlobal(QPoint(100, 100)));
             QTRY_VERIFY(filter->isVisible());
             QTest::mouseClick(filter->lineEdit(), Qt::LeftButton);
             QCoreApplication::processEvents();
@@ -373,7 +371,6 @@ private slots:
         };
         typeFilter("control");
         filter->completer()->popup()->hide();
-        menu->close();
         table->setFocus();
         QTRY_COMPARE(filter->currentText(), original);
         QCOMPARE(table->model()->rowCount(), rows);

@@ -17,7 +17,6 @@
 
 #include <QAbstractItemView>
 #include <QAction>
-#include <QActionGroup>
 #include <QApplication>
 #include <QBrush>
 #include <QClipboard>
@@ -52,7 +51,6 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMenu>
-#include <QMenuBar>
 #include <QMessageBox>
 #include <QModelIndex>
 #include <QMouseEvent>
@@ -89,7 +87,7 @@
 #include <QTabWidget>
 #include <QTableView>
 #include <QTimer>
-#include <QWidgetAction>
+#include <QToolBar>
 #include <QToolButton>
 #include <QTreeView>
 #include <QUrl>
@@ -4755,7 +4753,8 @@ void MainWindow::buildUi()
     tagFilter_->setInsertPolicy(
         QComboBox::NoInsert);
     tagFilter_->setMaxVisibleItems(12);
-    tagFilter_->setMinimumContentsLength(16);
+    tagFilter_->setMinimumContentsLength(10);
+    tagFilter_->setMaximumWidth(190);
     tagFilter_->addItem(QStringLiteral("All tags"));
     if (auto* editor =
             tagFilter_->lineEdit()) {
@@ -4765,10 +4764,14 @@ void MainWindow::buildUi()
         editor->setObjectName(
             QStringLiteral(
                 "tagFilterSearch"));
-        editor->setClearButtonEnabled(true);
-        editor->setPlaceholderText(
-            QStringLiteral(
-                "Search tags"));
+        editor->setClearButtonEnabled(false);
+        clearTagFilterAction_ = editor->addAction(style()->standardIcon(QStyle::SP_DialogCloseButton), QLineEdit::TrailingPosition);
+        clearTagFilterAction_->setObjectName(QStringLiteral("clearTagFilterAction"));
+        clearTagFilterAction_->setText(QStringLiteral("Clear tag filter"));
+        clearTagFilterAction_->setToolTip(clearTagFilterAction_->text());
+        clearTagFilterAction_->setVisible(false);
+        connect(clearTagFilterAction_, &QAction::triggered, this, [this] { applyTagFilterSelection(0); });
+        editor->setPlaceholderText(QStringLiteral("Search tags"));
         editor->setToolTip(
             QStringLiteral(
                 "Type to filter existing Tags. Press Enter or click an exact candidate to apply it; Escape keeps the current filter."));
@@ -4862,6 +4865,10 @@ void MainWindow::buildUi()
     blockRow->addWidget(
         blockDescriptionLabel_);
     blockRow->addWidget(blockDescriptionEdit_, 1);
+    auto* tagLabel = WorkbenchControls::label(QStringLiteral("Filter by tag"), contextBar);
+    tagLabel->setBuddy(tagFilter_);
+    blockRow->addWidget(tagLabel);
+    blockRow->addWidget(tagFilter_);
     contextLayout->addLayout(blockRow);
 
     registerFeedbackBar_ =
@@ -5639,9 +5646,9 @@ void MainWindow::buildUi()
 void MainWindow::installWorkspaceHeader()
 {
     if (!workspaceHeader_)
-        workspaceHeader_ = new WorkspaceHeader(appMenus_, windowSearch_, this);
+        workspaceHeader_ = new WorkspaceHeader(historyTools_, windowSearch_, themeButton_, this);
     if (!deskGridManaged_ && !windowChrome_)
-        windowChrome_ = WorkbenchControls::installWindowChrome(this, workspaceHeader_, {appMenus_, windowSearch_});
+        windowChrome_ = WorkbenchControls::installWindowChrome(this, workspaceHeader_, {historyTools_, windowSearch_, themeButton_});
     if (windowChrome_) {
         // On DeskGrid release the header has been reparented into the native caption.
         if (menuWidget()) setMenuWidget(nullptr);
@@ -5704,24 +5711,6 @@ void MainWindow::buildActions()
     saveAction_->setEnabled(false);
     connect(saveAction_, &QAction::triggered, this, &MainWindow::saveCurrentProject);
 
-    openXlsxAction_ =
-        new QAction(
-            QStringLiteral("Open XLSX"),
-            this);
-    openXlsxAction_->setObjectName(
-        QStringLiteral(
-            "openXlsxAction"));
-    openXlsxAction_->setEnabled(
-        false);
-    openXlsxAction_->setToolTip(
-        QStringLiteral(
-            "Open or create a project with an XLSX output first"));
-    connect(
-        openXlsxAction_,
-        &QAction::triggered,
-        this,
-        &MainWindow::openGeneratedXlsx);
-
     reloadAction_ = new QAction(QStringLiteral("Reload from Disk"), this);
     reloadAction_->setShortcut(QKeySequence::Refresh);
     reloadAction_->setEnabled(false);
@@ -5780,6 +5769,7 @@ void MainWindow::buildActions()
     undoAction_->setObjectName(
         QStringLiteral("undoAction"));
     undoAction_->setShortcut(QKeySequence::Undo);
+    undoAction_->setIcon(workspaceIcon(WorkspaceGlyph::undo));
     undoAction_->setEnabled(false);
     connect(undoAction_, &QAction::triggered, this, [this] {
         QWidget* focus = QApplication::focusWidget();
@@ -5867,6 +5857,7 @@ void MainWindow::buildActions()
     redoAction_->setObjectName(
         QStringLiteral("redoAction"));
     redoAction_->setShortcut(QKeySequence::Redo);
+    redoAction_->setIcon(workspaceIcon(WorkspaceGlyph::redo));
     redoAction_->setEnabled(false);
     connect(redoAction_, &QAction::triggered, this, [this] {
         QWidget* focus = QApplication::focusWidget();
@@ -5996,6 +5987,7 @@ void MainWindow::buildActions()
     });
 
     openSourceAction_ = new QAction(QStringLiteral("Open Source"), this);
+    openSourceAction_->setObjectName(QStringLiteral("openSourceAction"));
     openSourceAction_->setShortcut(QKeySequence(QStringLiteral("Ctrl+L")));
     openSourceAction_->setEnabled(false);
     connect(openSourceAction_, &QAction::triggered, this, [this] {
@@ -6004,8 +5996,9 @@ void MainWindow::buildActions()
         }
     });
 
-    auto* addEnumAction = new QAction(QStringLiteral("Add Enum Value"), this);
-    connect(addEnumAction, &QAction::triggered, this, &MainWindow::addEnumValue);
+    addEnumValueAction_ = new QAction(QStringLiteral("Add Enum Value"), enumView_);
+    addEnumValueAction_->setObjectName(QStringLiteral("addEnumValueAction"));
+    connect(addEnumValueAction_, &QAction::triggered, this, &MainWindow::addEnumValue);
 
     deleteAction_ = new QAction(QStringLiteral("Delete Selected Object"), this);
     deleteAction_->setObjectName(
@@ -6195,12 +6188,26 @@ void MainWindow::buildActions()
     exitAction->setShortcut(QKeySequence::Quit);
     connect(exitAction, &QAction::triggered, this, &QWidget::close);
 
-    appMenus_ = WorkbenchControls::menuBar(this);
-    appMenus_->setObjectName(QStringLiteral("workspaceMenus"));
+    addActions({saveAction_, generateAction_, openSourceAction_, toggleResultsAction_, toggleFavoriteAction_});
     addAction(newProjectAction_);
     addAction(openProjectAction_);
     addAction(reloadAction_);
     addAction(exitAction);
+    addActions({undoAction_, redoAction_, copyAction_, pasteAction_, deleteAction_});
+    historyTools_ = WorkbenchControls::toolBar(QStringLiteral("Workbench"), this);
+    historyTools_->setObjectName(QStringLiteral("workbenchHistoryToolBar"));
+    historyTools_->setAccessibleName(QStringLiteral("Workbench toolbar"));
+    historyTools_->setMovable(false);
+    historyTools_->setFloatable(false);
+    for (auto* action : {undoAction_, redoAction_}) {
+        auto* button = WorkbenchControls::toolButton(historyTools_);
+        button->setObjectName(action == undoAction_ ? QStringLiteral("undoButton") : QStringLiteral("redoButton"));
+        button->setAccessibleName(action->text());
+        button->setDefaultAction(action);
+        button->setToolButtonStyle(Qt::ToolButtonIconOnly);
+        button->setAutoRaise(true);
+        historyTools_->addWidget(button);
+    }
     auto* workspacePane = hierarchyView_->parentWidget();
     auto* footer = new QWidget(workspacePane);
     footer->setObjectName(QStringLiteral("workspaceProjectActions"));
@@ -6232,106 +6239,28 @@ void MainWindow::buildActions()
     for (int i = 0; i < projectButtons->count(); ++i)
         projectButtons->itemAt(i)->widget()->setMinimumWidth(projectButtonWidth);
     static_cast<QVBoxLayout*>(workspacePane->layout())->addWidget(footer);
-    QMenu* editMenu = WorkbenchControls::addMenu(appMenus_, QStringLiteral("Edit"));
-    editMenu->addAction(undoAction_);
-    editMenu->addAction(redoAction_);
-    editMenu->addSeparator();
-    editMenu->addAction(copyAction_);
-    editMenu->addAction(pasteAction_);
-    editMenu->addAction(duplicateAction_);
-    editMenu->addAction(batchEditAction_);
-    editMenu->addAction(copyRangeAction_);
-    editMenu->addAction(pasteRangeAction_);
-    editMenu->addAction(toggleFixedAddressAction_);
-    editMenu->addAction(moveRegistersUpAction_);
-    editMenu->addAction(moveRegistersDownAction_);
-    editMenu->addSeparator();
-    editMenu->addAction(addEnumAction);
-    editMenu->addAction(deleteAction_);
-    auto* referencesAction = new QAction(QStringLiteral("Check References"),this);
-    referencesAction->setObjectName(QStringLiteral("checkReferencesAction"));
-    connect(referencesAction,&QAction::triggered,this,&MainWindow::showReferenceChecks);
-    editMenu->addAction(referencesAction);
-
-    QMenu* viewMenu = WorkbenchControls::addMenu(appMenus_, QStringLiteral("View"));
-    viewMenu->addAction(
-        toggleResultsAction_);
-    viewMenu->addSeparator();
-    viewMenu->addAction(
-        toggleFavoriteAction_);
-    viewMenu->addSeparator();
-    viewMenu->addAction(
-        showDetailedRegistersAction_);
-    viewMenu->addAction(showAdvancedFieldsAction_);
-    auto* tagsMenu = WorkbenchControls::addMenu(viewMenu, QStringLiteral("Filter Registers by Tag"));
-    tagsMenu->setObjectName(QStringLiteral("registerTagFilterMenu"));
-    auto* tagsWidgetAction = new QWidgetAction(tagsMenu);
-    tagsWidgetAction->setDefaultWidget(tagFilter_);
-    tagsMenu->addAction(tagsWidgetAction);
-    connect(tagsMenu, &QMenu::aboutToHide, this, &MainWindow::restoreTagFilterEditor);
-    QMenu* themeMenu =
-        WorkbenchControls::addMenu(viewMenu,
-            QStringLiteral("Theme"));
-    auto* themeGroup =
-        new QActionGroup(this);
-    themeGroup->setExclusive(true);
-    lightThemeAction_ =
-        themeMenu->addAction(
-            QStringLiteral("Light"));
-    lightThemeAction_->setObjectName(
-        QStringLiteral("lightThemeAction"));
-    lightThemeAction_->setCheckable(true);
-    darkThemeAction_ =
-        themeMenu->addAction(
-            QStringLiteral("Dark"));
-    darkThemeAction_->setObjectName(
-        QStringLiteral("darkThemeAction"));
-    darkThemeAction_->setCheckable(true);
-    themeGroup->addAction(
-        lightThemeAction_);
-    themeGroup->addAction(
-        darkThemeAction_);
-    const auto themeMode =
-        WorkbenchTheme::currentMode();
-    lightThemeAction_->setChecked(
-        themeMode ==
-        WorkbenchTheme::Mode::light);
-    darkThemeAction_->setChecked(
-        themeMode ==
-        WorkbenchTheme::Mode::dark);
-    const auto applyTheme =
-        [this](const WorkbenchTheme::Mode mode) {
-            WorkbenchTheme::apply(
-                *qApp, mode);
-            WorkbenchTheme::storePreference(
-                mode);
-            displayedDiagnosticsValid_ = false;
-            requestDerivedRefresh(true, true);
-            refreshProject();
-            update();
-        };
-    connect(
-        lightThemeAction_,
-        &QAction::triggered,
-        this,
-        [applyTheme] {
-            applyTheme(
-                WorkbenchTheme::Mode::light);
-        });
-    connect(
-        darkThemeAction_,
-        &QAction::triggered,
-        this,
-        [applyTheme] {
-            applyTheme(
-                WorkbenchTheme::Mode::dark);
-        });
-
-    QMenu* projectMenu = WorkbenchControls::addMenu(appMenus_, QStringLiteral("Project"));
-    projectMenu->addAction(saveAction_);
-    projectMenu->addAction(generateAction_);
-    projectMenu->addAction(openXlsxAction_);
-    projectMenu->addAction(openSourceAction_);
+    themeButton_ = WorkbenchControls::toolButton(this);
+    themeButton_->setObjectName(QStringLiteral("themeButton"));
+    themeButton_->setAutoRaise(true);
+    themeButton_->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    const auto updateThemeButton = [this] {
+        const bool dark = WorkbenchTheme::currentMode() == WorkbenchTheme::Mode::dark;
+        themeButton_->setIcon(workspaceIcon(dark ? WorkspaceGlyph::sun : WorkspaceGlyph::moon));
+        const auto label = dark ? QStringLiteral("Switch to light theme") : QStringLiteral("Switch to dark theme");
+        themeButton_->setAccessibleName(label);
+        themeButton_->setToolTip(label);
+    };
+    updateThemeButton();
+    connect(themeButton_, &QToolButton::clicked, this, [this, updateThemeButton] {
+        const auto mode = WorkbenchTheme::currentMode() == WorkbenchTheme::Mode::dark
+            ? WorkbenchTheme::Mode::light : WorkbenchTheme::Mode::dark;
+        WorkbenchTheme::apply(*qApp, mode);
+        WorkbenchTheme::storePreference(mode);
+        updateThemeButton();
+        displayedDiagnosticsValid_ = false;
+        requestDerivedRefresh(true, true);
+        refreshProject();
+    });
 
     activeContextLabel_ =
         WorkbenchControls::label(
@@ -6545,7 +6474,7 @@ void MainWindow::connectSignals()
         &QApplication::focusChanged,
         this,
         [this](
-            QWidget*,
+            QWidget* previous,
             QWidget* current) {
             if (current == this ||
                 (current != nullptr &&
@@ -6600,6 +6529,10 @@ void MainWindow::connectSignals()
                             break;
                         }
                     }
+                }
+                if (focusBelongsToWidgetOutsidePopup(current, lastCommandView_) &&
+                    !focusBelongsToWidgetOutsidePopup(previous, lastCommandView_)) {
+                    updateFocusedSource();
                 }
                 if (updateImmediately) {
                     updateEditActions();
@@ -7070,6 +7003,14 @@ void MainWindow::connectSignals()
                     updateEditActions();
                 }
             });
+    connect(enumView_->selectionModel(), &QItemSelectionModel::currentChanged, this,
+            [this](const QModelIndex& index) {
+                if (refreshing_ || !enumView_->hasFocus()) return;
+                const auto* workspace = controller_.workspace();
+                const auto id = index.data(objectIdRole).toString().toStdString();
+                const auto* value = workspace && !id.empty() ? regmap::findEnumValue(*workspace, id) : nullptr;
+                setCurrentSource(value ? value->source : regmap::SourceLocation{});
+            });
     connect(enumView_->selectionModel(),
             &QItemSelectionModel::selectionChanged, this,
             [this] {
@@ -7191,7 +7132,7 @@ void MainWindow::connectSignals()
     connect(enumView_, &QTableView::clicked, this, [this](const QModelIndex& index) {
         if (index.data(addRowRole).toBool()) {
             if (index.column() == enumNameColumn) {
-                addEnumValue();
+                addEnumValueAction_->trigger();
             }
         }
     });
@@ -7209,17 +7150,10 @@ void MainWindow::connectSignals()
             QMenu& menu = *ownedMenu;
             menu.setObjectName(
                 QStringLiteral("enumAddRowContextMenu"));
-            QAction* add =
-                menu.addAction(
-                    QStringLiteral("Add Enum Value"));
-            add->setObjectName(
-                QStringLiteral(
-                    "addEnumValueContextAction"));
-            if (menu.exec(
-                    enumView_->viewport()
-                        ->mapToGlobal(position)) == add) {
-                addEnumValue();
-            }
+            auto* add = menu.addAction(addEnumValueAction_->text());
+            add->setObjectName(QStringLiteral("addEnumValueContextAction"));
+            if (menu.exec(enumView_->viewport()->mapToGlobal(position)) == add)
+                addEnumValueAction_->trigger();
             return;
         }
         const QModelIndex
@@ -7251,6 +7185,7 @@ void MainWindow::connectSignals()
         QMenu& menu = *ownedMenu;
         menu.setObjectName(QStringLiteral("enumContextMenu"));
         menu.setToolTipsVisible(true);
+        addObjectContextActions(menu, id, enumValue->source);
         menu.addAction(copyAction_);
         menu.addAction(pasteAction_);
         menu.addSeparator();
@@ -9064,7 +8999,7 @@ void MainWindow::promptRecoveryDraft()
     }
     controller_.deferRecoveryDraft();
     statusBar()->showMessage(
-        QStringLiteral("Recovery draft kept · Project > Recovery Draft opens it again"), 5000);
+        QStringLiteral("Recovery draft kept · Right-click the project to reopen Recovery Draft"), 5000);
 }
 bool MainWindow::openStartupProjectPath(
     const QString& path,
@@ -11774,8 +11709,9 @@ void MainWindow::refreshGenerated()
         } else if (!information.exists()) {
             status = QStringLiteral("Missing");
             ++retryCount;
-        } else if (modelDirty) {
+        } else if (modelDirty || artifact.binaryContent.empty()) {
             status = QStringLiteral("Out of date");
+            if (!modelDirty) ++retryCount;
         } else if (!controller_.generatedArtifactIsCurrent(index)) {
             status = QStringLiteral("Externally changed");
             ++retryCount;
@@ -11787,8 +11723,8 @@ void MainWindow::refreshGenerated()
             statusItem->setToolTip(
                 QStringLiteral("The generated file is missing; use Retry outputs."));
         } else if (status == QStringLiteral("Out of date")) {
-            statusItem->setToolTip(
-                QStringLiteral("Save to update this output."));
+            statusItem->setToolTip(modelDirty ? QStringLiteral("Save to update this output.")
+                                              : QStringLiteral("Use Retry outputs to update this output."));
         } else if (status == QStringLiteral("Externally changed")) {
             statusItem->setToolTip(
                 QStringLiteral(
@@ -11851,171 +11787,6 @@ void MainWindow::refreshGenerated()
     }
     updateBottomPanelVisibility();
     updateOutputStatus();
-}
-
-void MainWindow::updateOpenXlsxAction()
-{
-    if (openXlsxAction_ ==
-        nullptr) {
-        return;
-    }
-    const auto& artifacts =
-        controller_.artifacts();
-    const auto workbook =
-        std::ranges::find_if(
-            artifacts,
-            [](const regmap::GeneratedArtifact&
-                   artifact) {
-                return artifact.kind ==
-                    regmap::GenerationTargetKind::
-                        xlsx;
-            });
-    if (workbook ==
-        artifacts.end()) {
-        openXlsxAction_->setText(
-            QStringLiteral(
-                "Open XLSX"));
-        openXlsxAction_->setEnabled(
-            false);
-        openXlsxAction_->setToolTip(
-            controller_.workspace() ==
-                    nullptr
-                ? QStringLiteral(
-                      "Open or create a project with an XLSX output first")
-                : QStringLiteral(
-                      "This project has no XLSX output configured"));
-        return;
-    }
-
-    const QFileInfo information(
-        fromPath(workbook->path));
-    if (!information.exists() ||
-        !information.isFile()) {
-        openXlsxAction_->setText(
-            QStringLiteral(
-                "Open XLSX"));
-        openXlsxAction_->setEnabled(
-            false);
-        openXlsxAction_->setToolTip(
-            QStringLiteral(
-                "XLSX output is missing. Use Save to create %1")
-                .arg(
-                    QDir::
-                        toNativeSeparators(
-                            information
-                                .absoluteFilePath())));
-        return;
-    }
-
-    openXlsxAction_->setEnabled(
-        true);
-    QString status;
-    const std::size_t artifactIndex =
-        static_cast<std::size_t>(
-            std::distance(
-                artifacts.begin(),
-                workbook));
-    for (int row = 0;
-         row <
-         generatedModel_->rowCount();
-         ++row) {
-        if (generatedModel_
-                ->index(row, 0)
-                .data(rowIndexRole)
-                .toInt() ==
-            static_cast<int>(
-                artifactIndex)) {
-            status =
-                generatedModel_
-                    ->index(row, 2)
-                    .data()
-                    .toString();
-            break;
-        }
-    }
-    const QString path =
-        QDir::toNativeSeparators(
-            information
-                .absoluteFilePath());
-    if (controller_.isDirty()) {
-        openXlsxAction_->setText(
-            QStringLiteral(
-                "Open Last Saved XLSX"));
-        openXlsxAction_->setToolTip(
-            QStringLiteral(
-                "Open the last saved XLSX. Unsaved Workbench changes are not included: %1")
-                .arg(path));
-    } else if (
-        !status.isEmpty() &&
-        status !=
-            QStringLiteral(
-                "Synchronized")) {
-        openXlsxAction_->setText(
-            QStringLiteral(
-                "Open Existing XLSX"));
-        openXlsxAction_->setToolTip(
-            QStringLiteral(
-                "Open the existing XLSX. Current output status: %1. %2")
-                .arg(
-                    status,
-                    path));
-    } else {
-        openXlsxAction_->setText(
-            QStringLiteral(
-                "Open XLSX"));
-        openXlsxAction_->setToolTip(
-            QStringLiteral(
-                "Open the synchronized XLSX: %1")
-                .arg(path));
-    }
-}
-
-void MainWindow::openGeneratedXlsx()
-{
-    if (!commitActiveEditor()) {
-        return;
-    }
-    const auto& artifacts =
-        controller_.artifacts();
-    const auto workbook =
-        std::ranges::find_if(
-            artifacts,
-            [](const regmap::GeneratedArtifact&
-                   artifact) {
-                return artifact.kind ==
-                    regmap::GenerationTargetKind::
-                        xlsx;
-            });
-    if (workbook ==
-            artifacts.end() ||
-        !QFileInfo(
-             fromPath(
-                 workbook->path))
-             .isFile()) {
-        updateOpenXlsxAction();
-        statusBar()->showMessage(
-            QStringLiteral(
-                "XLSX output is unavailable; use Save to create it"),
-            6000);
-        return;
-    }
-    const bool omittedUnsavedChanges =
-        controller_.isDirty();
-    if (!SourceNavigation::openFile(
-            workbook->path)) {
-        statusBar()->showMessage(
-            QStringLiteral(
-                "Could not open XLSX output"),
-            5000);
-        return;
-    }
-    statusBar()->showMessage(
-        omittedUnsavedChanges
-            ? QStringLiteral(
-                  "Opened the last saved XLSX; unsaved Workbench changes are not included")
-            : QStringLiteral(
-                  "Opened XLSX output"),
-        5000);
 }
 
 void MainWindow::refreshDiff()
@@ -13136,7 +12907,6 @@ void MainWindow::updateOutputStatus(const QString& message)
                   "saved Workbench model. Open Generated and use "
                   "Retry outputs.")
             : lastSyncMessage_);
-    updateOpenXlsxAction();
 }
 
 void MainWindow::updateRecoveryPresentation(
@@ -13148,9 +12918,9 @@ void MainWindow::updateRecoveryPresentation(
     if (controller_.recoveryDraftDeferred()) {
         recoveryStateLabel_->setText(controller_.isDirty()
             ? QStringLiteral("Earlier draft kept · new edits not backed up")
-            : QStringLiteral("Earlier draft available · Project > Recovery Draft"));
+            : QStringLiteral("Earlier draft available · Right-click the project to review it"));
         recoveryStateLabel_->setToolTip(QStringLiteral(
-            "Review or discard the earlier draft in Project > Recovery Draft to resume automatic backups."));
+            "Right-click the project and open Recovery Draft to review or discard the earlier draft and resume automatic backups."));
         recoveryStateLabel_->setVisible(true);
         return;
     }
@@ -13556,9 +13326,28 @@ void MainWindow::resetTableLayout(
         3000);
 }
 
+void MainWindow::updateFocusedSource()
+{
+    regmap::SourceLocation source;
+    if (const auto* workspace = controller_.workspace()) {
+        const auto id = selectedSessionObjectId().toStdString();
+        if (lastCommandView_ == registerView_) {
+            if (const auto* reg = findRegister(id)) source = reg->source;
+        } else if (lastCommandView_ == fieldView_) {
+            if (const auto* field = regmap::findField(*workspace, id)) source = field->source;
+        } else if (lastCommandView_ == enumView_) {
+            if (const auto* value = regmap::findEnumValue(*workspace, id)) source = value->source;
+        } else if (lastCommandView_ == hierarchyView_) {
+            if (const auto* block = findBlock(id)) source = block->source;
+            else if (const auto* page = findAddressSpace(id)) source = page->source;
+        }
+    }
+    setCurrentSource(source);
+}
+
 void MainWindow::setCurrentSource(const regmap::SourceLocation& source)
 {
-    if (source.empty()) {
+    if (source.workbook.empty()) {
         currentSource_.reset();
         openSourceAction_->setEnabled(false);
         return;
@@ -16476,6 +16265,7 @@ void MainWindow::applyTagFilterSelection(
         : tagFilter_->itemText(index)
               .toUtf8()
               .toStdString();
+    if (clearTagFilterAction_) clearTagFilterAction_->setVisible(!clearingFilter);
     if (clearingFilter) {
         updateTagFilter();
     } else {
@@ -16516,6 +16306,7 @@ void MainWindow::updateTagFilter()
         }
     }
     tagFilter_->setCurrentIndex(selectedIndex);
+    if (clearTagFilterAction_) clearTagFilterAction_->setVisible(!selectedTagFilter_.empty());
     if (selectedTagFilter_.empty()) {
         tagFilter_->setToolTip(
             QStringLiteral(
@@ -16920,6 +16711,16 @@ void MainWindow::editRegisterAccess(const QModelIndex& index)
     list->setFocus();
 }
 
+void MainWindow::addObjectContextActions(QMenu& menu, const std::string& id, const regmap::SourceLocation& source)
+{
+    setCurrentSource(source);
+    if (openSourceAction_->isEnabled()) menu.addAction(openSourceAction_);
+    auto* references = menu.addAction(QStringLiteral("Check References"));
+    references->setObjectName(QStringLiteral("checkReferencesAction"));
+    connect(references, &QAction::triggered, this, [this, id] { showReferenceChecks(id); });
+    menu.addSeparator();
+}
+
 void MainWindow::showHierarchyContextMenu(const QPoint& position)
 {
     if (hierarchyInteractionBlocked_ ||
@@ -16964,6 +16765,14 @@ void MainWindow::showHierarchyContextMenu(const QPoint& position)
     QAction* newPage = nullptr;
     QAction* newBlock = nullptr;
     QAction* newRegister = nullptr;
+    if (index.isValid()) {
+        regmap::SourceLocation source;
+        if (const auto* block = findBlock(blockId)) source = block->source;
+        else if (const auto* page = findAddressSpace(addressId)) source = page->source;
+        addObjectContextActions(*menu, objectId, source);
+        if (workspaceItem && controller_.recoveryDraftAvailable())
+            menu->addAction(recoveryDraftAction_);
+    }
     if (!index.isValid() || workspaceItem) {
         newPage = action(QStringLiteral("New Page"), QStringLiteral("newPageContextAction"));
     } else if (pageItem) {
@@ -20187,6 +19996,7 @@ void MainWindow::showRegisterContextMenu(const QPoint& position)
     menu.setObjectName(
         QStringLiteral("registerContextMenu"));
     menu.setToolTipsVisible(true);
+    addObjectContextActions(menu, reg->id, reg->source);
     menu.addAction(copyAction_);
     menu.addAction(pasteAction_);
     menu.addSeparator();
@@ -20743,6 +20553,7 @@ void MainWindow::showFieldContextMenu(const QPoint& position)
     menu.setObjectName(
         QStringLiteral("fieldContextMenu"));
     menu.setToolTipsVisible(true);
+    addObjectContextActions(menu, field->id, field->source);
     menu.addAction(copyAction_);
     menu.addAction(pasteAction_);
     menu.addSeparator();
@@ -25726,9 +25537,6 @@ void MainWindow::updateEditActions()
                   "Save the Workbench model and refresh read-only outputs."));
     duplicateAction_->setEnabled(hasWorkspace);
     undoAction_->setEnabled(controller_.canUndo());
-    undoAction_->setToolTip(controller_.historyTrimCount() > 0
-        ? QStringLiteral("Undo the latest edit. Oldest history was discarded to keep undo storage bounded.")
-        : QStringLiteral("Undo the latest edit"));
     redoAction_->setEnabled(controller_.canRedo());
     undoAction_->setText(controller_.canUndo()
                              ? QStringLiteral("Undo %1").arg(controller_.undoText())
@@ -25736,6 +25544,11 @@ void MainWindow::updateEditActions()
     redoAction_->setText(controller_.canRedo()
                              ? QStringLiteral("Redo %1").arg(controller_.redoText())
                              : QStringLiteral("Redo"));
+    QString undoTip = QStringLiteral("%1 (%2)").arg(undoAction_->text(), undoAction_->shortcut().toString(QKeySequence::NativeText));
+    if (controller_.historyTrimCount() > 0)
+        undoTip += QStringLiteral("\nOldest history was discarded to keep undo storage bounded.");
+    undoAction_->setToolTip(undoTip);
+    redoAction_->setToolTip(QStringLiteral("%1 (%2)").arg(redoAction_->text(), redoAction_->shortcut().toString(QKeySequence::NativeText)));
     deleteAction_->setEnabled(hasWorkspace &&
                               (!selectedAddressId_.empty() || !selectedBlockId_.empty() ||
                                !selectedRegisterId_.empty() || !selectedFieldId_.empty()));

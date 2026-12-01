@@ -941,7 +941,7 @@ structured relationships (`preserved`). Text is never rewritten automatically an
 never enlarges the deletion scope. Put explicit description `set` operations in the
 same batch as `remove` or name changes to preview, validate and save them together.
 Stable IDs, addresses, widths and access properties of unrelated objects remain
-governed by the original patch operations. The GUI **Edit > Check References** opens
+governed by the original patch operations. Right-click an object in the GUI and choose **Check References** to open
 a nonmodal list for the selected object and pending local deletions / renames;
 double-click a result to locate its source and edit descriptions explicitly.
 
