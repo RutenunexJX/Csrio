@@ -55,6 +55,10 @@ private:
         const WorkspaceDiffSnapshot&, const WorkspaceDiffSnapshot&);
 };
 
+// Compares the persisted properties and sibling order directly. Requires unique stable IDs.
+[[nodiscard]] bool sameOrderedModel(const Workspace& before, const Workspace& after);
+[[nodiscard]] bool sameOrderedObjectNames(const Workspace& before, const Workspace& after);
+
 [[nodiscard]] std::vector<ModelChange> diffWorkspaces(
     const WorkspaceDiffSnapshot& before, const WorkspaceDiffSnapshot& after);
 

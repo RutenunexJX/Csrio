@@ -10,5 +10,8 @@ struct InspectedObject {
     PropertySources propertySources;
 };
 using InspectedModel = std::map<ObjectId, InspectedObject, std::less<>>;
-[[nodiscard]] InspectedModel inspectModel(const Workspace& workspace);
+enum class SourceLocations { include, omit };
+[[nodiscard]] const char* workspaceStateKindToken(ObjectKind kind) noexcept;
+[[nodiscard]] InspectedModel inspectModel(const Workspace& workspace,
+                                         SourceLocations locations = SourceLocations::include);
 } // namespace regmap

@@ -82,7 +82,10 @@ void addSourceDiagnostic(std::vector<Diagnostic>& diagnostics, std::string_view 
     if (parent.empty()) {
         return std::string(child);
     }
-    return std::string(parent) + '.' + std::string(child);
+    std::string result;
+    result.reserve(parent.size() + 1 + child.size());
+    result.append(parent).push_back('.');
+    return result.append(child);
 }
 
 [[nodiscard]] std::string indexedPath(std::string_view parent, std::size_t index)
@@ -90,28 +93,51 @@ void addSourceDiagnostic(std::vector<Diagnostic>& diagnostics, std::string_view 
     return std::string(parent) + '[' + std::to_string(index) + ']';
 }
 
-[[nodiscard]] std::optional<std::string> scalar(const YAML::Node& parent, std::string_view key,
+// Read keys once per YAML object. Value decoding and source locations use the same nodes.
+class ModelMapping {
+public:
+    explicit ModelMapping(const YAML::Node& mapping) : node(mapping)
+    {
+        entries_.reserve(node.size());
+        for (const auto& item : node) {
+            if (item.first.IsScalar()) entries_.emplace_back(item.first.Scalar(), item.second);
+        }
+    }
+    const YAML::Node& operator[](std::string_view key) const
+    {
+        for (const auto& [name, value] : entries_) if (name == key) return value;
+        static const YAML::Node absent(YAML::NodeType::Undefined);
+        return absent;
+    }
+    const YAML::Node& node;
+private:
+    std::vector<std::pair<std::string_view, YAML::Node>> entries_;
+};
+
+[[nodiscard]] std::optional<std::string> scalar(const ModelMapping& parent, std::string_view key,
                                                 bool required,
                                                 const std::filesystem::path& filePath,
                                                 std::string_view parentPath,
                                                 std::vector<Diagnostic>& diagnostics)
 {
-    const std::string path = childPath(parentPath, key);
-    const YAML::Node node = parent[std::string(key)];
+    const auto& node = parent[key];
     if (!node) {
         if (required) {
+            const auto path = childPath(parentPath, key);
             addDiagnostic(diagnostics, missingValueCode, "Missing required value '" + path + "'.",
-                          filePath, parent, path);
+                          filePath, parent.node, path);
         }
         return std::nullopt;
     }
     if (!node.IsScalar()) {
+        const auto path = childPath(parentPath, key);
         addDiagnostic(diagnostics, invalidValueCode, "Value '" + path + "' must be a scalar.",
                       filePath, node, path);
         return std::nullopt;
     }
-    const std::string value = node.Scalar();
+    const auto& value = node.Scalar();
     if (value.empty() && required) {
+        const auto path = childPath(parentPath, key);
         addDiagnostic(diagnostics, invalidValueCode, "Value '" + path + "' must not be empty.",
                       filePath, node, path);
         return std::nullopt;
@@ -119,7 +145,7 @@ void addSourceDiagnostic(std::vector<Diagnostic>& diagnostics, std::string_view 
     return value;
 }
 
-[[nodiscard]] std::optional<bool> boolValue(const YAML::Node& parent, std::string_view key,
+[[nodiscard]] std::optional<bool> boolValue(const ModelMapping& parent, std::string_view key,
                                             bool required, const std::filesystem::path& filePath,
                                             std::string_view parentPath,
                                             std::vector<Diagnostic>& diagnostics)
@@ -141,11 +167,11 @@ void addSourceDiagnostic(std::vector<Diagnostic>& diagnostics, std::string_view 
     }
     const std::string path = childPath(parentPath, key);
     addDiagnostic(diagnostics, invalidValueCode, "Value '" + path + "' must be true or false.",
-                  filePath, parent[std::string(key)], path);
+                  filePath, parent[key], path);
     return std::nullopt;
 }
 
-[[nodiscard]] std::optional<UnsignedValue> unsignedValue(const YAML::Node& parent,
+[[nodiscard]] std::optional<UnsignedValue> unsignedValue(const ModelMapping& parent,
                                                          std::string_view key, bool required,
                                                          const std::filesystem::path& filePath,
                                                          std::string_view parentPath,
@@ -160,12 +186,12 @@ void addSourceDiagnostic(std::vector<Diagnostic>& diagnostics, std::string_view 
         const std::string path = childPath(parentPath, key);
         addDiagnostic(diagnostics, invalidValueCode,
                       "Value '" + path + "' must be an unsigned integer.", filePath,
-                      parent[std::string(key)], path);
+                      parent[key], path);
     }
     return parsed;
 }
 
-[[nodiscard]] std::optional<std::uint64_t> uint64Value(const YAML::Node& parent,
+[[nodiscard]] std::optional<std::uint64_t> uint64Value(const ModelMapping& parent,
                                                        std::string_view key, bool required,
                                                        const std::filesystem::path& filePath,
                                                        std::string_view parentPath,
@@ -180,12 +206,12 @@ void addSourceDiagnostic(std::vector<Diagnostic>& diagnostics, std::string_view 
         const std::string path = childPath(parentPath, key);
         addDiagnostic(diagnostics, invalidValueCode,
                       "Value '" + path + "' exceeds the supported 64-bit range.", filePath,
-                      parent[std::string(key)], path);
+                      parent[key], path);
     }
     return result;
 }
 
-[[nodiscard]] std::optional<std::uint32_t> uint32Value(const YAML::Node& parent,
+[[nodiscard]] std::optional<std::uint32_t> uint32Value(const ModelMapping& parent,
                                                        std::string_view key, bool required,
                                                        const std::filesystem::path& filePath,
                                                        std::string_view parentPath,
@@ -199,26 +225,27 @@ void addSourceDiagnostic(std::vector<Diagnostic>& diagnostics, std::string_view 
         const std::string path = childPath(parentPath, key);
         addDiagnostic(diagnostics, invalidValueCode,
                       "Value '" + path + "' exceeds the supported 32-bit range.", filePath,
-                      parent[std::string(key)], path);
+                      parent[key], path);
         return std::nullopt;
     }
     return static_cast<std::uint32_t>(*value);
 }
 
-[[nodiscard]] YAML::Node sequence(const YAML::Node& parent, std::string_view key, bool required,
+[[nodiscard]] YAML::Node sequence(const ModelMapping& parent, std::string_view key, bool required,
                                   const std::filesystem::path& filePath,
                                   std::string_view parentPath, std::vector<Diagnostic>& diagnostics)
 {
-    const std::string path = childPath(parentPath, key);
-    const YAML::Node node = parent[std::string(key)];
+    const auto& node = parent[key];
     if (!node) {
         if (required) {
+            const auto path = childPath(parentPath, key);
             addDiagnostic(diagnostics, missingValueCode,
-                          "Missing required sequence '" + path + "'.", filePath, parent, path);
+                          "Missing required sequence '" + path + "'.", filePath, parent.node, path);
         }
         return {};
     }
     if (!node.IsSequence()) {
+        const auto path = childPath(parentPath, key);
         addDiagnostic(diagnostics, invalidValueCode, "Value '" + path + "' must be a sequence.",
                       filePath, node, path);
         return {};
@@ -235,16 +262,16 @@ void setObjectSource(Object& object, const std::filesystem::path& filePath, cons
 
 template <typename Object>
 void setPropertySource(Object& object, std::string property, const std::filesystem::path& filePath,
-                       const YAML::Node& parent, std::string_view key, std::string path)
+                       const ModelMapping& parent, std::string_view key, std::string path)
 {
-    const YAML::Node node = parent[std::string(key)];
+    const auto& node = parent[key];
     object.propertySources.insert_or_assign(
         std::move(property),
-        yamlLocation(filePath, node ? node.Mark() : parent.Mark(), std::move(path)));
+        yamlLocation(filePath, node ? node.Mark() : parent.node.Mark(), std::move(path)));
 }
 
 template <typename Enum, typename Parser>
-[[nodiscard]] Enum enumValue(const YAML::Node& parent, std::string_view key, Enum fallback,
+[[nodiscard]] Enum enumValue(const ModelMapping& parent, std::string_view key, Enum fallback,
                              Parser parser, const std::filesystem::path& filePath,
                              std::string_view parentPath, std::vector<Diagnostic>& diagnostics)
 {
@@ -257,7 +284,7 @@ template <typename Enum, typename Parser>
         const std::string path = childPath(parentPath, key);
         addDiagnostic(diagnostics, invalidValueCode,
                       "Value '" + path + "' has an unsupported token '" + *value + "'.", filePath,
-                      parent[std::string(key)], path);
+                      parent[key], path);
         return fallback;
     }
     return *parsed;
@@ -276,14 +303,15 @@ template <typename Enum, typename Parser>
         return result;
     }
 
-    result.id = scalar(node, "id", true, filePath, path, diagnostics).value_or("");
-    result.name = scalar(node, "name", true, filePath, path, diagnostics).value_or("");
+    const ModelMapping properties(node);
+    result.id = scalar(properties, "id", true, filePath, path, diagnostics).value_or("");
+    result.name = scalar(properties, "name", true, filePath, path, diagnostics).value_or("");
     result.value =
-        unsignedValue(node, "value", true, filePath, path, diagnostics).value_or(UnsignedValue{});
+        unsignedValue(properties, "value", true, filePath, path, diagnostics).value_or(UnsignedValue{});
     result.description =
-        scalar(node, "description", false, filePath, path, diagnostics).value_or("");
-    setPropertySource(result, "name", filePath, node, "name", childPath(path, "name"));
-    setPropertySource(result, "value", filePath, node, "value", childPath(path, "value"));
+        scalar(properties, "description", false, filePath, path, diagnostics).value_or("");
+    setPropertySource(result, "name", filePath, properties, "name", childPath(path, "name"));
+    setPropertySource(result, "value", filePath, properties, "value", childPath(path, "value"));
     return result;
 }
 
@@ -298,53 +326,56 @@ template <typename Enum, typename Parser>
         return result;
     }
 
-    result.id = scalar(node, "id", true, filePath, path, diagnostics).value_or("");
-    result.name = scalar(node, "name", true, filePath, path, diagnostics).value_or("");
-    result.msb = uint32Value(node, "msb", true, filePath, path, diagnostics).value_or(0);
-    result.lsb = uint32Value(node, "lsb", true, filePath, path, diagnostics).value_or(0);
-    result.type = enumValue<FieldType>(node, "type", FieldType::bits, parseFieldType, filePath,
+    const ModelMapping properties(node);
+    result.id = scalar(properties, "id", true, filePath, path, diagnostics).value_or("");
+    result.name = scalar(properties, "name", true, filePath, path, diagnostics).value_or("");
+    result.msb = uint32Value(properties, "msb", true, filePath, path, diagnostics).value_or(0);
+    result.lsb = uint32Value(properties, "lsb", true, filePath, path, diagnostics).value_or(0);
+    result.type = enumValue<FieldType>(properties, "type", FieldType::bits, parseFieldType, filePath,
                                        path, diagnostics);
-    result.softwareAccess = enumValue<AccessMode>(node, "sw_access", AccessMode::readWrite,
+    result.softwareAccess = enumValue<AccessMode>(properties, "sw_access", AccessMode::readWrite,
                                                   parseAccessMode, filePath, path, diagnostics);
-    result.hardwareAccess = enumValue<AccessMode>(node, "hw_access", AccessMode::none,
+    result.hardwareAccess = enumValue<AccessMode>(properties, "hw_access", AccessMode::none,
                                                   parseAccessMode, filePath, path, diagnostics);
-    result.resetValue = unsignedValue(node, "reset", false, filePath, path, diagnostics);
+    result.resetValue = unsignedValue(properties, "reset", false, filePath, path, diagnostics);
     result.readSideEffect =
-        enumValue<ReadSideEffect>(node, "read_side_effect", ReadSideEffect::none,
+        enumValue<ReadSideEffect>(properties, "read_side_effect", ReadSideEffect::none,
                                   parseReadSideEffect, filePath, path, diagnostics);
     result.writeSideEffect =
-        enumValue<WriteSideEffect>(node, "write_side_effect", WriteSideEffect::write,
+        enumValue<WriteSideEffect>(properties, "write_side_effect", WriteSideEffect::write,
                                    parseWriteSideEffect, filePath, path, diagnostics);
     result.description =
-        scalar(node, "description", false, filePath, path, diagnostics).value_or("");
-    result.minimumValue = scalar(node, "minimum", false, filePath, path, diagnostics);
-    result.maximumValue = scalar(node, "maximum", false, filePath, path, diagnostics);
+        scalar(properties, "description", false, filePath, path, diagnostics).value_or("");
+    result.minimumValue = scalar(properties, "minimum", false, filePath, path, diagnostics);
+    result.maximumValue = scalar(properties, "maximum", false, filePath, path, diagnostics);
 
-    setPropertySource(result, "name", filePath, node, "name", childPath(path, "name"));
-    setPropertySource(result, "msb", filePath, node, "msb", childPath(path, "msb"));
-    setPropertySource(result, "lsb", filePath, node, "lsb", childPath(path, "lsb"));
-    setPropertySource(result, "type", filePath, node, "type", childPath(path, "type"));
-    setPropertySource(result, "sw_access", filePath, node, "sw_access",
+    setPropertySource(result, "name", filePath, properties, "name", childPath(path, "name"));
+    setPropertySource(result, "msb", filePath, properties, "msb", childPath(path, "msb"));
+    setPropertySource(result, "lsb", filePath, properties, "lsb", childPath(path, "lsb"));
+    setPropertySource(result, "type", filePath, properties, "type", childPath(path, "type"));
+    setPropertySource(result, "sw_access", filePath, properties, "sw_access",
                       childPath(path, "sw_access"));
-    setPropertySource(result, "hw_access", filePath, node, "hw_access",
+    setPropertySource(result, "hw_access", filePath, properties, "hw_access",
                       childPath(path, "hw_access"));
-    setPropertySource(result, "reset", filePath, node, "reset", childPath(path, "reset"));
-    setPropertySource(result, "read_side_effect", filePath, node, "read_side_effect",
+    setPropertySource(result, "reset", filePath, properties, "reset", childPath(path, "reset"));
+    setPropertySource(result, "read_side_effect", filePath, properties, "read_side_effect",
                       childPath(path, "read_side_effect"));
-    setPropertySource(result, "write_side_effect", filePath, node, "write_side_effect",
+    setPropertySource(result, "write_side_effect", filePath, properties, "write_side_effect",
                       childPath(path, "write_side_effect"));
-    setPropertySource(result, "minimum", filePath, node, "minimum", childPath(path, "minimum"));
-    setPropertySource(result, "maximum", filePath, node, "maximum", childPath(path, "maximum"));
+    setPropertySource(result, "minimum", filePath, properties, "minimum", childPath(path, "minimum"));
+    setPropertySource(result, "maximum", filePath, properties, "maximum", childPath(path, "maximum"));
 
     const std::string valuesPath = childPath(path, "enum_values");
-    const YAML::Node values = sequence(node, "enum_values", false, filePath, path, diagnostics);
+    const YAML::Node values = sequence(properties, "enum_values", false, filePath, path, diagnostics);
+    result.enumValues.reserve(values.size());
     for (std::size_t index = 0; index < values.size(); ++index) {
         result.enumValues.push_back(
             parseEnumValue(values[index], filePath, indexedPath(valuesPath, index), diagnostics));
     }
 
     const std::string membersPath = childPath(path, "members");
-    const YAML::Node members = sequence(node, "members", false, filePath, path, diagnostics);
+    const YAML::Node members = sequence(properties, "members", false, filePath, path, diagnostics);
+    result.members.reserve(members.size());
     for (std::size_t index = 0; index < members.size(); ++index) {
         result.members.push_back(
             parseField(members[index], filePath, indexedPath(membersPath, index), diagnostics));
@@ -475,29 +506,31 @@ void reportOverriddenLegacyFieldResets(const std::vector<Field>& fields,
         return result;
     }
 
-    result.id = scalar(node, "id", true, filePath, path, diagnostics).value_or("");
-    result.name = scalar(node, "name", true, filePath, path, diagnostics).value_or("");
-    result.offset = uint64Value(node, "offset", true, filePath, path, diagnostics).value_or(0);
-    result.displayOrder = uint64Value(node, "display_order", false, filePath, path, diagnostics);
+    const ModelMapping properties(node);
+    result.id = scalar(properties, "id", true, filePath, path, diagnostics).value_or("");
+    result.name = scalar(properties, "name", true, filePath, path, diagnostics).value_or("");
+    result.offset = uint64Value(properties, "offset", true, filePath, path, diagnostics).value_or(0);
+    result.displayOrder = uint64Value(properties, "display_order", false, filePath, path, diagnostics);
     result.addressFixed =
-        boolValue(node, "fixed", false, filePath, path, diagnostics).value_or(false);
-    result.width = uint32Value(node, "width", true, filePath, path, diagnostics).value_or(32);
-    const bool hasExplicitType = static_cast<bool>(node["type"]);
-    result.type = enumValue<FieldType>(node, "type", FieldType::unsignedInteger, parseFieldType,
+        boolValue(properties, "fixed", false, filePath, path, diagnostics).value_or(false);
+    result.width = uint32Value(properties, "width", true, filePath, path, diagnostics).value_or(32);
+    const bool hasExplicitType = static_cast<bool>(properties["type"]);
+    result.type = enumValue<FieldType>(properties, "type", FieldType::unsignedInteger, parseFieldType,
                                        filePath, path, diagnostics);
-    result.minimumValue = scalar(node, "minimum", false, filePath, path, diagnostics);
-    result.maximumValue = scalar(node, "maximum", false, filePath, path, diagnostics);
-    result.initialValue = unsignedValue(node, "initial", false, filePath, path, diagnostics);
-    result.resetValue = unsignedValue(node, "reset", false, filePath, path, diagnostics);
-    result.access = enumValue<AccessMode>(node, "access", AccessMode::readWrite, parseAccessMode,
+    result.minimumValue = scalar(properties, "minimum", false, filePath, path, diagnostics);
+    result.maximumValue = scalar(properties, "maximum", false, filePath, path, diagnostics);
+    result.initialValue = unsignedValue(properties, "initial", false, filePath, path, diagnostics);
+    result.resetValue = unsignedValue(properties, "reset", false, filePath, path, diagnostics);
+    result.access = enumValue<AccessMode>(properties, "access", AccessMode::readWrite, parseAccessMode,
                                           filePath, path, diagnostics);
     result.reserved =
-        boolValue(node, "reserved", false, filePath, path, diagnostics).value_or(false);
+        boolValue(properties, "reserved", false, filePath, path, diagnostics).value_or(false);
     result.description =
-        scalar(node, "description", false, filePath, path, diagnostics).value_or("");
+        scalar(properties, "description", false, filePath, path, diagnostics).value_or("");
 
     const std::string tagsPath = childPath(path, "tags");
-    const YAML::Node tags = sequence(node, "tags", false, filePath, path, diagnostics);
+    const YAML::Node tags = sequence(properties, "tags", false, filePath, path, diagnostics);
+    result.tags.reserve(tags.size());
     for (std::size_t index = 0; index < tags.size(); ++index) {
         if (!tags[index].IsScalar()) {
             addDiagnostic(diagnostics, invalidValueCode,
@@ -508,7 +541,7 @@ void reportOverriddenLegacyFieldResets(const std::vector<Field>& fields,
         result.tags.push_back(tags[index].Scalar());
     }
 
-    const YAML::Node array = node["array"];
+    const YAML::Node array = properties["array"];
     const std::string arrayPath = childPath(path, "array");
     if (array) {
         if (!array.IsMap()) {
@@ -516,35 +549,38 @@ void reportOverriddenLegacyFieldResets(const std::vector<Field>& fields,
                           "Value '" + arrayPath + "' must be a mapping.", filePath, array,
                           arrayPath);
         } else {
-            (void)uint32Value(array, "count", false, filePath, arrayPath, diagnostics);
-            (void)uint64Value(array, "stride", false, filePath, arrayPath, diagnostics);
+            const ModelMapping arrayProperties(array);
+            (void)uint32Value(arrayProperties, "count", false, filePath, arrayPath, diagnostics);
+            (void)uint64Value(arrayProperties, "stride", false, filePath, arrayPath, diagnostics);
         }
     }
     result.array.count = 1;
     result.array.stride = 4;
 
-    setPropertySource(result, "name", filePath, node, "name", childPath(path, "name"));
-    setPropertySource(result, "offset", filePath, node, "offset", childPath(path, "offset"));
-    setPropertySource(result, "fixed", filePath, node, "fixed", childPath(path, "fixed"));
-    setPropertySource(result, "width", filePath, node, "width", childPath(path, "width"));
-    setPropertySource(result, "type", filePath, node, "type", childPath(path, "type"));
-    setPropertySource(result, "minimum", filePath, node, "minimum", childPath(path, "minimum"));
-    setPropertySource(result, "maximum", filePath, node, "maximum", childPath(path, "maximum"));
-    setPropertySource(result, "initial", filePath, node, "initial", childPath(path, "initial"));
-    setPropertySource(result, "reset", filePath, node, "reset", childPath(path, "reset"));
-    setPropertySource(result, "access", filePath, node, "access", childPath(path, "access"));
-    setPropertySource(result, "reserved", filePath, node, "reserved", childPath(path, "reserved"));
-    setPropertySource(result, "tags", filePath, node, "tags", tagsPath);
+    setPropertySource(result, "name", filePath, properties, "name", childPath(path, "name"));
+    setPropertySource(result, "offset", filePath, properties, "offset", childPath(path, "offset"));
+    setPropertySource(result, "fixed", filePath, properties, "fixed", childPath(path, "fixed"));
+    setPropertySource(result, "width", filePath, properties, "width", childPath(path, "width"));
+    setPropertySource(result, "type", filePath, properties, "type", childPath(path, "type"));
+    setPropertySource(result, "minimum", filePath, properties, "minimum", childPath(path, "minimum"));
+    setPropertySource(result, "maximum", filePath, properties, "maximum", childPath(path, "maximum"));
+    setPropertySource(result, "initial", filePath, properties, "initial", childPath(path, "initial"));
+    setPropertySource(result, "reset", filePath, properties, "reset", childPath(path, "reset"));
+    setPropertySource(result, "access", filePath, properties, "access", childPath(path, "access"));
+    setPropertySource(result, "reserved", filePath, properties, "reserved", childPath(path, "reserved"));
+    setPropertySource(result, "tags", filePath, properties, "tags", tagsPath);
 
     const std::string valuesPath = childPath(path, "enum_values");
-    const YAML::Node values = sequence(node, "enum_values", false, filePath, path, diagnostics);
+    const YAML::Node values = sequence(properties, "enum_values", false, filePath, path, diagnostics);
+    result.enumValues.reserve(values.size());
     for (std::size_t index = 0; index < values.size(); ++index) {
         result.enumValues.push_back(
             parseEnumValue(values[index], filePath, indexedPath(valuesPath, index), diagnostics));
     }
 
     const std::string fieldsPath = childPath(path, "fields");
-    const YAML::Node fields = sequence(node, "fields", true, filePath, path, diagnostics);
+    const YAML::Node fields = sequence(properties, "fields", true, filePath, path, diagnostics);
+    result.fields.reserve(fields.size());
     for (std::size_t index = 0; index < fields.size(); ++index) {
         result.fields.push_back(
             parseField(fields[index], filePath, indexedPath(fieldsPath, index), diagnostics));
@@ -593,18 +629,20 @@ void reportOverriddenLegacyFieldResets(const std::vector<Field>& fields,
         return result;
     }
 
-    result.id = scalar(node, "id", true, filePath, path, diagnostics).value_or("");
-    result.name = scalar(node, "name", true, filePath, path, diagnostics).value_or("");
-    result.baseAddress = uint64Value(node, "base", true, filePath, path, diagnostics).value_or(0);
-    result.size = uint64Value(node, "size", false, filePath, path, diagnostics);
+    const ModelMapping properties(node);
+    result.id = scalar(properties, "id", true, filePath, path, diagnostics).value_or("");
+    result.name = scalar(properties, "name", true, filePath, path, diagnostics).value_or("");
+    result.baseAddress = uint64Value(properties, "base", true, filePath, path, diagnostics).value_or(0);
+    result.size = uint64Value(properties, "size", false, filePath, path, diagnostics);
     result.description =
-        scalar(node, "description", false, filePath, path, diagnostics).value_or("");
-    setPropertySource(result, "block_name", filePath, node, "name", childPath(path, "name"));
-    setPropertySource(result, "block_base", filePath, node, "base", childPath(path, "base"));
-    setPropertySource(result, "block_size", filePath, node, "size", childPath(path, "size"));
+        scalar(properties, "description", false, filePath, path, diagnostics).value_or("");
+    setPropertySource(result, "block_name", filePath, properties, "name", childPath(path, "name"));
+    setPropertySource(result, "block_base", filePath, properties, "base", childPath(path, "base"));
+    setPropertySource(result, "block_size", filePath, properties, "size", childPath(path, "size"));
 
     const std::string registersPath = childPath(path, "registers");
-    const YAML::Node registers = sequence(node, "registers", true, filePath, path, diagnostics);
+    const YAML::Node registers = sequence(properties, "registers", true, filePath, path, diagnostics);
+    result.registers.reserve(registers.size());
     for (std::size_t index = 0; index < registers.size(); ++index) {
         result.registers.push_back(parseRegister(registers[index], filePath,
                                                  indexedPath(registersPath, index), diagnostics));
@@ -625,22 +663,24 @@ void reportOverriddenLegacyFieldResets(const std::vector<Field>& fields,
         return result;
     }
 
-    result.id = scalar(node, "id", true, filePath, path, diagnostics).value_or("");
-    result.name = scalar(node, "name", true, filePath, path, diagnostics).value_or("");
-    result.baseAddress = uint64Value(node, "base", true, filePath, path, diagnostics).value_or(0);
+    const ModelMapping properties(node);
+    result.id = scalar(properties, "id", true, filePath, path, diagnostics).value_or("");
+    result.name = scalar(properties, "name", true, filePath, path, diagnostics).value_or("");
+    result.baseAddress = uint64Value(properties, "base", true, filePath, path, diagnostics).value_or(0);
     result.addressWidth =
-        uint32Value(node, "address_width", true, filePath, path, diagnostics).value_or(32);
+        uint32Value(properties, "address_width", true, filePath, path, diagnostics).value_or(32);
     result.description =
-        scalar(node, "description", false, filePath, path, diagnostics).value_or("");
-    setPropertySource(result, "address_space_name", filePath, node, "name",
+        scalar(properties, "description", false, filePath, path, diagnostics).value_or("");
+    setPropertySource(result, "address_space_name", filePath, properties, "name",
                       childPath(path, "name"));
-    setPropertySource(result, "address_space_base", filePath, node, "base",
+    setPropertySource(result, "address_space_base", filePath, properties, "base",
                       childPath(path, "base"));
-    setPropertySource(result, "address_width", filePath, node, "address_width",
+    setPropertySource(result, "address_width", filePath, properties, "address_width",
                       childPath(path, "address_width"));
 
     const std::string blocksPath = childPath(path, "blocks");
-    const YAML::Node blocks = sequence(node, "blocks", true, filePath, path, diagnostics);
+    const YAML::Node blocks = sequence(properties, "blocks", true, filePath, path, diagnostics);
+    result.blocks.reserve(blocks.size());
     for (std::size_t index = 0; index < blocks.size(); ++index) {
         result.blocks.push_back(
             parseBlock(blocks[index], filePath, indexedPath(blocksPath, index), diagnostics));
@@ -834,14 +874,16 @@ WorkspaceFileLoadResult detail::decodeProjectWorkspace(
 
     Workspace workspace;
     workspace.manifestPath = sourcePath;
-    workspace.id = scalar(workspaceNode, "id", true, sourcePath, "workspace", result.diagnostics)
+    const ModelMapping properties(workspaceNode);
+    workspace.id = scalar(properties, "id", true, sourcePath, "workspace", result.diagnostics)
                        .value_or("");
     workspace.name =
-        scalar(workspaceNode, "name", true, sourcePath, "workspace", result.diagnostics)
+        scalar(properties, "name", true, sourcePath, "workspace", result.diagnostics)
             .value_or("");
     const std::string spacesPath = "workspace.address_spaces";
-    const YAML::Node spaces = sequence(workspaceNode, "address_spaces", true, sourcePath,
+    const YAML::Node spaces = sequence(properties, "address_spaces", true, sourcePath,
                                        "workspace", result.diagnostics);
+    workspace.addressSpaces.reserve(spaces.size());
     for (std::size_t index = 0; index < spaces.size(); ++index) {
         workspace.addressSpaces.push_back(parseAddressSpace(
             spaces[index], sourcePath, indexedPath(spacesPath, index), result.diagnostics));

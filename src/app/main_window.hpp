@@ -241,6 +241,7 @@ private:
     std::string selectedBlockId_;
     std::string selectedRegisterId_;
     std::filesystem::path displayedManifestPath_;
+    QString untitledDirectory_;
     std::filesystem::path diagnosticsManifestPath_;
     std::filesystem::path generatedManifestPath_;
     std::filesystem::path diffManifestPath_;
@@ -374,6 +375,9 @@ private:
         cancel,
     };
     [[nodiscard]] UnsavedChoice promptUnsavedChanges(bool closing);
+    void updateDocumentTitle();
+    bool createProjectFromDialog();
+    bool saveCurrentProject();
     bool confirmProjectReplacement();
     void reportProjectOpenFailure();
     void rebuildRecentProjectsMenu();

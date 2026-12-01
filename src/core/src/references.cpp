@@ -72,11 +72,20 @@ std::vector<ReferenceFinding> scan(const InspectedModel& symbols, const Inspecte
     const std::vector<ObjectId>& targets)
 {
     std::vector<ReferenceFinding> result;
-    std::map<std::string,std::vector<ObjectId>,std::less<>> byName;
-    for (const auto& [id, object] : symbols) byName[inspectedProperty(object,"name")].push_back(id);
     const std::set<ObjectId> selected(targets.begin(),targets.end());
-    std::set<std::string> names;
-    for (const auto& id : targets) if (symbols.contains(id)) names.insert(inspectedProperty(symbols.at(id),"name"));
+    struct TargetName { QString text; std::vector<ObjectId> ids; };
+    std::map<std::string,TargetName,std::less<>> byName;
+    for (const auto& id : selected) {
+        const auto target = symbols.find(id);
+        if (target != symbols.end()) {
+            const auto name = inspectedProperty(target->second,"name");
+            byName.try_emplace(name, TargetName{QString::fromStdString(name), {}});
+        }
+    }
+    for (const auto& [id, object] : symbols) {
+        auto group = byName.find(inspectedProperty(object,"name"));
+        if (group != byName.end()) group->second.ids.push_back(id);
+    }
     const auto finding = [&](const ObjectId& target, const ObjectId& source, const char* kind,
                              const char* property, const std::string& snippet, const std::vector<ObjectId>& candidates) {
         ReferenceFinding entry;
@@ -92,15 +101,15 @@ std::vector<ReferenceFinding> scan(const InspectedModel& symbols, const Inspecte
         if (selected.contains(parent)) result.push_back(finding(parent,id,"structured","parent",parent,{parent}));
         const auto text = QString::fromStdString(inspectedProperty(object,"description"));
         if (text.isEmpty()) continue;
-        for (const auto& name : names) {
-            if (name.empty()) continue;
-            const auto needle = QString::fromStdString(name);
+        for (const auto& targetName : byName) {
+            const auto& [needle, named] = targetName.second;
+            if (needle.isEmpty()) continue;
             qsizetype position = 0;
             while ((position = text.indexOf(needle,position)) >= 0) {
                 const auto current = position;
                 position += needle.size();
                 if (!bounded(text,current,needle.size())) continue;
-                const auto candidates = resolveName(symbols,sources,id,byName.at(name),text,current,needle.size());
+                const auto candidates = resolveName(symbols,sources,id,named,text,current,needle.size());
                 const auto start = std::max<qsizetype>(0,current - 40);
                 const auto snippet = text.sliced(start,std::min<qsizetype>(text.size()-start,needle.size()+80)).toStdString();
                 for (const auto& target : candidates)
@@ -114,22 +123,26 @@ std::vector<ReferenceFinding> scan(const InspectedModel& symbols, const Inspecte
 
 std::vector<ReferenceFinding> findReferences(const Workspace& workspace, const std::vector<ObjectId>& targets)
 {
-    const auto model = inspectModel(workspace);
+    return findReferences(inspectModel(workspace, SourceLocations::omit),targets);
+}
+
+std::vector<ReferenceFinding> findReferences(const InspectedModel& model, const std::vector<ObjectId>& targets)
+{
     return scan(model,model,targets);
 }
 
 std::vector<ReferenceFinding> checkReferenceChanges(const Workspace& before, const Workspace& after)
 {
-    const auto original = inspectModel(before);
-    const auto current = inspectModel(after);
+    if (sameOrderedObjectNames(before, after)) return {};
+    auto original = inspectModel(before, SourceLocations::omit);
+    const auto current = inspectModel(after, SourceLocations::omit);
     std::vector<ObjectId> targets;
     for (const auto& [id, object] : original)
         if (!current.contains(id) || inspectedProperty(object,"name") != inspectedProperty(current.at(id),"name")) targets.push_back(id);
     if (targets.empty()) return {};
-    auto symbols = original;
-    for (const auto& [id, object] : current) if (!symbols.contains(id)) symbols.emplace(id,object);
-    auto remaining = scan(symbols,current,targets);
     auto previous = scan(original,original,targets);
+    for (const auto& [id, object] : current) original.try_emplace(id,object);
+    auto remaining = scan(original,current,targets);
     for (auto& entry : remaining) {
         entry.change = current.contains(entry.targetId) ? "rename" : "delete";
         entry.status = entry.kind == "structured" ? "preserved" : "remaining";

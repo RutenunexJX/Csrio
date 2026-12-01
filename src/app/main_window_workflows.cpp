@@ -343,7 +343,7 @@ void MainWindow::updateNavigationActions()
     if (navigateBackAction_) navigateBackAction_->setEnabled(navigationHistoryIndex_ > 0);
     if (navigateForwardAction_) navigateForwardAction_->setEnabled(navigationHistoryIndex_ >= 0 &&
         navigationHistoryIndex_ + 1 < static_cast<int>(navigationHistory_.size()));
-    if (recoveryDraftAction_) recoveryDraftAction_->setEnabled(controller_.workspace());
+    if (recoveryDraftAction_) recoveryDraftAction_->setEnabled(controller_.manifest() && controller_.workspace());
 }
 
 void MainWindow::showAllSearchResults()
@@ -393,8 +393,7 @@ void MainWindow::showAllSearchResults()
         const QString selectedBlock = block->currentData().toString();
         const QSignalBlocker blocker(block);
         block->clear(); block->addItem("All Blocks", "");
-        objects = controller_.workspace() ? regmap::ui::inspectWorkspace(*controller_.workspace()) :
-                                           regmap::ui::WorkspaceInspection{};
+        objects = controller_.currentInspection();
         for (const auto& object : objects) if (object.kind == "block")
             block->addItem(object.path, object.id);
         block->setCurrentIndex(std::max(0, block->findData(selectedBlock)));

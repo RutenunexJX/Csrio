@@ -1,10 +1,9 @@
 #include "regmap/core/workspace_store.hpp"
 #include "regmap/core/project.hpp"
 
+#include "regmap/core/sync_diff.hpp"
 #include "regmap/core/three_way_merge.hpp"
 #include "regmap/core/validation.hpp"
-
-#include <QByteArray>
 
 #include <algorithm>
 #include <array>
@@ -14,13 +13,26 @@
 #include <cstdint>
 #include <iomanip>
 #include <random>
-#include <set>
+#include <unordered_set>
 #include <sstream>
 #include <string>
 #include <utility>
 
 namespace regmap {
 namespace {
+
+bool hasIdentityErrors(const std::vector<Diagnostic>& diagnostics)
+{
+    return std::ranges::any_of(diagnostics, [](const Diagnostic& diagnostic) {
+        return diagnostic.code == "RM3000" || diagnostic.code == "RM3001";
+    });
+}
+
+// The synchronization representation resolves duplicate IDs by their last occurrence.
+bool sameCanonicalState(const Workspace& a, const Workspace& b)
+{
+    return serializeWorkspaceState(a, false) == serializeWorkspaceState(b, false);
+}
 
 // Retained allocation estimate, deliberately including string capacity and tree
 // nodes. It is a history budget, not a process working-set measurement.
@@ -114,7 +126,7 @@ template <typename Value>
     return values.size() != oldSize;
 }
 
-void collectFieldIds(const Field& field, std::set<ObjectId, std::less<>>& result)
+void collectFieldIds(const Field& field, std::unordered_set<std::string_view>& result)
 {
     result.insert(field.id);
     for (const auto& enumValue : field.enumValues) {
@@ -192,8 +204,9 @@ void collectFieldIds(const Field& field, std::set<ObjectId, std::less<>>& result
     return false;
 }
 
-void collectIds(const Workspace& workspace, std::set<ObjectId, std::less<>>& result)
+std::unordered_set<std::string_view> collectIds(const Workspace& workspace)
 {
+    std::unordered_set<std::string_view> result;
     result.insert(workspace.id);
     for (const auto& space : workspace.addressSpaces) {
         result.insert(space.id);
@@ -210,6 +223,7 @@ void collectIds(const Workspace& workspace, std::set<ObjectId, std::less<>>& res
             }
         }
     }
+    return result;
 }
 
 [[nodiscard]] std::string normalizedPrefix(std::string_view prefix)
@@ -248,6 +262,7 @@ void WorkspaceStore::reset(Workspace workspace)
 {
     resetState(std::move(workspace));
     revalidate();
+    savedHasIdentityErrors_ = hasIdentityErrors(diagnostics_);
 }
 
 bool WorkspaceStore::resetLoadedProject(ProjectLoadSnapshot&& loaded)
@@ -256,6 +271,7 @@ bool WorkspaceStore::resetLoadedProject(ProjectLoadSnapshot&& loaded)
     resetState(std::move(*loaded.workspace_));
     loaded.workspace_.reset();
     diagnostics_ = std::move(loaded.modelDiagnostics_);
+    savedHasIdentityErrors_ = hasIdentityErrors(diagnostics_);
     return true;
 }
 
@@ -263,8 +279,6 @@ void WorkspaceStore::resetState(Workspace workspace)
 {
     workspace_ = std::move(workspace);
     savedWorkspace_ = workspace_;
-    workspaceState_ = serializeWorkspaceState(*workspace_, false);
-    savedState_ = workspaceState_;
     dirty_ = false;
     undo_.clear();
     redo_.clear();
@@ -316,7 +330,7 @@ void WorkspaceStore::appendHistory(
     std::vector<HistoryEntry>& history,
     HistoryEntry entry)
 {
-    entry.retainedBytes = workspaceBytes(entry.workspace) + entry.compressedState.capacity()
+    entry.retainedBytes = workspaceBytes(entry.workspace)
         + entry.description.capacity() + sizeof(HistoryEntry);
     history.push_back(std::move(entry));
     if (history.size() > historyLimit) {
@@ -371,12 +385,17 @@ std::optional<WorkspaceStore::PreparedEdit> WorkspaceStore::prepareReplacement(
     edit.owner_ = this;
     edit.identity_ = identity_;
     edit.revision_ = revision_;
-    edit.state_ = serializeWorkspaceState(candidate, false);
-    if (edit.state_ == workspaceState_) {
+    edit.changed_ = !sameOrderedModel(candidate, *workspace_);
+    if (!edit.changed_) {
         edit.diagnostics_ = diagnostics_;
     } else {
         ++validationCount_;
         edit.diagnostics_ = validateWorkspace(candidate);
+        if ((hasIdentityErrors(diagnostics_) || hasIdentityErrors(edit.diagnostics_)) &&
+            sameCanonicalState(candidate, *workspace_)) {
+            edit.changed_ = false;
+            edit.diagnostics_ = diagnostics_;
+        }
     }
     edit.workspace_ = std::move(candidate);
     return edit;
@@ -400,25 +419,21 @@ bool WorkspaceStore::commitPreparedEdit(
     if (edit.owner_ != this || edit.identity_ != identity_ || edit.revision_ != revision_
         || !edit.workspace_ || !workspace_) return false;
     edit.identity_.reset(); // Consumed even if this is a no-op.
-    if (workspaceState_ == edit.state_) return false;
+    if (!edit.changed_) return false;
 
     const bool grouped = undoGroup_ && undoGroup != 0 && undoGroup_->token == undoGroup
         && undoGroup_->lastRevision == revision_;
     if (!grouped) undoGroup_.reset();
     redo_.clear();
     if (!grouped || !undoGroup_->hasEntry || undo_.empty()) {
-        const QByteArray compressed = qCompress(
-            reinterpret_cast<const uchar*>(workspaceState_.data()),
-            static_cast<qsizetype>(workspaceState_.size()), 1);
-        appendHistory(undo_, HistoryEntry{std::move(*workspace_), compressed.toStdString(),
+        appendHistory(undo_, HistoryEntry{std::move(*workspace_),
             grouped ? undoGroup_->description : std::move(description)});
     }
 
     workspace_ = std::move(edit.workspace_);
     edit.workspace_.reset();
-    workspaceState_ = std::move(edit.state_);
     diagnostics_ = std::move(edit.diagnostics_);
-    dirty_ = workspaceState_ != savedState_;
+    updateDirty();
     ++revision_;
     if (grouped) {
         undoGroup_->hasEntry = true;
@@ -467,19 +482,10 @@ bool WorkspaceStore::undo()
     undoGroup_.reset();
     HistoryEntry entry = std::move(undo_.back());
     undo_.pop_back();
-    const QByteArray compressed = qCompress(
-        reinterpret_cast<const uchar*>(workspaceState_.data()),
-        static_cast<qsizetype>(workspaceState_.size()), 1);
     appendHistory(
         redo_,
-        HistoryEntry{std::move(*workspace_), compressed.toStdString(), std::move(entry.description)});
-    workspace_ = std::move(entry.workspace);
-    workspaceState_ = qUncompress(
-        reinterpret_cast<const uchar*>(entry.compressedState.data()),
-        static_cast<qsizetype>(entry.compressedState.size())).toStdString();
-    dirty_ = workspaceState_ != savedState_;
-    ++revision_;
-    revalidate();
+        HistoryEntry{std::move(*workspace_), std::move(entry.description)});
+    restoreHistoryEntry(std::move(entry));
     return true;
 }
 
@@ -491,20 +497,47 @@ bool WorkspaceStore::redo()
     undoGroup_.reset();
     HistoryEntry entry = std::move(redo_.back());
     redo_.pop_back();
-    const QByteArray compressed = qCompress(
-        reinterpret_cast<const uchar*>(workspaceState_.data()),
-        static_cast<qsizetype>(workspaceState_.size()), 1);
     appendHistory(
         undo_,
-        HistoryEntry{std::move(*workspace_), compressed.toStdString(), std::move(entry.description)});
+        HistoryEntry{std::move(*workspace_), std::move(entry.description)});
+    restoreHistoryEntry(std::move(entry));
+    return true;
+}
+
+void WorkspaceStore::restoreHistoryEntry(HistoryEntry entry)
+{
     workspace_ = std::move(entry.workspace);
-    workspaceState_ = qUncompress(
-        reinterpret_cast<const uchar*>(entry.compressedState.data()),
-        static_cast<qsizetype>(entry.compressedState.size())).toStdString();
-    dirty_ = workspaceState_ != savedState_;
     ++revision_;
     revalidate();
-    return true;
+    updateDirty();
+}
+
+void WorkspaceStore::updateDirty()
+{
+    dirty_ = !sameOrderedModel(*workspace_, *savedWorkspace_);
+    if (dirty_ && (savedHasIdentityErrors_ || hasIdentityErrors(diagnostics_)))
+        dirty_ = !sameCanonicalState(*workspace_, *savedWorkspace_);
+}
+
+void WorkspaceStore::markSavedAs(const std::filesystem::path& path, const std::string& defaultName)
+{
+    if (!workspace_ || !savedWorkspace_ || !workspace_->manifestPath.empty()) return;
+    const auto draftName = savedWorkspace_->name;
+    const auto bind = [&](Workspace& model) {
+        model.manifestPath = path;
+        if (model.name == draftName) model.name = defaultName;
+    };
+    bind(*workspace_);
+    for (auto* history : {&undo_, &redo_}) {
+        for (auto& entry : *history) {
+            bind(entry.workspace);
+            entry.retainedBytes = workspaceBytes(entry.workspace)
+                + entry.description.capacity() + sizeof(HistoryEntry);
+        }
+    }
+    trimHistory();
+    ++revision_;
+    markSaved();
 }
 
 void WorkspaceStore::markSaved()
@@ -512,7 +545,7 @@ void WorkspaceStore::markSaved()
     undoGroup_.reset();
     ++savedRevision_;
     savedWorkspace_ = workspace_;
-    savedState_ = workspaceState_;
+    savedHasIdentityErrors_ = hasIdentityErrors(diagnostics_);
     dirty_ = false;
 }
 
@@ -522,10 +555,14 @@ void WorkspaceStore::revalidate()
     diagnostics_ = workspace_ ? validateWorkspace(*workspace_) : std::vector<Diagnostic>{};
 }
 
+std::size_t stableObjectCount(const Workspace& workspace)
+{
+    return collectIds(workspace).size();
+}
+
 ObjectId makeStableObjectId(const Workspace& workspace, std::string_view prefix)
 {
-    std::set<ObjectId, std::less<>> ids;
-    collectIds(workspace, ids);
+    const auto ids = collectIds(workspace);
     const std::string base = normalizedPrefix(prefix);
     for (;;) {
         std::ostringstream candidate;

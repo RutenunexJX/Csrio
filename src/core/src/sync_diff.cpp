@@ -1,8 +1,10 @@
 #include "regmap/core/sync_diff.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <map>
-#include <sstream>
+#include <tuple>
+#include <type_traits>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -37,87 +39,80 @@ struct Snapshot {
     return depth;
 }
 
-void appendString(std::ostringstream& output, std::string_view value)
+std::string_view rangeText(const std::optional<std::string>& value)
 {
-    output << value.size() << ':' << value << ';';
+    return value ? std::string_view(*value) : std::string_view{};
 }
 
-void appendValue(std::ostringstream& output, const std::optional<UnsignedValue>& value)
+auto properties(const Workspace& v) { return std::tie(v.name); }
+auto properties(const AddressSpace& v)
 {
-    appendString(output, value ? value->toHexString(false) : std::string_view{});
+    return std::tie(v.name, v.baseAddress, v.addressWidth, v.description);
+}
+auto properties(const RegisterBlock& v) { return std::tie(v.name, v.baseAddress, v.size, v.description); }
+auto properties(const EnumValue& v) { return std::tie(v.name, v.value, v.description); }
+auto properties(const Register& v)
+{
+    return std::tuple_cat(std::tie(v.name, v.offset, v.addressFixed, v.width, v.displayOrder,
+        v.type, v.initialValue, v.resetValue, v.access, v.reserved, v.tags, v.description),
+        std::make_tuple(rangeText(v.minimumValue), rangeText(v.maximumValue)));
+}
+auto properties(const Field& v)
+{
+    return std::tuple_cat(std::tie(v.name, v.msb, v.lsb, v.type, v.softwareAccess, v.hardwareAccess,
+        v.readSideEffect, v.writeSideEffect, v.description),
+        std::make_tuple(rangeText(v.minimumValue), rangeText(v.maximumValue)));
 }
 
-template <typename Enum> void appendEnum(std::ostringstream& output, Enum value)
-{
-    output << static_cast<int>(value) << ';';
-}
-
-[[nodiscard]] std::string fingerprint(const AddressSpace& value)
-{
-    std::ostringstream output;
-    appendString(output, value.name);
-    output << value.baseAddress << ';' << value.addressWidth << ';';
-    appendString(output, value.description);
-    return output.str();
-}
-
-[[nodiscard]] std::string fingerprint(const RegisterBlock& value)
-{
-    std::ostringstream output;
-    appendString(output, value.name);
-    output << value.baseAddress << ';';
-    if (value.size) {
-        output << *value.size;
+template <typename Projection>
+struct SameTree {
+    Projection project;
+    template <typename T> bool operator()(const T& a, const T& b) const
+    {
+        if (a.id != b.id || project(a) != project(b)) return false;
+        if constexpr (std::is_same_v<T, Workspace>)
+            return std::ranges::equal(a.addressSpaces, b.addressSpaces, *this);
+        if constexpr (std::is_same_v<T, AddressSpace>)
+            return std::ranges::equal(a.blocks, b.blocks, *this);
+        if constexpr (std::is_same_v<T, RegisterBlock>)
+            return std::ranges::equal(a.registers, b.registers, *this);
+        if constexpr (std::is_same_v<T, Register>)
+            return std::ranges::equal(a.fields, b.fields, *this) &&
+                   std::ranges::equal(a.enumValues, b.enumValues, *this);
+        if constexpr (std::is_same_v<T, Field>)
+            return std::ranges::equal(a.members, b.members, *this) &&
+                   std::ranges::equal(a.enumValues, b.enumValues, *this);
+        return true;
     }
-    output << ';';
-    appendString(output, value.description);
-    return output.str();
-}
+};
 
-[[nodiscard]] std::string fingerprint(const Register& value)
+// Internal comparison bytes. Lengths distinguish adjacent strings and vector elements.
+template <typename T> requires (std::is_integral_v<T> || std::is_enum_v<T>)
+void appendPart(std::string& out, T value)
 {
-    std::ostringstream output;
-    appendString(output, value.name);
-    output << value.offset << ';' << value.addressFixed << ';' << value.width << ';';
-    if (value.displayOrder) output << *value.displayOrder;
-    output << ';';
-    appendEnum(output, value.type);
-    appendString(output, value.minimumValue.value_or(std::string{}));
-    appendString(output, value.maximumValue.value_or(std::string{}));
-    appendValue(output, value.initialValue);
-    appendValue(output, value.resetValue);
-    appendEnum(output, value.access);
-    output << value.reserved << ';';
-    for (const auto& tag : value.tags) {
-        appendString(output, tag);
-    }
-    appendString(output, value.description);
-    return output.str();
+    out.append(reinterpret_cast<const char*>(&value), sizeof(value));
 }
-
-[[nodiscard]] std::string fingerprint(const Field& value)
+void appendPart(std::string& out, std::string_view value)
 {
-    std::ostringstream output;
-    appendString(output, value.name);
-    output << value.msb << ';' << value.lsb << ';';
-    appendEnum(output, value.type);
-    appendEnum(output, value.softwareAccess);
-    appendEnum(output, value.hardwareAccess);
-    appendEnum(output, value.readSideEffect);
-    appendEnum(output, value.writeSideEffect);
-    appendString(output, value.description);
-    appendString(output, value.minimumValue.value_or(std::string{}));
-    appendString(output, value.maximumValue.value_or(std::string{}));
-    return output.str();
+    appendPart(out, value.size());
+    out.append(value);
 }
-
-[[nodiscard]] std::string fingerprint(const EnumValue& value)
+void appendPart(std::string& out, const UnsignedValue& value) { appendPart(out, value.toHexString(false)); }
+template <typename T> void appendPart(std::string& out, const std::optional<T>& value)
 {
-    std::ostringstream output;
-    appendString(output, value.name);
-    appendString(output, value.value.toHexString(false));
-    appendString(output, value.description);
-    return output.str();
+    appendPart(out, value.has_value());
+    if (value) appendPart(out, *value);
+}
+void appendPart(std::string& out, const std::vector<std::string>& values)
+{
+    appendPart(out, values.size());
+    for (const auto& value : values) appendPart(out, value);
+}
+template <typename T> std::string fingerprint(const T& value)
+{
+    std::string out;
+    std::apply([&](const auto&... part) { (appendPart(out, part), ...); }, properties(value));
+    return out;
 }
 
 void insertSnapshot(std::map<ObjectId, Snapshot, std::less<>>& values, Snapshot snapshot)
@@ -147,10 +142,8 @@ void insertFieldSnapshots(std::map<ObjectId, Snapshot, std::less<>>& values,
 [[nodiscard]] std::map<ObjectId, Snapshot, std::less<>> snapshots(const Workspace& workspace)
 {
     std::map<ObjectId, Snapshot, std::less<>> result;
-    std::ostringstream workspaceFingerprint;
-    appendString(workspaceFingerprint, workspace.name);
     insertSnapshot(result, Snapshot{ObjectKind::workspace, workspace.id, workspace.name,
-                                    workspaceFingerprint.str(), {}, 0, {}});
+                                    fingerprint(workspace), {}, 0, {}});
 
     for (std::size_t spaceIndex = 0; spaceIndex < workspace.addressSpaces.size(); ++spaceIndex) {
         const auto& addressSpace = workspace.addressSpaces[spaceIndex];
@@ -203,6 +196,16 @@ void insertFieldSnapshots(std::map<ObjectId, Snapshot, std::less<>>& values,
 }
 
 } // namespace
+
+bool sameOrderedModel(const Workspace& before, const Workspace& after)
+{
+    return SameTree{[](const auto& value) { return properties(value); }}(before, after);
+}
+
+bool sameOrderedObjectNames(const Workspace& before, const Workspace& after)
+{
+    return SameTree{[](const auto& value) -> const std::string& { return value.name; }}(before, after);
+}
 
 struct WorkspaceDiffSnapshot::Data {
     std::map<ObjectId, Snapshot, std::less<>> values;

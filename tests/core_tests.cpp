@@ -86,6 +86,7 @@ private slots:
     void squashesTransactionsIntoSingleUndoStep();
     void boundsTransactionHistory();
     void preparedEditsRejectStaleForeignAndConsumedCandidates();
+    void comparesEditsUsingPersistedProperties();
     void boundsHistoryMemoryAndPreservesSnapshots();
     void groupsOnlyExplicitContiguousTransactions();
     void diffSnapshotsOwnTheirInput();
@@ -2036,6 +2037,44 @@ void CoreTests::preparedEditsRejectStaleForeignAndConsumedCandidates()
     QVERIFY(!store.commitPreparedEdit("No-op", std::move(*unchanged)));
     QCOMPARE(store.validationCount(), count);
     QVERIFY(!store.canUndo());
+}
+
+void CoreTests::comparesEditsUsingPersistedProperties()
+{
+    const auto base = stableWorkspace();
+    auto candidate = base;
+    auto& regs = candidate.addressSpaces.front().blocks.front().registers;
+    regs.front().array.count = 3;
+    regs.front().minimumValue = "";
+    regs.front().source.cell = "B24";
+    regs.front().fields.front().resetValue = regmap::UnsignedValue(1);
+    candidate.manifestPath = "different.regmap.yaml";
+    QCOMPARE(regmap::serializeWorkspaceState(base, false), regmap::serializeWorkspaceState(candidate, false));
+    QVERIFY(regmap::sameOrderedModel(base, candidate));
+    regmap::WorkspaceStore store(base);
+    auto ignored = store.prepareReplacement(candidate, store.revision());
+    QVERIFY(ignored && !store.commitPreparedEdit("Metadata", std::move(*ignored)));
+    QVERIFY(!store.canUndo());
+
+    regs.front().fields.back().enumValues.back().description += " 编码";
+    QVERIFY(!regmap::sameOrderedModel(base, candidate));
+    QVERIFY(regmap::sameOrderedObjectNames(base, candidate));
+    std::swap(regs.front(), regs.back());
+    QVERIFY(!regmap::sameOrderedObjectNames(base, candidate));
+    auto edited = store.prepareReplacement(candidate, store.revision());
+    QVERIFY(edited && store.commitPreparedEdit("Edit and reorder", std::move(*edited)));
+    QVERIFY(store.dirty());
+    QVERIFY(store.undo() && !store.dirty());
+    QVERIFY(store.redo() && store.dirty());
+
+    auto invalid = base;
+    auto& duplicates = invalid.addressSpaces.front().blocks.front().registers;
+    duplicates.push_back(duplicates.front());
+    store.reset(std::move(invalid));
+    QVERIFY(!store.transact("Shadowed ID", [](auto& model) {
+        model.addressSpaces.front().blocks.front().registers.front().description += "ignored";
+    }));
+    QVERIFY(!store.dirty());
 }
 
 void CoreTests::boundsHistoryMemoryAndPreservesSnapshots()

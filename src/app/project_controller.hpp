@@ -53,6 +53,8 @@ public:
     ~ProjectController() override;
     [[nodiscard]] bool generationPending() const noexcept { return generationPending_; }
 
+    bool beginUntitled(bool discardCurrentDraft = false);
+    [[nodiscard]] bool isUntitled() const noexcept { return workspace() && manifestPath_.empty(); }
     bool createProject(const QString& manifestPath, bool discardCurrentDraft = false);
     bool openProjectSnapshot(regmap::ProjectLoadSnapshot snapshot, const QString& deskGridOwner = {});
     [[nodiscard]] QString adoptedRevision() const;
@@ -121,6 +123,7 @@ public:
     bool commitPreparedEdit(const QString& description, PreparedEdit&& edit);
     [[nodiscard]] const std::vector<regmap::Diagnostic>& modelDiagnostics() const noexcept;
     [[nodiscard]] std::uint64_t modelRevision() const noexcept { return store_.revision(); }
+    [[nodiscard]] const regmap::ui::WorkspaceInspection& currentInspection() const;
     [[nodiscard]] std::uint64_t modelValidationCount() const noexcept { return store_.validationCount(); }
     [[nodiscard]] std::uint64_t beginUndoGroup(const QString& description);
     bool endUndoGroup(std::uint64_t token);
@@ -200,6 +203,8 @@ private:
     std::set<std::string, std::less<>> rejectedExternalChangeIds_;
     QString externalChangeStatus_;
     std::optional<regmap::WorkspaceDiffSnapshot> currentDiffSnapshot_;
+    mutable regmap::ui::WorkspaceInspection inspection_;
+    mutable std::optional<std::uint64_t> inspectionRevision_;
     std::optional<regmap::WorkspaceDiffSnapshot> savedDiffSnapshot_;
     std::optional<regmap::WorkspaceDiffSnapshot> externalDiffSnapshot_;
     std::uint64_t currentDiffRevision_{0};
@@ -219,12 +224,14 @@ private:
     void rebuildDiagnostics();
     void refreshWatchPaths();
     void notifyModelEdited();
+    void resetProjectState(bool discardCurrentDraft);
     const regmap::WorkspaceDiffSnapshot& currentDiffSnapshot();
     void rebuildSavedChanges();
     void rebuildExternalChanges();
     void clearExternalComparison();
     void refreshExternalChangesFromDisk();
     void persistProject();
+    void finishProjectSave();
     [[nodiscard]] bool manifestChangedOnDisk() const;
     void setExternalProjectChangePending(bool pending);
     [[nodiscard]] std::optional<regmap::Workspace>

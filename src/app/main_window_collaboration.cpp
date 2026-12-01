@@ -1,6 +1,5 @@
 #include "main_window.hpp"
 #include "workspace_inspection.hpp"
-#include "regmap/core/consistency.hpp"
 
 #include <QApplication>
 #include <QComboBox>
@@ -75,22 +74,25 @@ QString MainWindow::selectedSessionObjectId() const
 
 QString MainWindow::adoptGuiRevision(const QString& revision, const QString& selectedId, QString* reason)
 {
+    const auto before = controller_.adoptedRevision();
+    if (before == revision) return controller_.adoptDiskRevision(revision, selectedId, reason);
     const auto position = captureNavigationPosition();
     QStringList ancestors;
-    if (const auto* workspace = controller_.workspace()) {
-        const auto model = regmap::inspectModel(*workspace);
-        std::string id = selectedSessionObjectId().toStdString();
-        while (!id.empty() && model.contains(id)) {
-            ancestors.append(QString::fromStdString(id));
-            id = regmap::inspectedProperty(model.at(id), "parent");
+    if (selectedId.isEmpty() && controller_.workspace()) {
+        const auto& objects = controller_.currentInspection();
+        QString id = selectedSessionObjectId();
+        while (!id.isEmpty() && !ancestors.contains(id)) {
+            const auto entry = objects.constFind(id);
+            if (entry == objects.cend()) break;
+            ancestors.append(id);
+            id = entry->properties.value(QStringLiteral("parent")).toString();
         }
     }
-    const auto before = controller_.adoptedRevision();
     const auto error = controller_.adoptDiskRevision(revision, selectedId, reason);
     if (!error.isEmpty() || before == controller_.adoptedRevision()) return error;
     restoreNavigationPosition(position);
     if (selectedId.isEmpty() && controller_.workspace()) {
-        const auto objects = regmap::ui::inspectWorkspace(*controller_.workspace());
+        const auto& objects = controller_.currentInspection();
         for (const auto& id : ancestors) {
             if (objects.contains(id)) {
                 if (id != selectedSessionObjectId()) navigateToObjectImpl(id.toStdString(), false);

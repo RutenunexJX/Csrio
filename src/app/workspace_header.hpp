@@ -13,7 +13,7 @@ class WorkspaceHeader final : public QWidget {
 public:
     WorkspaceHeader(QMenuBar* menu, QWidget* search, QWidget* parent);
     QSize sizeHint() const override;
-    void setDocument(const QString& path, bool modified);
+    void setDocument(const QString& name, const QString& path, bool modified);
 
 protected:
     bool event(QEvent* event) override;

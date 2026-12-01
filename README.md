@@ -81,8 +81,8 @@ Workspace -> Page -> Register Block -> Register -> Field -> Enum Value
 
 ## Quick start
 
-1. Use **New Project** or **Open Project** at the bottom of the Workspace pane.
-2. For a new map, click **+ First Register** on the selected Workspace row. To control names and layout explicitly,
+1. Start Workbench to edit an untitled register map, or use **Open Project** at the bottom of the Workspace pane.
+2. For a new map, click the register table's **+** row or press `Insert` in the table. To control names and layout explicitly,
    right-click the Workspace/Page/Block tree and create the required Page, Block, and Register.
 3. Select a Block. Single-click a cell to select it; double-click or press `F2` to edit it.
    Registers occupy fixed four-byte address slots.
@@ -90,8 +90,8 @@ Workspace -> Page -> Register Block -> Register -> Field -> Enum Value
    action to edit the bit layout. Scalar Registers need no Field setup.
 5. Resolve entries shown in **Problems**. Rejected edits leave the previous valid value unchanged
    and identify the affected cell or object.
-6. Choose **File > Save**. In **Results > Generated**, verify that the workbook is **Synchronized**.
-7. Open the workbook with **File > Open XLSX**. Its first sheet is a Workspace overview; each Page
+6. Press `Ctrl+S`. On the first save, choose a project filename. In **Results > Generated**, verify that the workbook is **Synchronized**.
+7. Double-click the workbook in **Results > Generated**. Its first sheet is a Workspace overview; each Page
    has a separate detail sheet.
 
 The minimum portable CLI flow is:
@@ -199,7 +199,7 @@ contracts.
   were kept; a blocked save keeps the current project open with its pending edits intact. Selecting
   or dropping the project that is already open is a no-op with explicit feedback; it never presents
   a replacement prompt or discards pending edits.
-- **File > Save** commits the active cell and writes the project. Invalid edits keep focus in the editor.
+- `Ctrl+S` commits the active cell and writes the project. Invalid edits keep focus in the editor.
   **Project > Generate** updates the workbook. The **Results** button below the result list
   opens and closes the drawer. Its status tip gives the current save and output state.
   Narrow windows give an open Field/Enum editor the full editing area, with **Back to Registers**
@@ -450,10 +450,14 @@ automation and embedding hosts.
 
 ## Use
 
-The two buttons at the bottom of **Workspace** create and open projects. You can also drop one
-local `.regmap.yaml` file onto the window or choose **File > Open Recent**. A new project starts
-with an empty workspace. Click **+ First Register** on the Workspace row to create the default Page, Register Block,
-and first Register as one undoable edit. The hierarchy context menu remains available when explicit
+Workbench starts with an editable **Untitled** map. Click the register table's **+** row or press
+`Insert` in the table to create the first Register with its default Page and Block as one undoable edit.
+Registers and Fields can be edited before choosing a folder. **New Project** or `Ctrl+S` saves the
+draft as a `.regmap.yaml` project and generates the XLSX workbook. Until that first save, the draft
+lives in memory. Cancelling the dialog keeps the edits and their Undo history.
+From an existing project, **New Project** starts another untitled map after handling any unsaved edits.
+Use **Open Project**, its recent-project dropdown, or drag a project file onto the window to open a saved map.
+The hierarchy context menu remains available when explicit
 Page or Block naming is required. Selecting a Page or Block puts **+ Block** or **+ Register**
 on that row. The Windows task switcher shows
 the Workspace name together with the manifest's containing directory and file name, so separate
@@ -467,7 +471,7 @@ in the application installation folder. If a selected project cannot be created 
 current project and its pending edits remain active; the failure identifies the target and the
 first available cause. Successfully created, explicitly opened, or passed-at-startup projects
 appear under
-**File > Open Recent**, newest first. Selecting a missing entry removes only that entry and
+the **Open Project** dropdown, newest first. Selecting a missing entry removes only that entry and
 confirms that the current project is unchanged; unsaved-edit protection runs before switching to
 a valid recent project. An explicit **Open Project** failure also displays recovery information in
 a modal error instead of relying on the status bar alone. Startup-open failures use the same modal
@@ -486,7 +490,7 @@ Register, Field, or Enum value and opens its containing context when needed; a m
 reported while the valid project remains open. `--help` and `--version` return without opening
 the Workbench window.
 
-**File > Reload from Disk** reloads a clean project directly. If Workbench has local edits, it
+`F5` reloads a clean project directly. If Workbench has local edits, it
 reports how many changes will be discarded, identifies the project file, and explains that the
 local Undo history will be cleared. **Cancel** is the default and explicitly reports that the
 unsaved edits were kept; disk reload occurs only after choosing **Discard and Reload**.
@@ -631,7 +635,7 @@ requires the Type cell when conversion would remove a Range.
 
 `Ctrl+S` validates and atomically saves the project, then updates its read-only XLSX workbook.
 Open **Results** to inspect validation problems and workbook generation failures.
-**File > Open XLSX** opens the generated workbook. With unsaved edits, the menu shows
+**Project > Open XLSX** opens the generated workbook. With unsaved edits, the menu shows
 **Open Last Saved XLSX**. After generation fails it shows **Open Existing XLSX** when an
 older workbook is still available.
 The Generated view lists each output's path, result, and last update time. If Excel is holding the

@@ -72,7 +72,7 @@ private slots:
 
         {
             MainWindow window;
-            QCOMPARE(window.windowTitle(), QString("Csrio"));
+            QCOMPARE(window.windowTitle(), QStringLiteral("Untitled[*] — Csrio"));
             auto* advanced = window.findChild<QAction*>("showAdvancedFieldsAction");
             QVERIFY(advanced != nullptr);
             QVERIFY(advanced->isChecked());

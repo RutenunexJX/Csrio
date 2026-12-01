@@ -28,16 +28,7 @@
 #include <vector>
 
 namespace regmap {
-namespace {
-
-constexpr std::string_view baselineReadCode = "RM5200";
-constexpr std::string_view baselineWriteCode = "RM5201";
-
-using FlatObject = InspectedObject;
-
-using FlatWorkspace = std::map<ObjectId, FlatObject, std::less<>>;
-
-[[nodiscard]] std::string kindToken(ObjectKind kind)
+const char* workspaceStateKindToken(ObjectKind kind) noexcept
 {
     switch (kind) {
     case ObjectKind::workspace:
@@ -55,6 +46,12 @@ using FlatWorkspace = std::map<ObjectId, FlatObject, std::less<>>;
     }
     return "workspace";
 }
+
+namespace {
+constexpr std::string_view baselineReadCode = "RM5200";
+constexpr std::string_view baselineWriteCode = "RM5201";
+using FlatObject = InspectedObject;
+using FlatWorkspace = InspectedModel;
 
 [[nodiscard]] std::optional<ObjectKind> parseKind(std::string_view value)
 {
@@ -134,7 +131,16 @@ void insert(FlatWorkspace& workspace, FlatObject object)
     workspace.insert_or_assign(object.id, std::move(object));
 }
 
-[[nodiscard]] FlatWorkspace flatten(const Workspace& workspace)
+template <typename T>
+void copySources(FlatObject& target, const T& model, SourceLocations locations)
+{
+    if (locations == SourceLocations::include) {
+        target.source = model.source;
+        target.propertySources = model.propertySources;
+    }
+}
+
+[[nodiscard]] FlatWorkspace flatten(const Workspace& workspace, SourceLocations locations = SourceLocations::include)
 {
     FlatWorkspace result;
     FlatObject root;
@@ -148,8 +154,7 @@ void insert(FlatWorkspace& workspace, FlatObject object)
         FlatObject fieldObject;
         fieldObject.kind = ObjectKind::field;
         fieldObject.id = field.id;
-        fieldObject.source = field.source;
-        fieldObject.propertySources = field.propertySources;
+        copySources(fieldObject, field, locations);
         fieldObject.properties = {
             {"parent", parentId},
             {"order", std::to_string(fieldIndex)},
@@ -171,8 +176,7 @@ void insert(FlatWorkspace& workspace, FlatObject object)
             FlatObject enumObject;
             enumObject.kind = ObjectKind::enumValue;
             enumObject.id = enumValue.id;
-            enumObject.source = enumValue.source;
-            enumObject.propertySources = enumValue.propertySources;
+            copySources(enumObject, enumValue, locations);
             enumObject.properties = {{"parent", field.id},
                                      {"order", std::to_string(enumIndex)},
                                      {"name", enumValue.name},
@@ -190,8 +194,7 @@ void insert(FlatWorkspace& workspace, FlatObject object)
         FlatObject spaceObject;
         spaceObject.kind = ObjectKind::addressSpace;
         spaceObject.id = space.id;
-        spaceObject.source = space.source;
-        spaceObject.propertySources = space.propertySources;
+        copySources(spaceObject, space, locations);
         spaceObject.properties = {{"parent", workspace.id},
                                   {"order", std::to_string(spaceIndex)},
                                   {"name", space.name},
@@ -205,8 +208,7 @@ void insert(FlatWorkspace& workspace, FlatObject object)
             FlatObject blockObject;
             blockObject.kind = ObjectKind::registerBlock;
             blockObject.id = block.id;
-            blockObject.source = block.source;
-            blockObject.propertySources = block.propertySources;
+            copySources(blockObject, block, locations);
             blockObject.properties = {{"parent", space.id},
                                       {"order", std::to_string(blockIndex)},
                                       {"name", block.name},
@@ -221,8 +223,7 @@ void insert(FlatWorkspace& workspace, FlatObject object)
                 FlatObject registerObject;
                 registerObject.kind = ObjectKind::reg;
                 registerObject.id = reg.id;
-                registerObject.source = reg.source;
-                registerObject.propertySources = reg.propertySources;
+                copySources(registerObject, reg, locations);
                 registerObject.properties = {{"parent", block.id},
                                              {"order", std::to_string(registerIndex)},
                                              {"name", reg.name},
@@ -246,8 +247,7 @@ void insert(FlatWorkspace& workspace, FlatObject object)
                     FlatObject enumObject;
                     enumObject.kind = ObjectKind::enumValue;
                     enumObject.id = enumValue.id;
-                    enumObject.source = enumValue.source;
-                    enumObject.propertySources = enumValue.propertySources;
+                    copySources(enumObject, enumValue, locations);
                     enumObject.properties = {{"parent", reg.id},
                                              {"order", std::to_string(enumIndex)},
                                              {"name", enumValue.name},
@@ -545,7 +545,7 @@ void appendConflict(std::vector<MergeConflict>& conflicts, const ObjectId& id, O
         properties.insert(QString::fromStdString(name), QString::fromStdString(value));
     }
     QJsonObject result;
-    result.insert(QStringLiteral("kind"), QString::fromStdString(kindToken(object.kind)));
+    result.insert(QStringLiteral("kind"), QString::fromLatin1(workspaceStateKindToken(object.kind)));
     result.insert(QStringLiteral("id"), QString::fromStdString(object.id));
     result.insert(QStringLiteral("properties"), properties);
     return result;
@@ -848,8 +848,8 @@ ThreeWayMergeResult mergeWorkspaces(const Workspace& base, const Workspace& work
         FlatObject merged = preference == MergePreference::workbench ? *leftObject : *rightObject;
         if (leftObject->kind != rightObject->kind || leftObject->kind != baseObject->kind) {
             appendConflict(result.conflicts, id, kind, leftObject, rightObject, "<kind>",
-                           kindToken(baseObject->kind), kindToken(leftObject->kind),
-                           kindToken(rightObject->kind));
+                           workspaceStateKindToken(baseObject->kind), workspaceStateKindToken(leftObject->kind),
+                           workspaceStateKindToken(rightObject->kind));
         }
 
         std::set<std::string, std::less<>> propertyNames;
@@ -958,15 +958,15 @@ BaselineLoadResult parseWorkspaceState(std::string_view text,
     return result;
 }
 
-InspectedModel inspectModel(const Workspace& workspace)
+InspectedModel inspectModel(const Workspace& workspace, SourceLocations locations)
 {
-    return flatten(workspace);
+    return flatten(workspace, locations);
 }
 
 std::string serializeWorkspaceState(const Workspace& workspace, bool indented)
 {
     QJsonArray objects;
-    const FlatWorkspace values = flatten(workspace);
+    const FlatWorkspace values = flatten(workspace, SourceLocations::omit);
     for (const auto& [id, object] : values) {
         static_cast<void>(id);
         objects.append(jsonObject(object));

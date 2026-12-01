@@ -10,11 +10,14 @@
 
 #include <QBuffer>
 #include <QByteArray>
+#include <QCache>
 #include <QColor>
 #include <QFont>
 #include <QFontMetrics>
 #include <QTextLayout>
 #include <QTextOption>
+#include <QThread>
+#include <QThreadPool>
 #include <QHashFunctions>
 #include <QImage>
 #include <QPainter>
@@ -27,8 +30,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <deque>
+#include <future>
 #include <limits>
 #include <map>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -430,16 +436,83 @@ struct ExportCell {
     int columnSpan = 1;
 };
 
-[[nodiscard]] double textHeight(const QString& value, const QXlsx::Format& format,
-                                double widthPixels)
+struct MeasuredText {
+    QString text;
+    QFont font;
+    int width;
+    bool operator==(const MeasuredText&) const = default;
+    friend size_t qHash(const MeasuredText& key, size_t seed = 0) noexcept
+    {
+        return qHashMulti(seed, key.text, key.font, key.width);
+    }
+};
+
+class ExportWorkbook : public QXlsx::Document {
+public:
+    ExportWorkbook()
+    {
+        // Excel at 100% uses 96 DPI, independently of the desktop display.
+        device_.setDotsPerMeterX(3780);
+        device_.setDotsPerMeterY(3780);
+        encoders_.setMaxThreadCount(std::clamp(QThread::idealThreadCount(), 1, 4));
+    }
+    double textHeight(const QString& value, const QXlsx::Format& format, int widthPixels);
+    bool addDiagram(int row, const QImage& image);
+    bool finishDiagrams();
+
+private:
+    struct PendingDiagram {
+        QXlsx::Worksheet* sheet;
+        int row;
+        std::future<QByteArray> png;
+    };
+    bool writeNextDiagram();
+    QImage device_{1, 1, QImage::Format_ARGB32_Premultiplied};
+    QCache<MeasuredText, double> heights_{2048};
+    QThreadPool encoders_;
+    std::deque<PendingDiagram> diagrams_;
+};
+
+bool ExportWorkbook::addDiagram(int row, const QImage& image)
 {
-    // Measure at Excel's 100% scale, independently of the desktop DPI setting.
-    QImage device(1, 1, QImage::Format_ARGB32_Premultiplied);
-    device.setDotsPerMeterX(3780);
-    device.setDotsPerMeterY(3780);
+    auto* sheet = currentWorksheet();
+    if (encoders_.maxThreadCount() == 1)
+        return sheet->insertImage(row - 1, 2, row, worksheetColumnCount, image) != 0;
+    if (diagrams_.size() == static_cast<std::size_t>(encoders_.maxThreadCount()) && !writeNextDiagram())
+        return false;
+    // Workers encode independent pixels. Only the calling thread touches workbook objects.
+    auto encode = std::make_shared<std::packaged_task<QByteArray()>>([image] {
+        QByteArray data;
+        QBuffer buffer(&data);
+        if (!buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "PNG")) return QByteArray{};
+        return data;
+    });
+    diagrams_.push_back({sheet, row, encode->get_future()});
+    encoders_.start([encode] { (*encode)(); });
+    return true;
+}
+
+bool ExportWorkbook::writeNextDiagram()
+{
+    auto diagram = std::move(diagrams_.front());
+    diagrams_.pop_front();
+    return diagram.sheet->insertPng(diagram.row - 1, 2, diagram.row, worksheetColumnCount,
+                                    diagram.png.get()) != 0;
+}
+
+bool ExportWorkbook::finishDiagrams()
+{
+    while (!diagrams_.empty()) if (!writeNextDiagram()) return false;
+    return true;
+}
+
+double ExportWorkbook::textHeight(const QString& value, const QXlsx::Format& format, int widthPixels)
+{
     QFont font = format.font();
     font.setStyleStrategy(QFont::NoFontMerging);
-    const QFontMetricsF metrics(font, &device);
+    const MeasuredText key{value, font, widthPixels};
+    if (const auto* height = heights_.object(key)) return *height;
+    const QFontMetricsF metrics(font, &device_);
     QTextOption option;
     option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
     QString normalized = value;
@@ -451,7 +524,7 @@ struct ExportCell {
             height += std::ceil(metrics.lineSpacing()) + 2.0;
             continue;
         }
-        QTextLayout layout(paragraph, font, &device);
+        QTextLayout layout(paragraph, font, &device_);
         layout.setTextOption(option);
         layout.beginLayout();
         while (true) {
@@ -463,23 +536,26 @@ struct ExportCell {
         }
         layout.endLayout();
     }
-    return std::ceil((height + 8.0) * 72.0 / 96.0);
+    const double points = std::ceil((height + 8.0) * 72.0 / 96.0);
+    heights_.insert(key, new double(points), 1 + value.size() / 128);
+    return points;
 }
 
-void writeMeasuredRow(QXlsx::Document& document, int& row,
+void writeMeasuredRow(ExportWorkbook& document, int& row,
                       const std::vector<ExportCell>& cells, double minimumHeight = 24.0)
 {
     double height = minimumHeight;
     int column = 1;
     for (const auto& cell : cells) {
-        double widthPixels = 0.0;
+        int widthPixels = 0;
         for (int offset = 0; offset < cell.columnSpan; ++offset) {
             // QXlsx uses Calibri 11 for the workbook Normal style (7 px digit width).
             // Keep the five-pixel column padding as additional wrap tolerance.
-            widthPixels += std::floor(document.columnWidth(column + offset) * 7.0);
+            widthPixels += static_cast<int>(std::floor(document.columnWidth(column + offset) * 7.0));
         }
-        if (!cell.value.toString().isEmpty())
-            height = std::max(height, textHeight(cell.value.toString(), cell.format, widthPixels));
+        const QString value = cell.value.toString();
+        if (!value.isEmpty())
+            height = std::max(height, document.textHeight(value, cell.format, widthPixels));
         column += cell.columnSpan;
     }
     // Excel limits a physical row to 409.5 pt. Preserve oversized cells as a
@@ -505,13 +581,13 @@ void writeMeasuredRow(QXlsx::Document& document, int& row,
     row = lastRow;
 }
 
-void writeTitle(QXlsx::Document& document, int& row, const QString& title, int lastColumn,
+void writeTitle(ExportWorkbook& document, int& row, const QString& title, int lastColumn,
                 const WorkbookFormats& style)
 {
     writeMeasuredRow(document, row, {{title, style.title, lastColumn}}, 27.0);
 }
 
-void writeHeaders(QXlsx::Document& document, int& row, const QStringList& headers,
+void writeHeaders(ExportWorkbook& document, int& row, const QStringList& headers,
                   const WorkbookFormats& style)
 {
     std::vector<ExportCell> cells;
@@ -519,7 +595,7 @@ void writeHeaders(QXlsx::Document& document, int& row, const QStringList& header
     writeMeasuredRow(document, row, cells, 30.0);
 }
 
-void writeRow(QXlsx::Document& document, int& row, const std::vector<QVariant>& values,
+void writeRow(ExportWorkbook& document, int& row, const std::vector<QVariant>& values,
               const WorkbookFormats& style, const std::vector<int>& addressColumns = {},
               const QXlsx::Format* overrideFormat = nullptr, bool alternateRow = false,
               const QXlsx::Format* overrideAddressFormat = nullptr,
@@ -786,7 +862,7 @@ void configureColumns(QXlsx::Document& document, const std::vector<double>& widt
 }
 
 [[nodiscard]] bool writeOverviewSheet(
-    QXlsx::Document& document,
+    ExportWorkbook& document,
     const Workspace& workspace,
     const WorkbookFormats& style)
 {
@@ -1103,7 +1179,7 @@ void configureColumns(QXlsx::Document& document, const std::vector<double>& widt
     return image;
 }
 
-void writePageMetadata(QXlsx::Document& document, int& row, const AddressSpace& space,
+void writePageMetadata(ExportWorkbook& document, int& row, const AddressSpace& space,
                        const WorkbookFormats& style)
 {
     QXlsx::Format descriptionFormat = style.pageValue;
@@ -1128,7 +1204,7 @@ void countFieldNames(const std::vector<Field>& fields, FieldNameCounts& counts)
     }
 }
 
-[[nodiscard]] bool writeFieldRows(QXlsx::Document& document, int& row, const std::vector<Field>& fields,
+[[nodiscard]] bool writeFieldRows(ExportWorkbook& document, int& row, const std::vector<Field>& fields,
                     std::uint64_t parentLsb,
                     const std::optional<UnsignedValue>& registerReset,
                     std::uint64_t registerWidth,
@@ -1204,7 +1280,7 @@ void countFieldNames(const std::vector<Field>& fields, FieldNameCounts& counts)
     return true;
 }
 
-[[nodiscard]] bool writePageSheet(QXlsx::Document& document, const AddressSpace& space,
+[[nodiscard]] bool writePageSheet(ExportWorkbook& document, const AddressSpace& space,
                                   const WorkbookFormats& style, bool consecutiveEnums)
 {
     auto* worksheet = document.currentWorksheet();
@@ -1273,7 +1349,7 @@ void countFieldNames(const std::vector<Field>& fields, FieldNameCounts& counts)
             writeRow(document, row, std::vector<QVariant>(worksheetColumnCount), style, {},
                      &style.field, false, &style.fieldAddress);
             document.setRowHeight(row, static_cast<double>(diagram.height()) * 0.75);
-            if (worksheet->insertImage(row - 1, 2, row, worksheetColumnCount, diagram) == 0)
+            if (!document.addDiagram(row, diagram))
                 return false;
             ++row;
             if (!writeFieldRows(
@@ -1291,7 +1367,7 @@ void countFieldNames(const std::vector<Field>& fields, FieldNameCounts& counts)
     return true;
 }
 
-void writeEmptyWorkbook(QXlsx::Document& document, const WorkbookFormats& style)
+void writeEmptyWorkbook(ExportWorkbook& document, const WorkbookFormats& style)
 {
     auto* worksheet = document.currentWorksheet();
     if (worksheet != nullptr)
@@ -1318,7 +1394,7 @@ XlsxExportResult detail::renderReadOnlyWorkbook(const Workspace& workspace, bool
 {
     XlsxExportResult result;
     QHashSeed::setDeterministicGlobalSeed();
-    QXlsx::Document document;
+    ExportWorkbook document;
     const auto style = formats();
     const QString firstSheet = document.sheetNames().value(0);
     const QString overviewSheetName =
@@ -1376,6 +1452,10 @@ XlsxExportResult detail::renderReadOnlyWorkbook(const Workspace& workspace, bool
         }
     }
 
+    if (!document.finishDiagrams()) {
+        addDiagnostic(result.diagnostics, "Cannot write a register bitfield diagram.");
+        return result;
+    }
     document.selectSheet(overviewSheetName);
     document.setDocumentProperty(QStringLiteral("title"), text(workspace.name + " Register Map"));
     document.setDocumentProperty(

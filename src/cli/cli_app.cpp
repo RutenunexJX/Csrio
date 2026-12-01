@@ -948,7 +948,7 @@ collectDiffObjectStates(
         }
     }
     if (auto* metrics = CliMetrics::current(); metrics && result.open.workspace)
-        metrics->objectCount = inspectModel(*result.open.workspace).size();
+        metrics->objectCount = stableObjectCount(*result.open.workspace);
     return result;
 }
 
@@ -15336,12 +15336,12 @@ void addGenerationRecovery(
     response.diagnostics = std::move(opened.open.diagnostics);
     if (!opened.open.workspace) { response.exitCode = ExitCode::projectError; return response; }
     if (!enforceReadRevision(response,expected)) return response;
-    const auto model = inspectModel(*opened.open.workspace);
+    const auto model = inspectModel(*opened.open.workspace, SourceLocations::omit);
     for (const auto& target : targets) if (!model.contains(target)) {
         response.diagnostics.push_back(cliDiagnostic(objectNotFoundCode,"Reference target does not exist.",opened.path,target));
         response.exitCode = ExitCode::projectError; return response;
     }
-    const auto findings = referenceFindingsJson(findReferences(*opened.open.workspace,targets));
+    const auto findings = referenceFindingsJson(findReferences(model,targets));
     response.result = QJsonObject{{"references",findings},{"count",findings.size()},
         {"text_is_advisory",true},{"writes_performed",false}};
     response.ok = true;
@@ -15626,7 +15626,7 @@ void addGenerationRecovery(
         return response;
     }
 
-    const bool changed = formatChanged ||
+    const bool changed = formatChanged || !sameOrderedModel(candidate, *opened.open.workspace) ||
         workspaceJson(candidate) !=
         workspaceJson(
             *opened.open.workspace);

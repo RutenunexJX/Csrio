@@ -38,7 +38,7 @@ public:
         std::shared_ptr<const int> identity_;
         std::uint64_t revision_{};
         std::optional<Workspace> workspace_;
-        std::string state_;
+        bool changed_{false};
         std::vector<Diagnostic> diagnostics_;
     };
 
@@ -79,19 +79,18 @@ public:
     [[nodiscard]] bool undo();
     [[nodiscard]] bool redo();
     void markSaved();
+    void markSavedAs(const std::filesystem::path& path, const std::string& defaultName);
 
 private:
     struct HistoryEntry {
         Workspace workspace;
-        std::string compressedState;
         std::string description;
         std::size_t retainedBytes{};
     };
 
     std::optional<Workspace> workspace_;
     std::optional<Workspace> savedWorkspace_;
-    std::string workspaceState_;
-    std::string savedState_;
+    bool savedHasIdentityErrors_{false};
     bool dirty_{false};
     std::vector<Diagnostic> diagnostics_;
     std::vector<HistoryEntry> undo_;
@@ -118,9 +117,12 @@ private:
     [[nodiscard]] bool commitPreparedEdit(
         std::string description, PreparedEdit&& edit, std::uint64_t undoGroup);
     void resetState(Workspace workspace);
+    void restoreHistoryEntry(HistoryEntry entry);
+    void updateDirty();
     void revalidate();
 };
 
+[[nodiscard]] std::size_t stableObjectCount(const Workspace& workspace);
 [[nodiscard]] ObjectId makeStableObjectId(
     const Workspace& workspace,
     std::string_view prefix);

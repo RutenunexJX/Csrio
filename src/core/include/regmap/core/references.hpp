@@ -1,5 +1,5 @@
 #pragma once
-#include "regmap/core/model.hpp"
+#include "regmap/core/model_inspection.hpp"
 
 namespace regmap {
 struct ReferenceFinding {
@@ -13,6 +13,8 @@ struct ReferenceFinding {
 
 [[nodiscard]] std::vector<ReferenceFinding> findReferences(
     const Workspace& workspace, const std::vector<ObjectId>& targets);
+[[nodiscard]] std::vector<ReferenceFinding> findReferences(
+    const InspectedModel& model, const std::vector<ObjectId>& targets);
 [[nodiscard]] std::vector<ReferenceFinding> checkReferenceChanges(
     const Workspace& before, const Workspace& after);
 } // namespace regmap

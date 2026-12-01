@@ -27,6 +27,9 @@ endif()
 
 include(FetchContent)
 find_package(Git REQUIRED)
+file(GLOB regmap_qxlsx_patches "${CMAKE_CURRENT_LIST_DIR}/patches/qxlsx-*.patch")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_LIST_DIR}/ApplyQXlsxPatches.cmake" ${regmap_qxlsx_patches})
 set(QT_VERSION_MAJOR 6)
 FetchContent_Declare(
     QXlsx
@@ -40,17 +43,16 @@ FetchContent_Declare(
         -P "${CMAKE_CURRENT_LIST_DIR}/ApplyQXlsxPatches.cmake"
 )
 
-# A source override skips FetchContent's patch step.
-if(FETCHCONTENT_SOURCE_DIR_QXLSX)
-    execute_process(
-        COMMAND "${CMAKE_COMMAND}"
-            "-DGIT_EXECUTABLE=${GIT_EXECUTABLE}"
-            "-DSOURCE_DIR=${FETCHCONTENT_SOURCE_DIR_QXLSX}"
-            -P "${CMAKE_CURRENT_LIST_DIR}/ApplyQXlsxPatches.cmake"
-        COMMAND_ERROR_IS_FATAL ANY
-    )
-endif()
 FetchContent_MakeAvailable(QXlsx)
+# Source overrides and already-populated build trees can skip FetchContent's patch step.
+FetchContent_GetProperties(QXlsx SOURCE_DIR regmap_qxlsx_source)
+execute_process(
+    COMMAND "${CMAKE_COMMAND}"
+        "-DGIT_EXECUTABLE=${GIT_EXECUTABLE}"
+        "-DSOURCE_DIR=${regmap_qxlsx_source}"
+        -P "${CMAKE_CURRENT_LIST_DIR}/ApplyQXlsxPatches.cmake"
+    COMMAND_ERROR_IS_FATAL ANY
+)
 
 if(TARGET QXlsx::QXlsx)
     set(REGMAP_XLSX_TARGET QXlsx::QXlsx)

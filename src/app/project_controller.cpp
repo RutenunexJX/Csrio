@@ -285,8 +285,34 @@ ProjectController::ProjectController(QObject* parent)
         &ProjectController::writeRecoveryDraft);
 }
 
+bool ProjectController::beginUntitled(bool discardCurrentDraft)
+{
+    if (isDirty() && !discardCurrentDraft) return false;
+    finishPendingWorkbookSave();
+    resetProjectState(discardCurrentDraft);
+    regmap::Workspace draft;
+    draft.id = regmap::makeStableObjectId(draft, "workspace");
+    draft.name = "Untitled";
+    store_.reset(std::move(draft));
+    rebuildDiagnostics();
+    refreshWatchPaths();
+    emit projectChanged();
+    emit editStateChanged();
+    emit diagnosticsChanged();
+    emit generationChanged();
+    emit comparisonChanged();
+    emit syncStatusChanged(QStringLiteral("Click + in the register table or press Insert to add the first register"));
+    return true;
+}
+
 bool ProjectController::createProject(const QString& manifestPath, bool discardCurrentDraft)
 {
+    if (manifestPath.trimmed().isEmpty()) return false;
+    const bool bindDraft = isUntitled();
+    if (bindDraft && containsErrors(store_.diagnostics())) {
+        emit syncStatusChanged(QStringLiteral("Correct the draft's model validation errors before saving"));
+        return false;
+    }
     const std::filesystem::path path =
         std::filesystem::absolute(std::filesystem::path(manifestPath.toStdWString()))
             .lexically_normal();
@@ -297,16 +323,18 @@ bool ProjectController::createProject(const QString& manifestPath, bool discardC
     if (displayName.trimmed().isEmpty()) {
         displayName = QStringLiteral("Register Map");
     }
-    regmap::NewProject project =
-        regmap::makeDefaultProject(
-            path,
-            displayName.toUtf8()
-                .toStdString());
-    regmap::ProjectManifest& manifest =
-        project.manifest;
-    regmap::Workspace& workspace =
-        project.workspace;
+    const auto defaultName = displayName.toStdString();
+    auto project = regmap::makeDefaultProject(path, defaultName,
+        bindDraft ? std::optional(store_.workspace()->id) : std::nullopt);
+    auto& manifest = project.manifest;
+    auto& workspace = project.workspace;
 
+    if (bindDraft) {
+        workspace = *store_.workspace();
+        workspace.manifestPath = path;
+        if (workspace.name == store_.savedWorkspace()->name) workspace.name = defaultName;
+        manifest.workspaceName = workspace.name;
+    }
     const auto diagnostics = regmap::saveProjectFile(manifest, workspace);
     if (containsErrors(diagnostics)) {
         const auto firstError = std::ranges::find_if(
@@ -331,6 +359,14 @@ bool ProjectController::createProject(const QString& manifestPath, bool discardC
             QStringLiteral("Could not create %1%2; %3")
                 .arg(fromPath(path), detail, retainedState));
         return false;
+    }
+    if (bindDraft) {
+        manifestPath_ = path;
+        manifest_ = std::move(manifest);
+        store_.markSavedAs(path, defaultName);
+        lastAcceptedModelWasValid_ = true;
+        finishProjectSave();
+        return true;
     }
     openProject(fromPath(path), discardCurrentDraft);
     return manifestPath_ == path && manifest_.has_value() &&
@@ -925,17 +961,41 @@ bool ProjectController::adoptOpenedProject(const std::filesystem::path& requeste
         return false;
     }
 
-    recoveryDraftTimer_.stop();
-    if (discardCurrentDraft) discardRecoveryDraft();
-    recoveryFiles_.reset();
+    resetProjectState(discardCurrentDraft);
     recoveryOwner_ = recoveryOwner;
     if (loaded.workspace()) recoveryFiles_ = RecoveryFiles::claim(requestedPath, recoveryOwner_, &*loaded.workspace());
     manifestPath_ = requestedPath;
     recoveryBaseModified_ =
         QFileInfo(fromPath(requestedPath))
             .lastModified();
+    reloadImpl(false, &loaded);
+    return requestedWorkspaceId.has_value() && manifestPath_ == requestedPath &&
+        store_.workspace() != nullptr &&
+        store_.workspace()->id == *requestedWorkspaceId;
+}
+
+void ProjectController::resetProjectState(bool discardCurrentDraft)
+{
+    generationCancellation_.request_stop();
+    ++generationRequest_;
+    generationPending_ = false;
+    generatingLoadedSnapshot_ = false;
+    savedWorkbookJob_.clear();
+    stabilityTimer_.stop();
+    generatedFileRefreshTimer_.stop();
+    pendingFiles_.clear();
+    fileSnapshots_.clear();
+    stabilityAttempts_ = 0;
+    recoveryDraftTimer_.stop();
+    if (discardCurrentDraft) discardRecoveryDraft();
+    recoveryFiles_.reset();
+    recoveryOwner_.clear();
+    recoveryBaseModified_ = {};
+    manifestPath_.clear();
     manifest_.reset();
     store_ = regmap::WorkspaceStore {};
+    inspection_.clear();
+    inspectionRevision_.reset();
     currentDiffSnapshot_.reset();
     savedDiffSnapshot_.reset();
     recoveryBaseWorkspace_.reset();
@@ -962,10 +1022,6 @@ bool ProjectController::adoptOpenedProject(const std::filesystem::path& requeste
     acceptedManifestDigest_.clear();
     acceptedManifestDigestKnown_ =
         false;
-    reloadImpl(false, &loaded);
-    return requestedWorkspaceId.has_value() && manifestPath_ == requestedPath &&
-        store_.workspace() != nullptr &&
-        store_.workspace()->id == *requestedWorkspaceId;
 }
 
 QString ProjectController::adoptedRevision() const
@@ -977,6 +1033,7 @@ QString ProjectController::adoptedRevision() const
 
 QString ProjectController::diskRevision() const
 {
+    if (manifestPath_.empty()) return {};
     const QByteArray digest = fileDigest(manifestPath_);
     return digest.isEmpty() ? QString{}
         : QStringLiteral("sha256:") + QString::fromLatin1(digest.toHex());
@@ -1003,16 +1060,17 @@ QString ProjectController::adoptDiskRevision(const QString& expectedRevision,
         return fail("pending_conflict", QStringLiteral("Resolve the recovery draft in Workbench first."));
     if (expectedRevision.isEmpty() || diskRevision() != expectedRevision)
         return fail("revision_conflict", QStringLiteral("The disk revision does not match the expected revision."));
+    const auto targetExists = [id = selectedId.toStdString()](const regmap::Workspace& model) {
+        return id.empty() || model.id == id || regmap::findAddressSpace(model, id) ||
+               regmap::findRegisterBlock(model, id) || regmap::findRegister(model, id) ||
+               regmap::findField(model, id) || regmap::findEnumValue(model, id);
+    };
     // A clean saved model and its diagnostics already describe these exact bytes.
     // Keep both digest checks: the file may change while the stable ID is located.
     if (const auto* current = store_.workspace(); current && manifest_ &&
         adoptedRevision() == expectedRevision && !containsErrors(loadDiagnostics_) &&
         !containsErrors(store_.diagnostics())) {
-        const std::string id = selectedId.toStdString();
-        if (!id.empty() && current->id != id &&
-            !regmap::findAddressSpace(*current, id) && !regmap::findRegisterBlock(*current, id) &&
-            !regmap::findRegister(*current, id) && !regmap::findField(*current, id) &&
-            !regmap::findEnumValue(*current, id))
+        if (!targetExists(*current))
             return fail("object_not_found", QStringLiteral("The stable ID does not exist in the requested disk revision."));
         if (diskRevision() != expectedRevision)
             return fail("revision_conflict", QStringLiteral("The project changed while its snapshot was loading."));
@@ -1020,9 +1078,9 @@ QString ProjectController::adoptDiskRevision(const QString& expectedRevision,
     }
     auto loaded = regmap::loadProjectSnapshot(manifestPath_);
     if (!loaded.manifest() || !loaded.workspace() || containsErrors(loaded.loadDiagnostics()) ||
-        containsErrors(regmap::validateWorkspace(*loaded.workspace())))
+        containsErrors(loaded.modelDiagnostics()))
         return fail("invalid_project", QStringLiteral("The saved project cannot be adopted because it is invalid."));
-    if (!selectedId.isEmpty() && !regmap::ui::inspectWorkspace(*loaded.workspace()).contains(selectedId))
+    if (!targetExists(*loaded.workspace()))
         return fail("object_not_found", QStringLiteral("The stable ID does not exist in the requested disk revision."));
     if (QStringLiteral("sha256:") + QString::fromStdString(loaded.sourceSha256()) != expectedRevision ||
         diskRevision() != expectedRevision)
@@ -1128,6 +1186,8 @@ void ProjectController::reloadImpl(
     if (!lastAcceptedModelWasValid_) {
         manifest_ = loaded.manifest();
         store_ = regmap::WorkspaceStore {};
+        inspection_.clear();
+        inspectionRevision_.reset();
         currentDiffSnapshot_.reset();
         savedDiffSnapshot_.reset();
         emit projectChanged();
@@ -1258,15 +1318,6 @@ void ProjectController::persistProject()
             saveDiagnostics_, regmap::saveProjectFile(*manifest_, *store_.workspace(),
                 acceptedManifestDigestKnown_ ? acceptedManifestDigest_.toHex().toStdString() : std::string{}));
     }
-    if (!containsErrors(saveDiagnostics_)) {
-        acceptedManifestDigest_ =
-            fileDigest(manifestPath_);
-        acceptedManifestDigestKnown_ =
-            true;
-        setExternalProjectChangePending(
-            false);
-        clearExternalComparison();
-    }
     if (containsErrors(saveDiagnostics_)) {
         rebuildDiagnostics();
         refreshWatchPaths();
@@ -1276,6 +1327,15 @@ void ProjectController::persistProject()
     }
 
     store_.markSaved();
+    finishProjectSave();
+}
+
+void ProjectController::finishProjectSave()
+{
+    acceptedManifestDigest_ = fileDigest(manifestPath_);
+    acceptedManifestDigestKnown_ = true;
+    setExternalProjectChangePending(false);
+    clearExternalComparison();
     rebuildSavedChanges();
     recoveryBaseWorkspace_ =
         *store_.workspace();
@@ -1454,6 +1514,15 @@ void ProjectController::refreshWatchPaths()
     if (!added.isEmpty()) watcher_.addPaths(added);
 }
 
+const regmap::ui::WorkspaceInspection& ProjectController::currentInspection() const
+{
+    if (inspectionRevision_ != store_.revision()) {
+        inspection_ = workspace() ? regmap::ui::inspectWorkspace(*workspace()) : regmap::ui::WorkspaceInspection{};
+        inspectionRevision_ = store_.revision();
+    }
+    return inspection_;
+}
+
 const regmap::WorkspaceDiffSnapshot& ProjectController::currentDiffSnapshot()
 {
     if (!currentDiffSnapshot_ || currentDiffRevision_ != store_.revision()) {
@@ -1470,7 +1539,7 @@ void ProjectController::notifyModelEdited()
     if (!generatingLoadedSnapshot_) generationCancellation_.request_stop();
     rebuildSavedChanges();
     rebuildExternalChanges();
-    if (store_.dirty()) {
+    if (store_.dirty() && manifest_) {
         recoveryDraftTimer_.start();
     } else {
         recoveryDraftTimer_.stop();
@@ -1483,7 +1552,11 @@ void ProjectController::notifyModelEdited()
     emit generationChanged();
     emit editStateChanged();
     emit comparisonChanged();
-    if (!store_.dirty()) {
+    if (isUntitled()) {
+        emit syncStatusChanged(store_.dirty()
+            ? QStringLiteral("Unsaved draft · Ctrl+S to create the project")
+            : QStringLiteral("Untitled register map"));
+    } else if (!store_.dirty()) {
         if (containsErrors(generationDiagnostics_)) {
             emit syncStatusChanged(
                 QStringLiteral(

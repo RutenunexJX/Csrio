@@ -141,13 +141,18 @@ private slots:
         auto* add = window.findChild<QPushButton*>("hierarchyAddButton");
         auto* controller = window.findChild<ProjectController*>();
         QVERIFY(header && menus && search && doc && tree && add && controller);
-        QVERIFY(!doc->isVisible() && !add->isVisible());
+        QTRY_COMPARE(doc->text(), QString("Untitled"));
+        QVERIFY(add->isEnabled());
         QVERIFY(window.openProjectPath(path));
         QTRY_COMPARE(doc->text(), QString("test.regmap.yaml"));
         QCOMPARE(QFileInfo(doc->toolTip()), QFileInfo(path));
         QCOMPARE(window.findChildren<QMenuBar*>().size(), 1);
         const auto menuActions = menus->actions();
-        QCOMPARE(menuActions.size(), 4);
+        QStringList menuTitles;
+        for (const auto* action : menuActions) menuTitles << action->text();
+        QCOMPARE(menuTitles, QStringList({"Edit", "View", "Project"}));
+        auto* openButton = window.findChild<QToolButton*>("openProjectButton");
+        QVERIFY(openButton && openButton->menu() && openButton->menu()->title() == "Open Recent");
         for (auto* action : menuActions) {
             auto* menu = action->menu();
             QVERIFY(menu);

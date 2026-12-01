@@ -5,7 +5,7 @@
 #include <QItemSelectionModel>
 #include <QTableView>
 
-#include <cstddef>
+#include <algorithm>
 
 namespace regmap::ui {
 
@@ -50,13 +50,11 @@ std::vector<int> fullySelectedRows(const QTableView* view)
         view->selectionModel() == nullptr) {
         return rows;
     }
-    rows.reserve(
-        static_cast<std::size_t>(view->model()->rowCount()));
-    for (int row = 0; row < view->model()->rowCount(); ++row) {
-        if (view->selectionModel()->isRowSelected(row, {})) {
-            rows.push_back(row);
-        }
-    }
+    const auto selected = view->selectionModel()->selectedRows();
+    rows.reserve(static_cast<std::size_t>(selected.size()));
+    for (const auto& index : selected)
+        if (!index.parent().isValid()) rows.push_back(index.row());
+    std::ranges::sort(rows);
     return rows;
 }
 

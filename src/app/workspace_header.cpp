@@ -2,7 +2,6 @@
 #include "workbench_theme.hpp"
 
 #include <QEvent>
-#include <QFileInfo>
 #include <QHBoxLayout>
 #include <QIconEngine>
 #include <QLabel>
@@ -115,9 +114,10 @@ QSize WorkspaceHeader::sizeHint() const
     return {640, qMax(42, qMax(leading_->sizeHint().height(), search_->sizeHint().height()) + 8)};
 }
 
-void WorkspaceHeader::setDocument(const QString& path, bool modified)
+void WorkspaceHeader::setDocument(const QString& name, const QString& path, bool modified)
 {
-    filename_ = QFileInfo(path).fileName();
+    if (filename_ == name && modified_ == modified && document_->toolTip() == path) return;
+    filename_ = name;
     modified_ = modified;
     document_->setToolTip(path);
     document_->setAccessibleName(filename_ + (modified ? QStringLiteral(" *") : QString{}));

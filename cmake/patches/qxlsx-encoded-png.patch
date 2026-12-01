@@ -1,0 +1,63 @@
+diff --git a/QXlsx/header/xlsxworksheet.h b/QXlsx/header/xlsxworksheet.h
+--- a/QXlsx/header/xlsxworksheet.h
++++ b/QXlsx/header/xlsxworksheet.h
+@@ -140,6 +140,7 @@
+     bool getImage(int row, int column, QImage &img);
+     uint getImageCount();
+ 
++    int insertPng(int fromRow, int fromColumn, int toRow, int toColumn, const QByteArray &png);
+     Chart *insertChart(int row, int column, const QSize &size);
+ 
+     bool mergeCells(const CellRange &range, const Format &format = Format());
+diff --git a/QXlsx/header/xlsxdrawinganchor_p.h b/QXlsx/header/xlsxdrawinganchor_p.h
+--- a/QXlsx/header/xlsxdrawinganchor_p.h
++++ b/QXlsx/header/xlsxdrawinganchor_p.h
+@@ -46,6 +46,7 @@
+     virtual ~DrawingAnchor();
+ 
+     void setObjectPicture(const QImage &img);
++    void setObjectPicture(const QByteArray &png);
+     bool getObjectPicture(QImage &img);
+ 
+     void setObjectGraphicFrame(std::shared_ptr<QXlsx::Chart> chart);
+diff --git a/QXlsx/source/xlsxdrawinganchor.cpp b/QXlsx/source/xlsxdrawinganchor.cpp
+--- a/QXlsx/source/xlsxdrawinganchor.cpp
++++ b/QXlsx/source/xlsxdrawinganchor.cpp
+@@ -66,7 +66,11 @@
+     QBuffer buffer(&ba);
+     buffer.open(QIODevice::WriteOnly);
+     img.save(&buffer, "PNG");
+-
++    setObjectPicture(ba);
++}
++
++void DrawingAnchor::setObjectPicture(const QByteArray &ba)
++{
+     m_pictureFile =
+         std::make_shared<MediaFile>(ba, QStringLiteral("png"), QStringLiteral("image/png"));
+     m_drawing->workbook->addMediaFile(m_pictureFile);
+diff --git a/QXlsx/source/xlsxworksheet.cpp b/QXlsx/source/xlsxworksheet.cpp
+--- a/QXlsx/source/xlsxworksheet.cpp
++++ b/QXlsx/source/xlsxworksheet.cpp
+@@ -1260,6 +1260,21 @@
+         }
+     }
+     return false;
++}
++
++// Store an already encoded PNG in a two-cell anchor without decoding and encoding it again.
++int Worksheet::insertPng(int fromRow, int fromColumn, int toRow, int toColumn, const QByteArray &png)
++{
++    Q_D(Worksheet);
++    if (png.isEmpty() || fromRow < 0 || fromColumn < 0 || toRow <= fromRow || toColumn <= fromColumn)
++        return 0;
++    if (!d->drawing)
++        d->drawing = std::make_shared<Drawing>(this, F_NewFromScratch);
++    auto anchor = new DrawingTwoCellAnchor(d->drawing.get(), DrawingAnchor::Picture);
++    anchor->from = XlsxMarker(fromRow, fromColumn, 0, 0);
++    anchor->to = XlsxMarker(toRow, toColumn, 0, 0);
++    anchor->setObjectPicture(png);
++    return anchor->getm_id();
+ }
+ 
+ uint Worksheet::getImageCount()

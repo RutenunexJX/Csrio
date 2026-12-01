@@ -1,22 +1,17 @@
 #include "workspace_inspection.hpp"
-#include "regmap/core/three_way_merge.hpp"
-#include <QJsonArray>
-#include <QJsonDocument>
+#include "regmap/core/model_inspection.hpp"
 #include <QSet>
 
 namespace regmap::ui {
 WorkspaceInspection inspectWorkspace(const Workspace& workspace)
 {
-    const auto state = serializeWorkspaceState(workspace, false);
-    const auto objects = QJsonDocument::fromJson(QByteArray::fromStdString(state))
-                             .object().value("objects").toArray();
     WorkspaceInspection result;
-    for (const auto& value : objects) {
-        const auto object = value.toObject();
+    for (const auto& [id, object] : inspectModel(workspace, SourceLocations::omit)) {
         ObjectInspection entry;
-        entry.id = object.value("id").toString();
-        entry.kind = object.value("kind").toString();
-        entry.properties = object.value("properties").toObject();
+        entry.id = QString::fromStdString(id);
+        entry.kind = QString::fromLatin1(workspaceStateKindToken(object.kind));
+        for (const auto& [key, value] : object.properties)
+            entry.properties.insert(QString::fromStdString(key), QString::fromStdString(value));
         result.insert(entry.id, entry);
     }
     for (auto entry = result.begin(); entry != result.end(); ++entry) {

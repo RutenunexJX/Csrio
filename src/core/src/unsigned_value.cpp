@@ -3,9 +3,8 @@
 #include <algorithm>
 #include <bit>
 #include <cctype>
-#include <iomanip>
+#include <charconv>
 #include <limits>
-#include <sstream>
 
 namespace regmap {
 namespace {
@@ -85,6 +84,12 @@ std::optional<UnsignedValue> UnsignedValue::parse(std::string_view text)
             break;
         }
     }
+
+    if (text.empty()) return std::nullopt;
+    std::uint64_t small{};
+    const auto end = text.data() + text.size();
+    const auto parsed = std::from_chars(text.data(), end, small, static_cast<int>(base));
+    if (parsed.ec == std::errc{} && parsed.ptr == end) return UnsignedValue(small);
 
     UnsignedValue result;
     bool hasDigit = false;
@@ -207,15 +212,18 @@ std::string UnsignedValue::toHexString(bool includePrefix) const
         return includePrefix ? "0x0" : "0";
     }
 
-    std::ostringstream output;
-    if (includePrefix) {
-        output << "0x";
+    constexpr std::string_view digits = "0123456789ABCDEF";
+    const auto prefixLength = includePrefix ? 2U : 0U;
+    std::string output(prefixLength + (bitWidth() + 3) / 4, '0');
+    if (includePrefix) output[1] = 'x';
+    auto position = output.size();
+    for (auto word : words_) {
+        for (unsigned i = 0; i < bitsPerWord / 4 && position > prefixLength; ++i) {
+            output[--position] = digits[word & 0xfU];
+            word >>= 4;
+        }
     }
-    output << std::hex << std::uppercase << words_.back();
-    for (auto iterator = words_.rbegin() + 1; iterator != words_.rend(); ++iterator) {
-        output << std::setw(8) << std::setfill('0') << *iterator;
-    }
-    return output.str();
+    return output;
 }
 
 std::string UnsignedValue::toDecimalString() const

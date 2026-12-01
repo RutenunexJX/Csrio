@@ -102,6 +102,7 @@
 #include <functional>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <memory>
 #include <numeric>
 #include <optional>
@@ -512,11 +513,12 @@ parseTabularText(
 }
 
 [[nodiscard]] QString projectChooserDirectory(
-    const std::filesystem::path& manifestPath)
+    const std::filesystem::path& manifestPath, const QString& untitledDirectory)
 {
     if (!manifestPath.empty() && !manifestPath.parent_path().empty()) {
         return fromPath(manifestPath.parent_path());
     }
+    if (!untitledDirectory.isEmpty()) return untitledDirectory;
     return QStandardPaths::writableLocation(
         QStandardPaths::DocumentsLocation);
 }
@@ -938,7 +940,7 @@ struct TableCellReference {
     std::string objectId;
     std::string property;
 
-    bool operator==(const TableCellReference&) const = default;
+    auto operator<=>(const TableCellReference&) const = default;
 };
 
 struct TableSelectionSnapshot {
@@ -987,11 +989,11 @@ captureTableSelection(QTableView* view, int objectRole, int propertyRole)
     if (view == nullptr || view->selectionModel() == nullptr) {
         return snapshot;
     }
+    std::set<TableCellReference> seenCells;
     for (const QModelIndex& index : view->selectionModel()->selectedIndexes()) {
-        if (const auto reference = tableCellReference(index, objectRole, propertyRole);
-            reference &&
-            std::ranges::find(snapshot.selected, *reference) == snapshot.selected.end()) {
-            snapshot.selected.push_back(*reference);
+        if (auto reference = tableCellReference(index, objectRole, propertyRole);
+            reference && seenCells.insert(*reference).second) {
+            snapshot.selected.push_back(std::move(*reference));
         }
     }
     for (const int row :
@@ -1215,7 +1217,10 @@ void restoreTableSelection(QTableView* view, const TableSelectionSnapshot& snaps
     }
     QModelIndex first;
     QModelIndex current;
-    view->selectionModel()->clearSelection();
+    QItemSelection restored;
+    std::map<std::string, std::set<std::string>> selectedProperties;
+    for (const auto& cell : snapshot.selected) selectedProperties[cell.objectId].insert(cell.property);
+    const std::set<std::string> completeRows(snapshot.completeRows.begin(), snapshot.completeRows.end());
     for (int row = 0; row < view->model()->rowCount(); ++row) {
         const std::string rowObjectId =
             view->model()
@@ -1224,26 +1229,20 @@ void restoreTableSelection(QTableView* view, const TableSelectionSnapshot& snaps
                 .toString()
                 .toUtf8()
                 .toStdString();
-        if (std::ranges::find(
-                snapshot.completeRows,
-                rowObjectId) !=
-            snapshot.completeRows.end()) {
-            view->selectionModel()->select(
-                QItemSelection(
-                    view->model()->index(row, 0),
-                    view->model()->index(
-                        row,
-                        view->model()->columnCount() - 1)),
-                QItemSelectionModel::Select);
+        const bool complete = completeRows.contains(rowObjectId);
+        if (complete) {
+            restored.select(view->model()->index(row, 0),
+                            view->model()->index(row, view->model()->columnCount() - 1));
         }
+        const auto found = selectedProperties.find(rowObjectId);
+        if (found == selectedProperties.end()) continue;
         for (int column = 0; column < view->model()->columnCount(); ++column) {
             const QModelIndex index = view->model()->index(row, column);
             const auto reference = tableCellReference(index, objectRole, propertyRole);
-            if (!reference ||
-                std::ranges::find(snapshot.selected, *reference) == snapshot.selected.end()) {
+            if (!reference || reference->objectId != rowObjectId || !found->second.contains(reference->property)) {
                 continue;
             }
-            view->selectionModel()->select(index, QItemSelectionModel::Select);
+            if (!complete) restored.select(index, index);
             if (!first.isValid()) {
                 first = index;
             }
@@ -1252,6 +1251,7 @@ void restoreTableSelection(QTableView* view, const TableSelectionSnapshot& snaps
             }
         }
     }
+    view->selectionModel()->select(restored, QItemSelectionModel::ClearAndSelect);
     const QModelIndex restoredCurrent = current.isValid() ? current : first;
     if (restoredCurrent.isValid()) {
         view->selectionModel()->setCurrentIndex(
@@ -4398,6 +4398,7 @@ MainWindow::MainWindow(QWidget* parent, bool deskGridManaged)
     , controller_(this)
     , deskGridManaged_(deskGridManaged)
 {
+    if (!deskGridManaged_) controller_.beginUntitled();
     setStatusBar(WorkbenchControls::statusBar(this));
     buildUi();
     buildActions();
@@ -4412,14 +4413,18 @@ MainWindow::MainWindow(QWidget* parent, bool deskGridManaged)
     ensureSafeSplitterSizes();
     refreshProject();
     statusBar()->setSizeGripEnabled(false);
-    statusBar()->showMessage(QStringLiteral("Open a .regmap.yaml project to begin"));
+    if (controller_.isUntitled()) {
+        QTimer::singleShot(0, this, [this] {
+            if (controller_.isUntitled() && !QApplication::activeModalWidget()) registerView_->setFocus();
+        });
+        statusBar()->showMessage(QStringLiteral("Click + in the register table or press Insert to add the first register"));
+    }
     setAcceptDrops(!deskGridManaged_);
     if (deskGridManaged_) {
         newProjectAction_->setEnabled(false);
         openProjectAction_->setEnabled(false);
         recentProjectsMenu_->setEnabled(false);
     }
-    setWindowTitle(QStringLiteral("Csrio"));
 }
 
 void MainWindow::buildUi()
@@ -5653,43 +5658,21 @@ void MainWindow::buildActions()
 {
     newProjectAction_ = new QAction(QStringLiteral("New Project..."), this);
     newProjectAction_->setObjectName(QStringLiteral("newProjectAction"));
+    newProjectAction_->setIcon(workspaceIcon(WorkspaceGlyph::newProject));
     newProjectAction_->setShortcut(QKeySequence::New);
     connect(newProjectAction_, &QAction::triggered, this, [this] {
-        if (!commitActiveEditor()) {
-            return;
+        if (controller_.isUntitled()) {
+            createProjectFromDialog();
+        } else if (confirmProjectReplacement()) {
+            untitledDirectory_ = projectChooserDirectory(controller_.manifestPath(), untitledDirectory_);
+            finalizeProjectReplacement(controller_.beginUntitled(discardRecoveryAfterReplacement_));
+            registerView_->setFocus();
         }
-        QString path =
-            QFileDialog::getSaveFileName(
-                this, QStringLiteral("Create register-map project"),
-                projectChooserDirectory(controller_.manifestPath()),
-                QStringLiteral(
-                    "Register Map Project (*.regmap.yaml)"));
-        if (path.isEmpty()) {
-            return;
-        }
-        if (!path.endsWith(QStringLiteral(".regmap.yaml"), Qt::CaseInsensitive)) {
-            path += QStringLiteral(".regmap.yaml");
-        }
-        if (!confirmProjectReplacement()) {
-            return;
-        }
-        if (!controller_.createProject(path, discardRecoveryAfterReplacement_)) {
-            finalizeProjectReplacement(false);
-            const QString detail = statusBar()->currentMessage().isEmpty()
-                ? QStringLiteral(
-                      "The register-map project could not be created.")
-                : statusBar()->currentMessage();
-            QMessageBox::critical(this, QStringLiteral("Create Project"),
-                                  detail);
-            return;
-        }
-        finalizeProjectReplacement(true);
-        promptRecoveryDraft();
-        rememberRecentProject(fromPath(controller_.manifestPath()));
     });
 
     openProjectAction_ = new QAction(QStringLiteral("Open Project…"), this);
     openProjectAction_->setObjectName(QStringLiteral("openProjectAction"));
+    openProjectAction_->setIcon(workspaceIcon(WorkspaceGlyph::folder));
     openProjectAction_->setShortcut(QKeySequence::Open);
     connect(openProjectAction_, &QAction::triggered, this, [this] {
         if (!commitActiveEditor()) {
@@ -5697,7 +5680,7 @@ void MainWindow::buildActions()
         }
         const QString path = QFileDialog::getOpenFileName(
             this, QStringLiteral("Open register-map project"),
-            projectChooserDirectory(controller_.manifestPath()),
+            projectChooserDirectory(controller_.manifestPath(), untitledDirectory_),
             QStringLiteral("Register Map Project (*.regmap.yaml *.yaml *.yml);;All "
                            "Files (*)"));
         if (!path.isEmpty()) {
@@ -5719,12 +5702,7 @@ void MainWindow::buildActions()
     saveAction_->setObjectName(QStringLiteral("saveSyncAction"));
     saveAction_->setShortcut(QKeySequence::Save);
     saveAction_->setEnabled(false);
-    connect(saveAction_, &QAction::triggered, this, [this] {
-        if (!commitActiveEditor()) {
-            return;
-        }
-        controller_.save();
-    });
+    connect(saveAction_, &QAction::triggered, this, &MainWindow::saveCurrentProject);
 
     openXlsxAction_ =
         new QAction(
@@ -6219,9 +6197,10 @@ void MainWindow::buildActions()
 
     appMenus_ = WorkbenchControls::menuBar(this);
     appMenus_->setObjectName(QStringLiteral("workspaceMenus"));
-    QMenu* fileMenu = WorkbenchControls::addMenu(appMenus_, QStringLiteral("File"));
     addAction(newProjectAction_);
     addAction(openProjectAction_);
+    addAction(reloadAction_);
+    addAction(exitAction);
     auto* workspacePane = hierarchyView_->parentWidget();
     auto* footer = new QWidget(workspacePane);
     footer->setObjectName(QStringLiteral("workspaceProjectActions"));
@@ -6234,7 +6213,14 @@ void MainWindow::buildActions()
         button->setObjectName(action == newProjectAction_ ? QStringLiteral("newProjectButton")
                                                          : QStringLiteral("openProjectButton"));
         button->setDefaultAction(action);
-        button->setIcon(workspaceIcon(action == newProjectAction_ ? WorkspaceGlyph::newProject : WorkspaceGlyph::folder));
+        if (action == openProjectAction_) {
+            recentProjectsMenu_ = WorkbenchControls::menu(button);
+            recentProjectsMenu_->setTitle(QStringLiteral("Open Recent"));
+            recentProjectsMenu_->setObjectName(QStringLiteral("recentProjectsMenu"));
+            button->setMenu(recentProjectsMenu_);
+            button->setPopupMode(QToolButton::MenuButtonPopup);
+            rebuildRecentProjectsMenu();
+        }
         button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
         button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
         button->setProperty("requiresEditorCommit", true);
@@ -6246,18 +6232,6 @@ void MainWindow::buildActions()
     for (int i = 0; i < projectButtons->count(); ++i)
         projectButtons->itemAt(i)->widget()->setMinimumWidth(projectButtonWidth);
     static_cast<QVBoxLayout*>(workspacePane->layout())->addWidget(footer);
-    recentProjectsMenu_ =
-        WorkbenchControls::addMenu(fileMenu, QStringLiteral("Open Recent"));
-    recentProjectsMenu_->setObjectName(
-        QStringLiteral("recentProjectsMenu"));
-    rebuildRecentProjectsMenu();
-    fileMenu->addSeparator();
-    fileMenu->addAction(saveAction_);
-    fileMenu->addAction(
-        openXlsxAction_);
-    fileMenu->addAction(reloadAction_);
-    fileMenu->addSeparator();
-    fileMenu->addAction(exitAction);
     QMenu* editMenu = WorkbenchControls::addMenu(appMenus_, QStringLiteral("Edit"));
     editMenu->addAction(undoAction_);
     editMenu->addAction(redoAction_);
@@ -6354,7 +6328,9 @@ void MainWindow::buildActions()
         });
 
     QMenu* projectMenu = WorkbenchControls::addMenu(appMenus_, QStringLiteral("Project"));
+    projectMenu->addAction(saveAction_);
     projectMenu->addAction(generateAction_);
+    projectMenu->addAction(openXlsxAction_);
     projectMenu->addAction(openSourceAction_);
 
     activeContextLabel_ =
@@ -6776,7 +6752,7 @@ void MainWindow::connectSignals()
     });
     connect(&controller_, &ProjectController::diagnosticsChanged, this, [this] {
         synchronizeDerivedRefreshContext();
-        generateAction_->setEnabled(controller_.workspace() != nullptr && !controller_.hasProjectErrors());
+        generateAction_->setEnabled(controller_.manifest() && controller_.workspace() && !controller_.hasProjectErrors());
         rebuildInlineDiagnosticIndex();
         requestDerivedRefresh(true, false);
     });
@@ -8718,6 +8694,41 @@ MainWindow::UnsavedChoice MainWindow::promptUnsavedChanges(bool closing)
     return UnsavedChoice::cancel;
 }
 
+bool MainWindow::createProjectFromDialog()
+{
+    if (deskGridManaged_ || !commitActiveEditor()) return false;
+    QFileDialog dialog(this, QStringLiteral("Create register-map project"),
+                       projectChooserDirectory(controller_.manifestPath(), untitledDirectory_),
+                       QStringLiteral("Register Map Project (*.regmap.yaml)"));
+    dialog.setAcceptMode(QFileDialog::AcceptSave);
+    dialog.setDefaultSuffix(QStringLiteral("regmap.yaml"));
+    if (dialog.exec() != QDialog::Accepted || dialog.selectedFiles().isEmpty()) return false;
+    QString path = dialog.selectedFiles().front();
+    if (!path.endsWith(QStringLiteral(".regmap.yaml"), Qt::CaseInsensitive)) {
+        path += QStringLiteral(".regmap.yaml");
+        if (QFileInfo::exists(path) && QMessageBox::question(this, QStringLiteral("Replace Project"),
+                QStringLiteral("Replace the existing project at %1?").arg(QDir::toNativeSeparators(path)),
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return false;
+    }
+    const bool created = controller_.createProject(path, discardRecoveryAfterReplacement_);
+    finalizeProjectReplacement(created);
+    if (!created) {
+        QMessageBox::critical(this, QStringLiteral("Create Project"), statusBar()->currentMessage());
+        return false;
+    }
+    promptRecoveryDraft();
+    rememberRecentProject(fromPath(controller_.manifestPath()));
+    return true;
+}
+
+bool MainWindow::saveCurrentProject()
+{
+    if (controller_.isUntitled()) return createProjectFromDialog();
+    if (!commitActiveEditor() || !controller_.manifest()) return false;
+    controller_.save();
+    return !controller_.isDirty();
+}
+
 bool MainWindow::confirmProjectReplacement()
 {
     if (deskGridManaged_) return false;
@@ -8740,9 +8751,9 @@ bool MainWindow::confirmProjectReplacement()
         return false;
     }
     if (choice == UnsavedChoice::save) {
-        controller_.save();
+        if (!saveCurrentProject()) return false;
         controller_.finishPendingWorkbookSave();
-        return !controller_.isDirty();
+        return true;
     }
 
     discardRecoveryAfterReplacement_ = true;
@@ -9174,8 +9185,8 @@ QJsonObject MainWindow::guiSession(const QJsonObject& parameters)
             {QStringLiteral("selected_id"), selectedId},
             {QStringLiteral("writes_performed"), false},
             {QStringLiteral("write_scope"), QStringLiteral("project_and_outputs")}};
-        if (const auto* workspace = controller_.workspace()) {
-            const auto objects = regmap::ui::inspectWorkspace(*workspace);
+        if (!selectedId.isEmpty() && controller_.workspace()) {
+            const auto& objects = controller_.currentInspection();
             const auto object = objects.constFind(selectedId);
             if (object != objects.cend())
                 result.insert(QStringLiteral("object"), QJsonObject{
@@ -9603,7 +9614,7 @@ bool MainWindow::refreshIncrementalEdit()
             refreshSearchCompletion();
         }
     }
-    setWindowModified(controller_.isDirty());
+    updateDocumentTitle();
     updateOutputStatus();
     updateBottomPanelVisibility();
     return true;
@@ -9627,8 +9638,10 @@ void MainWindow::refreshProject()
     ++fullTableRefreshCount_;
     setProperty("fullTableRefreshCount",
                 QVariant::fromValue<qulonglong>(fullTableRefreshCount_));
-    if (manifestPath != displayedManifestPath_) {
-        displayedManifestPath_ = manifestPath;
+    const auto* navigationWorkspace = controller_.workspace();
+    const bool firstSaveOfDraft = displayedManifestPath_.empty() && !manifestPath.empty()
+        && navigationWorkspace && navigationWorkspace->id == navigationWorkspaceId_;
+    if (manifestPath != displayedManifestPath_ && !firstSaveOfDraft) {
         selectedAddressId_.clear();
         selectedBlockId_.clear();
         selectedRegisterId_.clear();
@@ -9653,7 +9666,8 @@ void MainWindow::refreshProject()
         navigationWorkspaceId_.clear();
         activeNavigationObjectId_.clear();
     }
-    const auto* navigationWorkspace = controller_.workspace();
+    displayedManifestPath_ = manifestPath;
+    if (firstSaveOfDraft) saveNavigationState();
     const std::string nextNavigationWorkspaceId =
         navigationWorkspace == nullptr ? std::string{} : navigationWorkspace->id;
     if (nextNavigationWorkspaceId != navigationWorkspaceId_) {
@@ -9742,29 +9756,34 @@ void MainWindow::refreshProject()
         }
     }
     reloadAction_->setEnabled(!controller_.manifestPath().empty());
-    generateAction_->setEnabled(controller_.workspace() != nullptr &&
+    generateAction_->setEnabled(controller_.manifest() && controller_.workspace() &&
                                 !controller_.hasProjectErrors());
     updateEditActions();
 
+    updateDocumentTitle();
+    updateOutputStatus();
+    updateBottomPanelVisibility();
+}
+
+void MainWindow::updateDocumentTitle()
+{
     if (const auto* workspace = controller_.workspace()) {
         const QString manifestPath =
             fromPath(controller_.manifestPath());
-        workspaceHeader_->setDocument(manifestPath, controller_.isDirty());
+        const QString name = fromUtf8(workspace->name);
+        workspaceHeader_->setDocument(controller_.isUntitled() ? name : QFileInfo(manifestPath).fileName(),
+                                      manifestPath, controller_.isDirty());
         setWindowFilePath(manifestPath);
+        setWindowTitle(controller_.isUntitled() ? name + QStringLiteral("[*] — Csrio")
+                       : name + QStringLiteral("[*] — ") + compactProjectIdentity(controller_.manifestPath())
+                             + QStringLiteral(" — Csrio"));
         setWindowModified(controller_.isDirty());
-        setWindowTitle(fromUtf8(workspace->name) +
-                       QStringLiteral("[*] — ") +
-                       compactProjectIdentity(
-                           controller_.manifestPath()) +
-                       QStringLiteral(" — Csrio"));
     } else {
-        workspaceHeader_->setDocument({}, false);
+        workspaceHeader_->setDocument({}, {}, false);
         setWindowFilePath(QString{});
         setWindowModified(false);
         setWindowTitle(QStringLiteral("Csrio"));
     }
-    updateOutputStatus();
-    updateBottomPanelVisibility();
 }
 
 void MainWindow::updateContextBar()
@@ -11665,7 +11684,7 @@ void MainWindow::refreshDiagnostics()
                   .arg(diagnostics.size())
             : QStringLiteral("Problems (%1)")
                   .arg(diagnostics.size()));
-    generateAction_->setEnabled(controller_.workspace() != nullptr &&
+    generateAction_->setEnabled(controller_.manifest() && controller_.workspace() &&
                                 !controller_.hasProjectErrors());
     if (errorCount > 0) {
         const bool onlyOutputErrors =
@@ -12700,10 +12719,8 @@ void MainWindow::showGeneratedContextMenu(
             controller_.artifacts().size()) {
         return;
     }
-    const auto& artifact =
-        controller_.artifacts()[
-            static_cast<std::size_t>(
-                artifactIndex)];
+    // Workbook generation can replace both the artifact vector and table rows during exec().
+    const auto artifactPath = controller_.artifacts()[static_cast<std::size_t>(artifactIndex)].path;
     const std::unique_ptr<QMenu> ownedMenu(WorkbenchControls::menu(this));
     QMenu& menu = *ownedMenu;
     menu.setObjectName(
@@ -12715,8 +12732,7 @@ void MainWindow::showGeneratedContextMenu(
     open->setObjectName(
         QStringLiteral(
             "openGeneratedFileAction"));
-    const QFileInfo artifactInformation(
-        fromPath(artifact.path));
+    const QFileInfo artifactInformation(fromPath(artifactPath));
     open->setEnabled(
         artifactInformation.isFile());
     if (!open->isEnabled()) {
@@ -12755,13 +12771,14 @@ void MainWindow::showGeneratedContextMenu(
         generatedView_;
     updateEditActions();
     if (chosen == open) {
-        activateGeneratedIndex(index);
+        const auto rows = generatedModel_->findItems(fromPath(artifactPath), Qt::MatchExactly, 1);
+        if (!rows.empty()) activateGeneratedIndex(rows.front()->index());
         return;
     }
     if (chosen == copyPath) {
         const QString path =
             QDir::toNativeSeparators(
-                fromPath(artifact.path));
+                fromPath(artifactPath));
         QApplication::clipboard()->setText(
             path);
         statusBar()->showMessage(
@@ -12772,7 +12789,7 @@ void MainWindow::showGeneratedContextMenu(
     }
     if (chosen == openFolder) {
         const auto directory =
-            artifact.path.parent_path();
+            artifactPath.parent_path();
         if (directory.empty() ||
             !SourceNavigation::openFile(
                 directory)) {
@@ -13045,6 +13062,8 @@ void MainWindow::updateOutputStatus(const QString& message)
 
     if (workspace == nullptr) {
         // Keep the no-project state.
+    } else if (controller_.isUntitled()) {
+        text = controller_.isDirty() ? QStringLiteral("Unsaved draft") : QStringLiteral("Untitled register map");
     } else if (
         controller_.
             hasExternalProjectChange()) {
@@ -13123,8 +13142,6 @@ void MainWindow::updateOutputStatus(const QString& message)
 void MainWindow::updateRecoveryPresentation(
     const QString& message)
 {
-    if (recoveryDraftAction_)
-        recoveryDraftAction_->setEnabled(controller_.workspace() != nullptr);
     if (recoveryStateLabel_ == nullptr) {
         return;
     }
@@ -13137,7 +13154,7 @@ void MainWindow::updateRecoveryPresentation(
         recoveryStateLabel_->setVisible(true);
         return;
     }
-    if (controller_.workspace() == nullptr ||
+    if (controller_.manifest() == nullptr || controller_.workspace() == nullptr ||
         !controller_.isDirty()) {
         recoveryStateLabel_->clear();
         recoveryStateLabel_->setToolTip({});
@@ -24692,10 +24709,10 @@ void MainWindow::pasteSelection()
 
     const QModelIndex previousCurrent = view->currentIndex();
     QModelIndex restoredCurrent;
-    view->selectionModel()->clearSelection();
+    QItemSelection pastedSelection;
     for (const auto& target : targets) {
         const QModelIndex index = view->model()->index(target.row, target.column);
-        view->selectionModel()->select(index, QItemSelectionModel::Select);
+        pastedSelection.select(index, index);
         if (target.row == previousCurrent.row() &&
             target.column == previousCurrent.column()) {
             restoredCurrent = index;
@@ -24704,6 +24721,7 @@ void MainWindow::pasteSelection()
     if (!restoredCurrent.isValid()) {
         restoredCurrent = view->model()->index(targets.front().row, targets.front().column);
     }
+    view->selectionModel()->select(pastedSelection, QItemSelectionModel::ClearAndSelect);
     view->selectionModel()->setCurrentIndex(
         restoredCurrent, QItemSelectionModel::NoUpdate);
 
@@ -25222,6 +25240,7 @@ void MainWindow::loadNavigationState()
 {
     favoriteObjectIds_.clear();
     recentObjectIds_.clear();
+    if (controller_.isUntitled()) return;
     const auto* workspace = controller_.workspace();
     const std::string workspaceId =
         workspace == nullptr ? navigationWorkspaceId_ : workspace->id;
@@ -25251,6 +25270,7 @@ void MainWindow::loadNavigationState()
 
 void MainWindow::saveNavigationState() const
 {
+    if (controller_.isUntitled()) return;
     const auto* workspace = controller_.workspace();
     const std::string workspaceId =
         workspace == nullptr ? navigationWorkspaceId_ : workspace->id;
@@ -25694,6 +25714,9 @@ void MainWindow::updateEditActions()
                : 0U)
         : copiedFields_.size();
     saveAction_->setEnabled(hasWorkspace);
+    newProjectAction_->setToolTip(controller_.isUntitled()
+        ? QStringLiteral("Choose a project file for this register map")
+        : QStringLiteral("Start an untitled register map"));
     saveAction_->setToolTip(
         controller_.hasExternalProjectChange()
             ? QStringLiteral(
@@ -26896,12 +26919,11 @@ void MainWindow::closeEvent(QCloseEvent* event)
         return;
     }
     if (choice == UnsavedChoice::save) {
-        controller_.save();
-        controller_.finishPendingWorkbookSave();
-        if (controller_.isDirty()) {
+        if (!saveCurrentProject()) {
             event->ignore();
             return;
         }
+        controller_.finishPendingWorkbookSave();
     } else {
         controller_.discardRecoveryDraft();
     }

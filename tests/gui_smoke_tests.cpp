@@ -150,6 +150,10 @@ private slots:
     void boundsInvalidPersistedSplitterState();
     void parsesStartupProjectArguments();
     void startsWithCleanNoProjectState();
+    void sessionInspectionTracksEditsAndProjectReplacement();
+    void editsRegistersBeforeCreatingProject_data();
+    void editsRegistersBeforeCreatingProject();
+    void protectsUntitledDuringReplacementAndClose();
     void createsWorkbenchFirstProject();
     void createsAndReopensProjectUnderUnicodePath();
     void opensDroppedProjectSafely();
@@ -929,7 +933,7 @@ private:
 bool invokeTableContextAction(MainWindow& window,
                               QTableView* table, int row,
                               const QString& actionObjectName,
-                              QString& failure)
+                              QString& failure, const std::function<void()>& whileMenuOpen = {})
 {
     if (table == nullptr || row < 0 ||
         row >= table->model()->rowCount()) {
@@ -958,6 +962,7 @@ bool invokeTableContextAction(MainWindow& window,
             }
             return;
         }
+        if (whileMenuOpen) whileMenuOpen();
         triggered = true;
         QTest::mouseClick(
             menu, Qt::LeftButton, Qt::NoModifier,
@@ -1745,6 +1750,24 @@ void GuiSmokeTests::parsesStartupProjectArguments()
 #endif
 }
 
+void GuiSmokeTests::sessionInspectionTracksEditsAndProjectReplacement()
+{
+    ProjectController controller;
+    QVERIFY(controller.beginUntitled());
+    const auto firstId = QString::fromStdString(controller.workspace()->id);
+    const auto firstRevision = controller.modelRevision();
+    const auto original = controller.currentInspection().value(firstId).properties.value("name");
+    QVERIFY(original.isString());
+    QVERIFY(controller.editWorkspace("Rename", [](regmap::Workspace& model) { model.name = "Renamed"; }));
+    QCOMPARE(controller.currentInspection().value(firstId).properties.value("name").toString(), QStringLiteral("Renamed"));
+    controller.undo();
+    QCOMPARE(controller.currentInspection().value(firstId).properties.value("name"), original);
+    QVERIFY(controller.beginUntitled(true));
+    QCOMPARE(controller.modelRevision(), firstRevision);
+    QVERIFY(!controller.currentInspection().contains(firstId));
+    QVERIFY(controller.currentInspection().contains(QString::fromStdString(controller.workspace()->id)));
+}
+
 void GuiSmokeTests::startsWithCleanNoProjectState()
 {
     SettingsScope settingsScope(
@@ -1795,19 +1818,23 @@ void GuiSmokeTests::startsWithCleanNoProjectState()
     QVERIFY(blockBase != nullptr);
     QVERIFY(save != nullptr);
 
-    QCOMPARE(hierarchy->model()->rowCount(), 0);
-    QCOMPARE(registers->model()->rowCount(), 0);
+    auto* project = window.findChild<ProjectController*>();
+    QVERIFY(project && project->isUntitled() && !project->isDirty());
+    QVERIFY(project->artifacts().empty() && project->adoptedRevision().isEmpty());
+    QCOMPARE(hierarchy->model()->rowCount(), 1);
+    QCOMPARE(registers->model()->rowCount(), 1);
+    QCOMPARE(registers->model()->index(0, 0).data().toString(), QStringLiteral("+"));
     QCOMPARE(fields->model()->rowCount(), 0);
     QCOMPARE(enums->model()->rowCount(), 0);
     QVERIFY(!fieldPanel->isVisible());
     QVERIFY(!results->isVisible());
-    QVERIFY(!hierarchyAdd->isEnabled());
+    QVERIFY(hierarchyAdd->isEnabled());
     QVERIFY(!pageBase->isEnabled());
     QVERIFY(!blockBase->isEnabled());
-    QVERIFY(!save->isEnabled());
+    QVERIFY(save->isEnabled());
     QVERIFY(!window.findChild<QWidget*>(QStringLiteral("registerEmptyState")));
     QVERIFY(window.statusBar()->currentMessage().contains(
-        QStringLiteral("Open a .regmap.yaml project")));
+        QStringLiteral("first register")));
 
     auto* newProject = window.findChild<QAction*>(QStringLiteral("newProjectAction"));
     auto* openProject = window.findChild<QAction*>(QStringLiteral("openProjectAction"));
@@ -1854,6 +1881,184 @@ void GuiSmokeTests::startsWithCleanNoProjectState()
                 QStringLiteral("empty-%1x%2.png").arg(size.width()).arg(size.height()))));
         }
     }
+}
+
+void GuiSmokeTests::editsRegistersBeforeCreatingProject_data()
+{
+    QTest::addColumn<bool>("saveByShortcut");
+    QTest::newRow("Ctrl+S") << true;
+    QTest::newRow("New Project button") << false;
+}
+
+void GuiSmokeTests::editsRegistersBeforeCreatingProject()
+{
+    QFETCH(bool, saveByShortcut);
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, true);
+    SettingsScope settingsScope(QStringLiteral("EditBeforeCreate"));
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    MainWindow window;
+    window.show();
+    window.activateWindow();
+    auto* controller = window.findChild<ProjectController*>();
+    auto* registers = window.findChild<QTableView*>("registerView");
+    auto* fields = window.findChild<QTableView*>("fieldView");
+    auto* create = window.findChild<QToolButton*>("newProjectButton");
+    QVERIFY(controller && registers && fields && create);
+    const auto workspaceId = controller->workspace()->id;
+    const auto plus = registers->model()->index(0, 0);
+    QTest::mouseClick(registers->viewport(), Qt::LeftButton, {}, registers->visualRect(plus).center());
+    QTRY_VERIFY(registers->findChild<QLineEdit*>() && registers->findChild<QLineEdit*>()->isVisible());
+    auto* name = registers->findChild<QLineEdit*>();
+    name->selectAll();
+    QTest::keyClicks(name, "CTRL");
+    QTest::keyClick(name, Qt::Key_Return);
+    QTRY_COMPARE(registers->model()->index(0, 0).data().toString(), QString("CTRL"));
+    QVERIFY(registers->model()->setData(registers->model()->index(0, 4), QStringLiteral("field")));
+    QTRY_COMPARE(registers->model()->index(0, 5).data().toString(), QString("Open Fields (1)"));
+    const auto details = registers->model()->index(0, 5);
+    QTest::mouseClick(registers->viewport(), Qt::LeftButton, {}, registers->visualRect(details).center());
+    QTRY_VERIFY(fields->isVisible() && fields->model()->rowCount() == 2);
+    const auto firstField = fields->model()->index(0, 0);
+    fields->setCurrentIndex(firstField);
+    fields->setFocus();
+    QTest::keyClick(fields, Qt::Key_F2);
+    QTRY_VERIFY(fields->findChild<QLineEdit*>() && fields->findChild<QLineEdit*>()->isVisible());
+    name = fields->findChild<QLineEdit*>();
+    name->selectAll();
+    QTest::keyClicks(name, "ENABLE");
+    bool cancelled = false;
+    QTimer::singleShot(0, &window, [&] {
+        if (auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget())) {
+            cancelled = true;
+            dialog->reject();
+        }
+    });
+    QTest::keyClick(name, Qt::Key_S, Qt::ControlModifier);
+    QVERIFY(cancelled && controller->isUntitled() && controller->isDirty());
+    const auto& reg = controller->workspace()->addressSpaces.at(0).blocks.at(0).registers.at(0);
+    const auto registerId = reg.id;
+    const auto fieldId = reg.fields.at(0).id;
+    QCOMPARE(reg.fields.front().name, std::string("ENABLE"));
+    const auto depth = controller->undoDepth();
+    const auto selected = fields->currentIndex().data(Qt::UserRole + 1).toString();
+    QCOMPARE(selected, QString::fromStdString(fieldId));
+    QVERIFY(controller->artifacts().empty() && !controller->generationPending());
+    QVERIFY(QMetaObject::invokeMethod(controller, "writeRecoveryDraft", Qt::DirectConnection));
+    QVERIFY(!controller->recoveryDraftAvailable());
+    QVERIFY(QDir(directory.path()).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot).isEmpty());
+
+    const auto basename = QStringLiteral("寄存器组.rev1");
+    const auto path = directory.filePath(basename + ".regmap.yaml");
+    if (saveByShortcut) {
+        window.activateWindow();
+        fields->setFocus();
+        QTRY_VERIFY(window.isActiveWindow() && fields->hasFocus());
+    }
+    bool chosen = false;
+    QTimer::singleShot(0, &window, [&] {
+        if (auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget())) {
+            chosen = true;
+            dialog->setDirectory(directory.path());
+            dialog->selectFile(basename);
+            QMetaObject::invokeMethod(dialog, "accept", Qt::DirectConnection);
+        }
+    });
+    if (saveByShortcut) QTest::keyClick(fields, Qt::Key_S, Qt::ControlModifier);
+    else QTest::mouseClick(create, Qt::LeftButton);
+    QVERIFY(chosen && !controller->isUntitled() && !controller->isDirty());
+    QCOMPARE(controller->undoDepth(), depth);
+    QCOMPARE(controller->workspace()->id, workspaceId);
+    QCOMPARE(controller->workspace()->name, basename.toStdString());
+    QCOMPARE(controller->workspace()->manifestPath, std::filesystem::path(path.toStdWString()).lexically_normal());
+    QVERIFY(!controller->adoptedRevision().isEmpty());
+    QCOMPARE(controller->adoptedRevision(), controller->diskRevision());
+    QTRY_VERIFY(fields->isVisible());
+    QCOMPARE(fields->currentIndex().data(Qt::UserRole + 1).toString(), selected);
+    controller->finishPendingWorkbookSave();
+    QVERIFY(QFileInfo::exists(directory.filePath("generated/register-map.xlsx")));
+    auto disk = regmap::loadWorkspaceFromProjectFile(controller->manifestPath());
+    QVERIFY(disk.workspace && !disk.hasErrors());
+    const auto* savedRegister = regmap::findRegister(*disk.workspace, registerId);
+    QVERIFY(savedRegister && savedRegister->fields.size() == 1);
+    QCOMPARE(savedRegister->name, std::string("CTRL"));
+    QCOMPARE(savedRegister->fields.front().id, fieldId);
+    QCOMPARE(savedRegister->fields.front().name, std::string("ENABLE"));
+    controller->undo();
+    QVERIFY(controller->isDirty());
+    QCOMPARE(regmap::findField(*controller->workspace(), fieldId)->name, std::string("NEW_FIELD"));
+    QCOMPARE(controller->workspace()->name, basename.toStdString());
+    QCOMPARE(controller->workspace()->manifestPath, controller->manifestPath());
+    controller->redo();
+    QVERIFY(!controller->isDirty());
+    QCOMPARE(regmap::findField(*controller->workspace(), fieldId)->name, std::string("ENABLE"));
+    makeGeneratedFilesWritable(directory.path());
+}
+
+void GuiSmokeTests::protectsUntitledDuringReplacementAndClose()
+{
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, true);
+    SettingsScope settingsScope(QStringLiteral("ProtectUntitled"));
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto other = directory.filePath("other.regmap.yaml");
+    ProjectController creator;
+    QVERIFY(creator.createProject(other));
+    creator.finishPendingWorkbookSave();
+    MainWindow window;
+    window.show();
+    auto* controller = window.findChild<ProjectController*>();
+    auto* registers = window.findChild<QTableView*>("registerView");
+    QVERIFY(controller && registers);
+    window.activateWindow();
+    QTRY_VERIFY(window.isActiveWindow());
+    registers->setFocus();
+    QTRY_VERIFY(registers->hasFocus());
+    QTest::keyClick(registers, Qt::Key_Insert);
+    QTRY_VERIFY(controller->isDirty());
+    if (auto* name = registers->findChild<QLineEdit*>()) QTest::keyClick(name, Qt::Key_Escape);
+    QVERIFY(controller->editWorkspace("Name the map", [](regmap::Workspace& map) { map.name = "UART"; }));
+    const auto workspaceId = controller->workspace()->id;
+    QVERIFY(controller->editWorkspace("Try another name", [](regmap::Workspace& map) { map.name = "SPI"; }));
+    controller->undo();
+    QVERIFY(controller->canRedo());
+    const auto depth = controller->undoDepth();
+    const auto otherRevision = creator.adoptedRevision();
+    QVERIFY(!controller->createProject(other + "/blocked.regmap.yaml"));
+    QVERIFY(controller->isUntitled() && controller->isDirty() && !controller->manifest());
+    QCOMPARE(controller->undoDepth(), depth);
+    QCOMPARE(creator.diskRevision(), otherRevision);
+    QString reason;
+    QVERIFY(!window.openProjectForSuite(other, {}, &reason));
+    QVERIFY(!reason.isEmpty() && controller->isDirty());
+    bool choseSave = false, cancelledPath = false;
+    QTimer::singleShot(0, &window, [&] {
+        if (auto* prompt = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+            choseSave = true;
+            QTimer::singleShot(0, &window, [&] {
+                if (auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget())) {
+                    cancelledPath = true;
+                    dialog->reject();
+                }
+            });
+            prompt->button(QMessageBox::Save)->click();
+        }
+    });
+    QVERIFY(!window.close());
+    QVERIFY(choseSave && cancelledPath && controller->isDirty());
+    QCOMPARE(controller->workspace()->id, workspaceId);
+    QCOMPARE(controller->undoDepth(), depth);
+    QVERIFY(controller->createProject(directory.filePath("created.regmap.yaml")));
+    QCOMPARE(controller->workspace()->name, std::string("UART"));
+    QCOMPARE(controller->workspace()->addressSpaces.at(0).blocks.at(0).registers.size(), std::size_t(1));
+    controller->finishPendingWorkbookSave();
+    controller->redo();
+    QCOMPARE(controller->workspace()->name, std::string("SPI"));
+    QCOMPARE(controller->workspace()->manifestPath, controller->manifestPath());
+    controller->undo();
+    QVERIFY(!controller->isDirty());
+    QVERIFY(window.close());
+    makeGeneratedFilesWritable(directory.path());
 }
 
 void GuiSmokeTests::createsWorkbenchFirstProject()
@@ -4745,7 +4950,7 @@ void GuiSmokeTests::identifiesCurrentProjectInWindowTitle()
     MainWindow emptyWindow;
     QCOMPARE(
         emptyWindow.windowTitle(),
-        QStringLiteral("Csrio"));
+        QStringLiteral("Untitled[*] — Csrio"));
     QVERIFY(emptyWindow.windowFilePath().isEmpty());
     QVERIFY(!emptyWindow.isWindowModified());
 
@@ -5347,7 +5552,8 @@ void GuiSmokeTests::opensStartupProjectWithFeedbackAndHistory()
     auto* brokenController =
         brokenWindow.findChild<ProjectController*>();
     QVERIFY(brokenController != nullptr);
-    QVERIFY(brokenController->workspace() == nullptr);
+    QVERIFY(brokenController->isUntitled() && !brokenController->isDirty());
+    QVERIFY(brokenController->workspace()->addressSpaces.empty());
     settings.sync();
     QCOMPARE(
         settings.value(QStringLiteral("projects/recent"))
@@ -6841,6 +7047,10 @@ void GuiSmokeTests::startsProjectChoosersInUsefulDirectories()
     QVERIFY(openProject != nullptr);
     const QString expectedProjectDirectory =
         QDir::cleanPath(QFileInfo(manifest).absolutePath());
+    QCOMPARE(chooserDirectory(projectWindow, openProject), expectedProjectDirectory);
+    newProject->trigger();
+    auto* draft = projectWindow.findChild<ProjectController*>();
+    QVERIFY(draft && draft->isUntitled() && !draft->isDirty() && draft->workspace()->addressSpaces.empty());
     QCOMPARE(
         chooserDirectory(projectWindow, newProject),
         expectedProjectDirectory);
@@ -18806,7 +19016,10 @@ void GuiSmokeTests::supportsSearchAndResultUtilities()
             window, generated, 0,
             QStringLiteral(
                 "copyGeneratedPathAction"),
-            failure),
+            failure, [controller] {
+                controller->generateNow();
+                controller->finishPendingWorkbookSave();
+            }),
         qPrintable(failure));
     const QString expectedPath =
         QDir::toNativeSeparators(

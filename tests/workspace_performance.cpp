@@ -84,13 +84,18 @@ int main(int argc, char** argv)
         edits.push_back(static_cast<double>(timer.nsecsElapsed()) / 1e6);
     }
     const double historyBytes = privateBytes();
-    for (std::size_t index = 0; index < regmap::WorkspaceStore::historyLimit; ++index) {
+    const auto retained = store.undoDepth();
+    if (retained == 0) return 5;
+    for (std::size_t index = 0; index < retained; ++index) {
         timer.start();
         if (!store.undo()) return 5;
         undos.push_back(static_cast<double>(timer.nsecsElapsed()) / 1e6);
     }
-    if (store.dirty()) return 6;
-    for (std::size_t index = 0; index < regmap::WorkspaceStore::historyLimit; ++index) {
+    const auto trimmed = regmap::WorkspaceStore::historyLimit - retained;
+    const auto& oldest = store.workspace()->addressSpaces.front().blocks.front().registers.back();
+    if (store.canUndo() || store.dirty() != (trimmed != 0) ||
+        oldest.description != (trimmed ? "Edit " + std::to_string(trimmed - 1) : "")) return 6;
+    for (std::size_t index = 0; index < retained; ++index) {
         timer.start();
         if (!store.redo()) return 7;
         redos.push_back(static_cast<double>(timer.nsecsElapsed()) / 1e6);
