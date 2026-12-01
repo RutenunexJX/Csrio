@@ -502,18 +502,6 @@ ProjectController::recoveryDraftInfo(bool includePreview) const
     return info;
 }
 
-std::vector<regmap::ui::PropertyDifference> ProjectController::changeDetails(
-    const QString& origin, const QString& objectId) const
-{
-    const auto* current = store_.workspace();
-    if (!current) return {};
-    if (origin == "saved" && store_.savedWorkspace())
-        return regmap::ui::inspectDifferences(*store_.savedWorkspace(), *current, objectId);
-    if (origin == "external" && externalWorkspace_)
-        return regmap::ui::inspectDifferences(*current, *externalWorkspace_, objectId);
-    return {};
-}
-
 void ProjectController::deferRecoveryDraft()
 {
     recoveryDraftDeferred_ = true;

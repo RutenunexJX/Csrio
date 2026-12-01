@@ -5,12 +5,12 @@
 
 class QLabel;
 
-enum class WorkspaceGlyph { folder, page, block, newProject, search, undo, redo, sun, moon };
+enum class WorkspaceGlyph { folder, page, block, newProject, search, sun, moon };
 QIcon workspaceIcon(WorkspaceGlyph glyph);
 
 class WorkspaceHeader final : public QWidget {
 public:
-    WorkspaceHeader(QWidget* tools, QWidget* search, QWidget* theme, QWidget* parent);
+    WorkspaceHeader(QWidget* search, QWidget* theme, QWidget* parent);
     QSize sizeHint() const override;
     void setDocument(const QString& name, const QString& path, bool modified);
 

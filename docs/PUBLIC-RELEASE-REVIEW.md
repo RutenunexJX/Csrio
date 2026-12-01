@@ -23,7 +23,7 @@ This is an engineering review, not a legal clearance or a completed publication.
   required installation/relinking information for the actual Qt build, and
   review notices of the exact deployed Qt modules and their bundled dependencies.
   License texts and upstream links alone do not certify full LGPL compliance.
-- Confirm redistribution rights for any optional SuiteApp/SuiteUi SDK or runtime
+- Confirm redistribution rights for any optional SuiteApp SDK or runtime
   actually bundled with a release. This project does not grant rights to them.
 
 The initial preparation changed local source and notice files only. The

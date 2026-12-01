@@ -1,6 +1,6 @@
 # Csrio
 
-The top bar contains Undo, Redo, project search, the current filename and the theme switch. An asterisk marks
+The top bar contains project search, the current filename and the theme switch. An asterisk marks
 unsaved edits. New Project and Open Project are at the bottom of the Workspace pane,
 and Results opens from the lower left. The Register
 table sits directly below the Page and Block properties. Select a row in Problems to locate
@@ -428,8 +428,7 @@ contracts.
   user was working in. Activating a Removed Diff row explains that the object is no longer in
   the current model and identifies Undo (`Ctrl+Z`) as the recovery path instead of failing
   silently.
-  Selecting a Diff row shows its object path and property-level **Before** / **After** values.
-  Double-clicking a property or pressing Enter locates its editable cell when it still exists.
+  Double-click a Diff row or press Enter to locate the changed object.
   Activating a Problem or Diff row, Favorite, or recent object places keyboard focus on the
   located Page, Block, Register, Field, or Enum value so editing can continue immediately.
   Problems and Diff are hidden when empty. The complete result area stays collapsed during normal
@@ -539,8 +538,8 @@ move as one group. Contiguous rows can instead move with `Alt+Up` / `Alt+Down`. 
 from the Register context menu
 or `Ctrl+Alt+L` when an Offset must remain anchored while other Registers are reordered or shifted.
 The star and **Navigate** controls above the hierarchy manage Favorites and recent objects.
-`Ctrl+K` opens navigation and `Ctrl+Alt+F` toggles the active favorite. The workbench toolbar
-offers Undo and Redo. Hover over either button to see its operation and shortcut.
+`Ctrl+K` opens navigation and `Ctrl+Alt+F` toggles the active favorite.
+Use `Ctrl+Z` to undo the last edit and `Ctrl+Y` to redo it.
 The sun or moon button at the upper right switches the theme.
 Double-click a register **Tags** cell to open the tag selector: typing filters the drop-down,
 clicking an existing tag selects it, and the adjacent `+` creates a tag only when its name is
@@ -687,9 +686,9 @@ to run as independent products.
 
 ## Configure, build, and test
 
-Requirements are CMake 3.24 or newer, a C++20 compiler, Ninja, and Qt. The Ela backend
-requires exactly Qt 6.10.2, including private headers; Classic and SuiteUi retain the
-Qt 6.5 minimum. The compiler must match the Qt package. For a MinGW Qt installation:
+The desktop build requires CMake 3.24 or newer, a C++20 compiler, and Qt 6.10.2
+with matching private headers for ElaWidgetTools. Core and CLI builds require
+Qt 6.5 or newer. With Ninja and a matching MinGW Qt installation, run
 
 ```powershell
 $env:PATH="C:\Qt\Tools\mingw1310_64\bin;C:\Qt\Tools\Ninja;C:\Qt\Tools\CMake_64\bin;$env:PATH"
@@ -713,29 +712,27 @@ Project**. Keep `REGMAP_BUILD_APP`, `REGMAP_BUILD_CLI`, and `REGMAP_BUILD_TESTS`
 Csrio uses a clean directory staging for coordinated AppSuite publication.
 Validate the test-enabled Release/ELA build, then configure a separate
 Release directory with the same Qt/compiler/SuiteApp dependencies and
-`REGMAP_UI_BACKEND=ELA` / `REGMAP_BUILD_TESTS=OFF`. Commit the validated sources and run:
+`REGMAP_BUILD_TESTS=OFF`. Commit the validated sources and run:
 
 ```powershell
 cmake -S . -B build/csrio-release -G Ninja -DCMAKE_BUILD_TYPE=Release `
-  -DCMAKE_PREFIX_PATH="C:\Qt\6.10.2\mingw_64" -DREGMAP_UI_BACKEND=ELA -DREGMAP_BUILD_TESTS=OFF
+  -DCMAKE_PREFIX_PATH="C:\Qt\6.10.2\mingw_64" -DREGMAP_BUILD_TESTS=OFF
 ./tests/stage_directory_package.ps1 -BuildDirectory build/csrio-release
 ```
 
-The script requires a clean checkout and Release/ELA/test-OFF cache, uses Qt's deployment
+The script requires a clean checkout and Release cache with the desktop enabled and tests disabled, uses Qt's deployment
 API, and creates `out/Csrio-<version>-<revision>-staging/Csrio`.
 It refuses to overwrite existing staging. The directory contains both executables,
 Qt/MinGW libraries and plugins, documentation, Ela patches/attribution, runtime
 license notices, `BUILD-INFO.txt` with the full revision, and per-file `SHA256SUMS.txt`.
 The directory smoke check uses an isolated profile/project and a Windows-only PATH
 to verify Csrio version resources, executable version/help, and CLI init/validate/generate/current
-contracts. Only `Csrio.exe` and `regmapc.exe` are allowed in the runtime, so an obsolete GUI
-executable or a test binary cannot silently enter the package.
+contracts. The runtime executables are `Csrio.exe`, `regmapc.exe`, and the XLSX rendering
+helper `regmap-xlsx-render.exe`.
 It does not operate the desktop mouse. The coordinating task owns replacement of
 `AppSuite/Apps/Csrio` and shared manifests; this script does not write them.
 The legacy archive target remains available for historical builds but is not used
 for coordinated directory publication. Its current archive also contains one `Csrio` root.
-Only the Ela backend is maintained; older backends are retained
-for compatibility checks.
 
 For a local preview from uncommitted sources, pass `-DevelopmentPreview`. The script creates
 `out/Csrio-<version>-<revision>-dirty-preview-<id>/Csrio` and retains `Source state: dirty`
@@ -749,15 +746,12 @@ schema versions before a host opens a project.
 The checked-in [minimal project](examples/minimal/.regmap.yaml) is a complete schema-version-2
 example.
 
-### Control backends (Ela migration)
+### Desktop controls
 
-Fresh builds now select the pinned, vendored ElaWidgetTools backend. Select
-`REGMAP_UI_BACKEND=ELA|SUITEUI|CLASSIC` at configure time; only one third-party
-renderer is linked. Existing caches using `REGMAP_ENABLE_SUITEUI` keep their old
-choice until `REGMAP_UI_BACKEND` is set explicitly. Version 0.3.2 used SuiteUi;
-Windows portable releases use Ela starting with version 0.3.3.
+The workbench uses the vendored ElaWidgetTools library for both light and dark
+themes. To build just the core and CLI, configure with `-DREGMAP_BUILD_APP=OFF`.
 
-Ela replaces command buttons, ordinary form inputs, menus, toolbars, result
+Ela provides command buttons, ordinary form inputs, menus, toolbars, result
 tabs, scrollbars, batch-dialog OK/Cancel buttons, status bar, candidate lists,
 read-only result tables, Type/Access editor controls and the window title bar.
 Ordinary controls use Ela tooltips; successful saves and generation add transient
@@ -769,23 +763,13 @@ font license and compatibility patches are recorded under
 `thirdparty/elawidgettools`; it does not depend on another application's checkout.
 See [the migration record](docs/ela-migration.md) for scope and validation.
 
-For `REGMAP_UI_BACKEND=SUITEUI`, point `SuiteUi_DIR` at an installed
-`SuiteUi 0.1.0` package (`lib/cmake/SuiteUi`). Qt/compiler and configuration must
-match the SDK's build-info.json. Core and CLI do not link either control backend.
-
-Use `REGMAP_UI_STYLE=classic` at process startup for a local Fusion/QSS comparison.
-The choice is fixed before widget creation; theme switches do not swap backends.
-To remove third-party UI dependencies, configure `REGMAP_UI_BACKEND=CLASSIC` and
-rebuild. Theme preferences and project data require no migration. Install rules
-include the selected renderer's license and provenance notices. Native cross-DPI
-and frame-pacing validation are distinct from the offscreen screenshot matrix.
-
-Tests use temporary settings and apply the actual theme before GUI cases.
-`REGMAP_TEST_THEME=light|dark`, `QT_SCALE_FACTOR`, `QT_REDUCE_MOTION` and
-`REGMAP_UI_STYLE` select comparison conditions. `regmap_suiteui_control_test`
-checks the real batch-edit and header workflows; `REGMAP_UI_ARTIFACT_DIR` optionally
-retains screenshots, while `REGMAP_UI_REVIEW=1` opens a temporary fixture for five
-minutes on the chosen Qt platform. Offscreen tests require an available font set.
+The desktop package includes the Ela DLL, license and provenance notices.
+Tests use temporary settings and exercise the same controls as the desktop.
+`REGMAP_TEST_THEME=light|dark`, `QT_SCALE_FACTOR` and `QT_REDUCE_MOTION`
+select theme, scale and animation settings. `regmap_ela_workbench_tests`
+checks batch editing and header workflows. Set `REGMAP_UI_ARTIFACT_DIR` to keep
+screenshots or `REGMAP_UI_REVIEW=1` to open a temporary fixture for five minutes.
+Offscreen tests require an available font set.
 
 
 ## License and public-release status

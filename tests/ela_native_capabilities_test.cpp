@@ -1,6 +1,7 @@
 #define main regmap_snapshot_main
 #include "ui_snapshot.cpp"
 #undef main
+#include "workbench_controls.hpp"
 
 #include <ElaComboBox.h>
 #include <ElaDrawerArea.h>

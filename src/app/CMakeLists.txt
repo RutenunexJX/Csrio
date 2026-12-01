@@ -1,5 +1,3 @@
-find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Concurrent)
-
 add_library(
     regmap_workbench_ui
     STATIC
@@ -25,8 +23,6 @@ add_library(
     table_selection_utils.hpp
     workbench_theme.cpp
     workbench_theme.hpp
-    suiteui_adapter.cpp
-    suiteui_adapter.hpp
     workbench_controls.cpp
     workbench_controls.hpp
     workbench_feedback.cpp
@@ -49,27 +45,19 @@ if(SuiteApp_FOUND)
 endif()
 set_target_properties(regmap_workbench_ui PROPERTIES AUTOMOC ON)
 target_link_libraries(regmap_workbench_ui PUBLIC RegMap::Core Qt6::Widgets)
-if(REGMAP_ENABLE_SUITEUI)
-    target_link_libraries(regmap_workbench_ui PRIVATE SuiteUi::Controls)
-    target_compile_definitions(regmap_workbench_ui PRIVATE REGMAP_ENABLE_SUITEUI=1)
-    suiteui_install_notices(DESTINATION licenses/SuiteUi)
-endif()
-if(REGMAP_ENABLE_ELA)
-    target_link_libraries(regmap_workbench_ui PRIVATE Ela::WidgetTools)
-    target_compile_definitions(regmap_workbench_ui PRIVATE REGMAP_ENABLE_ELA=1)
-    install(FILES
-        "${PROJECT_SOURCE_DIR}/thirdparty/elawidgettools/LICENSE"
-        "${PROJECT_SOURCE_DIR}/thirdparty/elawidgettools/UPSTREAM-REVISION.md"
-        "${PROJECT_SOURCE_DIR}/thirdparty/elawidgettools/REGMAP-NOTICE.md"
-        "${PROJECT_SOURCE_DIR}/thirdparty/elawidgettools/ZeroSlack-Apache-2.0.txt"
-        "${PROJECT_SOURCE_DIR}/thirdparty/elawidgettools/Font/FontAwesome-LICENSE.txt"
-        DESTINATION licenses/ElaWidgetTools COMPONENT Runtime)
-    install(FILES "${PROJECT_SOURCE_DIR}/docs/ela-migration.md"
-        "${PROJECT_SOURCE_DIR}/docs/ela-native-capabilities.md"
-        DESTINATION docs COMPONENT Runtime)
-    install(DIRECTORY "${PROJECT_SOURCE_DIR}/thirdparty/elawidgettools/patches"
-        DESTINATION licenses/ElaWidgetTools COMPONENT Runtime)
-endif()
+target_link_libraries(regmap_workbench_ui PRIVATE Ela::WidgetTools)
+install(FILES
+    "${PROJECT_SOURCE_DIR}/thirdparty/elawidgettools/LICENSE"
+    "${PROJECT_SOURCE_DIR}/thirdparty/elawidgettools/UPSTREAM-REVISION.md"
+    "${PROJECT_SOURCE_DIR}/thirdparty/elawidgettools/REGMAP-NOTICE.md"
+    "${PROJECT_SOURCE_DIR}/thirdparty/elawidgettools/ZeroSlack-Apache-2.0.txt"
+    "${PROJECT_SOURCE_DIR}/thirdparty/elawidgettools/Font/FontAwesome-LICENSE.txt"
+    DESTINATION licenses/ElaWidgetTools COMPONENT Runtime)
+install(FILES "${PROJECT_SOURCE_DIR}/docs/ela-migration.md"
+    "${PROJECT_SOURCE_DIR}/docs/ela-native-capabilities.md"
+    DESTINATION docs COMPONENT Runtime)
+install(DIRECTORY "${PROJECT_SOURCE_DIR}/thirdparty/elawidgettools/patches"
+    DESTINATION licenses/ElaWidgetTools COMPONENT Runtime)
 target_include_directories(regmap_workbench_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(regmap_workbench_ui PUBLIC cxx_std_20)
 target_link_libraries(regmap_workbench_ui PRIVATE Qt6::Concurrent)
@@ -105,14 +93,11 @@ endif()
 target_compile_features(regmap_workbench PRIVATE cxx_std_20)
 regmap_enable_warnings(regmap_workbench)
 
-if(REGMAP_ENABLE_ELA AND WIN32)
+if(WIN32)
     add_custom_command(TARGET regmap_workbench POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             $<TARGET_FILE:ElaWidgetTools> $<TARGET_FILE_DIR:regmap_workbench>)
     install(FILES $<TARGET_FILE:ElaWidgetTools> DESTINATION . COMPONENT Runtime)
-endif()
-
-if(WIN32)
     install(
         TARGETS regmap_workbench
         RUNTIME DESTINATION .

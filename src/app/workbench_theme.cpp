@@ -1,6 +1,5 @@
 #include "workbench_theme.hpp"
 #include "workbench_controls.hpp"
-#include "suiteui_adapter.hpp"
 
 #include <QApplication>
 #include <QFont>
@@ -186,91 +185,9 @@ QString modeName(const Mode mode)
     return mode == Mode::dark ? QStringLiteral("dark") : QStringLiteral("light");
 }
 
-static QString styleSheetImpl(const Mode mode, bool sdkControls, bool elaControls = false)
+QString styleSheet(const Mode mode)
 {
     const Tokens& token = tokens(mode);
-    const QString controls = sdkControls ? QString() : QStringLiteral(R"QSS(
-QPushButton, QToolButton {
-    min-height: {{standard}}px;
-    background: {{panel}};
-    color: {{text}};
-    border: 1px solid {{border}};
-    border-radius: {{radiusSmall}}px;
-    padding: 0 {{space2}}px;
-}
-QPushButton:hover, QToolButton:hover { background: {{selection}}; border-color: {{focus}}; }
-QPushButton:pressed, QToolButton:pressed { background: {{divider}}; }
-QPushButton:checked, QToolButton:checked { background: {{selection}}; border-color: {{accent}}; }
-QPushButton:disabled, QToolButton:disabled { color: {{muted}}; background: {{panel}}; border-color: {{divider}}; }
-QPushButton:focus, QToolButton:focus, QComboBox:focus { border: 2px solid {{focus}}; }
-)QSS");
-    const QString navigationControls = elaControls ? QString() : QStringLiteral(R"QSS(
-QMenuBar {
-    background: {{header}};
-    color: {{onAccent}};
-    border-bottom: 1px solid {{border}};
-    padding: 0 {{space}}px;
-}
-QMenuBar::item { background: transparent; padding: {{space}}px {{space2}}px; }
-QMenuBar::item:selected, QMenuBar::item:pressed { background: {{selectionStrong}}; }
-QMenu { background: {{raised}}; color: {{text}}; border: 1px solid {{border}}; padding: {{space}}px; }
-QMenu::item { padding: {{space}}px {{compact}}px {{space}}px {{space2}}px; }
-QMenu::item:selected { background: {{selection}}; color: {{text}}; }
-QMenu::separator { height: 1px; background: {{divider}}; margin: {{space}}px {{space2}}px; }
-QToolBar {
-    background: {{header}};
-    border: none;
-    border-bottom: 1px solid {{border}};
-    spacing: {{space}}px;
-    padding: {{space}}px {{space2}}px;
-}
-QToolBar::separator { width: 1px; background: {{border}}; margin: {{space}}px; }
-QToolBar QToolButton {
-    min-height: {{compact}}px;
-    background: transparent;
-    color: {{onAccent}};
-    border: 1px solid transparent;
-    border-radius: {{radiusSmall}}px;
-    padding: 0 {{space2}}px;
-}
-QToolBar QToolButton:hover { background: {{selectionStrong}}; border-color: {{focus}}; }
-QToolBar QToolButton:pressed, QToolBar QToolButton:checked { background: {{canvas}}; color: {{text}}; }
-QToolBar QToolButton:disabled { color: {{muted}}; }
-QMenuBar QLabel#searchResultLabel { color: {{onAccent}}; }
-)QSS");
-    const QString formControls = elaControls ? QString() : QStringLiteral(R"QSS(
-QTabWidget::pane { background: {{canvas}}; border: 1px solid {{border}}; top: -1px; }
-QTabBar::tab { background: {{panel}}; color: {{muted}}; border: 1px solid {{border}}; border-bottom: none; padding: {{space2}}px {{space3}}px; }
-QTabBar::tab:selected { background: {{header}}; color: {{onAccent}}; border-color: {{header}}; }
-QTabBar::tab:hover:!selected { background: {{selection}}; color: {{text}}; }
-QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QTextEdit, QPlainTextEdit {
-    min-height: {{compact}}px;
-    background: {{input}};
-    color: {{text}};
-    border: 1px solid {{border}};
-    border-radius: {{radiusSmall}}px;
-    padding: 0 {{space2}}px;
-    selection-background-color: {{selection}};
-    selection-color: {{text}};
-}
-QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus,
-QTextEdit:focus, QPlainTextEdit:focus { border: 2px solid {{focus}}; }
-QLineEdit[readOnly="true"] { background: {{panel}}; color: {{muted}}; }
-)QSS");
-    const QString viewActions = elaControls ? QString() : QStringLiteral(R"QSS(
-QWidget#externalDecisionBar QPushButton { min-height: {{compact}}px; }
-)QSS");
-    const QString dataViewItems = elaControls ? QStringLiteral(R"QSS(
-QTableView::item, QTreeView::item, QListWidget::item { padding: {{space}}px {{space2}}px; border: none; }
-QTableView::item:selected, QTreeView::item:selected, QListWidget::item:selected { background: {{selection}}; color: {{text}}; }
-QTableView::item:hover:!selected, QTreeView::item:hover:!selected, QListWidget::item:hover:!selected { background: {{panel}}; }
-QTableView:focus, QTreeView:focus, QListWidget:focus { border: 2px solid {{focus}}; }
-)QSS") : QStringLiteral(R"QSS(
-QAbstractItemView::item { padding: {{space}}px {{space2}}px; border: none; }
-QAbstractItemView::item:selected { background: {{selection}}; color: {{text}}; }
-QAbstractItemView::item:hover:!selected { background: {{panel}}; }
-QAbstractItemView:focus { border: 2px solid {{focus}}; }
-)QSS");
     QString sheet = QStringLiteral(R"QSS(
 QMainWindow, QDialog { background: {{application}}; color: {{text}}; }
 QWidget#workbenchCanvas { background: {{application}}; }
@@ -285,8 +202,7 @@ QLabel#recoveryStateBadge, QLabel#fieldSelectionLabel {
 }
 QLabel#recoveryStateBadge[state="saved"] { color: {{success}}; }
 QLabel#recoveryStateBadge[state="failed"] { color: {{error}}; }
-{{navigationControls}}
-QHeaderView::section {
+QHeaderView[regmapElaItemView="false"]::section {
     background: {{header}};
     color: {{onAccent}};
     border: none;
@@ -295,8 +211,8 @@ QHeaderView::section {
     font-weight: 600;
     padding: {{space2}}px;
 }
-QTableCornerButton::section { background: {{header}}; border: none; }
-QTableView, QTreeView, QTreeWidget, QListWidget {
+QTableView[regmapElaItemView="false"] QTableCornerButton::section { background: {{header}}; border: none; }
+QTableView[regmapElaItemView="false"], QTreeView, QTreeWidget, QListWidget[regmapElaItemView="false"] {
     background: {{table}};
     alternate-background-color: {{panel}};
     color: {{text}};
@@ -306,7 +222,10 @@ QTableView, QTreeView, QTreeWidget, QListWidget {
     selection-color: {{text}};
     outline: 0;
 }
-{{dataViewItems}}
+QTableView[regmapElaItemView="false"]::item, QTreeView::item, QListWidget[regmapElaItemView="false"]::item { padding: {{space}}px {{space2}}px; border: none; }
+QTableView[regmapElaItemView="false"]::item:selected, QTreeView::item:selected, QListWidget[regmapElaItemView="false"]::item:selected { background: {{selection}}; color: {{text}}; }
+QTableView[regmapElaItemView="false"]::item:hover:!selected, QTreeView::item:hover:!selected, QListWidget[regmapElaItemView="false"]::item:hover:!selected { background: {{panel}}; }
+QTableView[regmapElaItemView="false"]:focus, QTreeView:focus, QListWidget[regmapElaItemView="false"]:focus { border: 2px solid {{focus}}; }
 QWidget#hierarchyPanel, QWidget#fieldPanel { background: {{canvas}}; }
 QWidget#hierarchyHeaderBar {
     background: {{panel}};
@@ -356,39 +275,19 @@ QLabel#externalDecisionStatusLabel[state="warning"] { color: {{warning}}; font-w
 QLabel#externalDecisionStatusLabel[state="error"] { color: {{error}}; font-weight: 600; }
 QLabel#externalDecisionStatusLabel[state="success"] { color: {{success}}; font-weight: 600; }
 
-{{formControls}}
-{{viewActions}}
-{{controls}}
 QSplitter::handle { background: {{divider}}; border-radius: {{space}}px; }
 QSplitter::handle:hover, QSplitter::handle:focus { background: {{focus}}; }
 QSplitter::handle:horizontal { width: 8px; margin: 1px 2px; }
 QSplitter::handle:vertical { height: 8px; margin: 2px 1px; }
-QStatusBar { background: {{panel}}; color: {{muted}}; border-top: 1px solid {{border}}; }
-QStatusBar::item { border: none; }
 QStatusBar QLabel#activeContextLabel { color: {{info}}; padding: 0 {{space2}}px; }
 QToolTip { background: {{raised}}; color: {{text}}; border: 1px solid {{border}}; padding: {{space}}px; }
 )QSS");
 
-    sheet.replace(QStringLiteral("{{controls}}"), controls);
-    sheet.replace(QStringLiteral("{{navigationControls}}"), navigationControls);
-    sheet.replace(QStringLiteral("{{formControls}}"), formControls);
-    sheet.replace(QStringLiteral("{{viewActions}}"), viewActions);
-    sheet.replace(QStringLiteral("{{dataViewItems}}"), dataViewItems);
-    if (elaControls) {
-        // Ela owns migrated view/status painting; native editor views retain QSS.
-        sheet.replace(QStringLiteral("QTableView"), QStringLiteral("QTableView[regmapElaItemView=\"false\"]"));
-        sheet.replace(QStringLiteral("QListWidget"), QStringLiteral("QListWidget[regmapElaItemView=\"false\"]"));
-        sheet.replace(QStringLiteral("QHeaderView::section"), QStringLiteral("QHeaderView[regmapElaItemView=\"false\"]::section"));
-        sheet.replace(QStringLiteral("QTableCornerButton::section"), QStringLiteral("QTableView[regmapElaItemView=\"false\"] QTableCornerButton::section"));
-        sheet.replace(QStringLiteral("QStatusBar { background: {{panel}}; color: {{muted}}; border-top: 1px solid {{border}}; }"), QString());
-        sheet.replace(QStringLiteral("QStatusBar::item { border: none; }"), QString());
-    }
-    const std::array<std::pair<QString, QColor>, 26> replacements{{
+    const std::array<std::pair<QString, QColor>, 17> replacements{{
         {QStringLiteral("application"), token.application},
         {QStringLiteral("canvas"), token.canvas},
         {QStringLiteral("panel"), token.panel},
         {QStringLiteral("raised"), token.raisedSurface},
-        {QStringLiteral("input"), token.input},
         {QStringLiteral("table"), token.table},
         {QStringLiteral("header"), token.header},
         {QStringLiteral("text"), token.text},
@@ -397,41 +296,26 @@ QToolTip { background: {{raised}}; color: {{text}}; border: 1px solid {{border}}
         {QStringLiteral("border"), token.border},
         {QStringLiteral("divider"), token.divider},
         {QStringLiteral("selection"), token.selection},
-        {QStringLiteral("selectionStrong"), token.selectionStrong},
         {QStringLiteral("focus"), token.focus},
-        {QStringLiteral("accent"), token.accent},
         {QStringLiteral("error"), token.error},
         {QStringLiteral("warning"), token.warning},
         {QStringLiteral("info"), token.diagnosticInfo},
         {QStringLiteral("success"), token.success},
-        {QStringLiteral("address"), token.address},
-        {QStringLiteral("access"), token.access},
-        {QStringLiteral("reset"), token.reset},
-        {QStringLiteral("reserved"), token.reserved},
-        {QStringLiteral("modified"), token.modified},
-        {QStringLiteral("outputError"), token.outputError},
     }};
     for (const auto& [name, value] : replacements) {
         replaceToken(sheet, name, value);
     }
-    const std::array<std::pair<QString, int>, 8> metricReplacements{{
+    const std::array<std::pair<QString, int>, 4> metricReplacements{{
         {QStringLiteral("space"), densityMetrics.baseSpacing},
         {QStringLiteral("space2"), densityMetrics.baseSpacing * 2},
-        {QStringLiteral("space3"), densityMetrics.baseSpacing * 3},
-        {QStringLiteral("compact"), densityMetrics.compactControlHeight},
-        {QStringLiteral("standard"), densityMetrics.standardControlHeight},
         {QStringLiteral("radiusSmall"), densityMetrics.smallRadius},
         {QStringLiteral("radiusLarge"), densityMetrics.largeRadius},
-        {QStringLiteral("panelHeaderPadding"),
-         densityMetrics.panelHeaderHorizontalPadding},
     }};
     for (const auto& [name, value] : metricReplacements) {
         replaceMetric(sheet, name, value);
     }
     return sheet;
 }
-
-QString styleSheet(const Mode mode) { return styleSheetImpl(mode, false); }
 
 double contrastRatio(const QColor& foreground, const QColor& background)
 {
@@ -502,10 +386,7 @@ QFont monospaceFont()
 void apply(QApplication& application, const Mode mode)
 {
     WorkbenchControls::initialize(application);
-    QStyle* backend = nullptr;
-    if (RegMapSuiteUi::enabled()) {
-        backend = RegMapSuiteUi::install(application);
-    } else if (application.style() == nullptr ||
+    if (application.style() == nullptr ||
         application.style()->objectName().compare(
             QStringLiteral("fusion"), Qt::CaseInsensitive) != 0) {
         if (QStyle* style = QStyleFactory::create(QStringLiteral("Fusion"))) {
@@ -550,10 +431,8 @@ void apply(QApplication& application, const Mode mode)
     palette.setColor(QPalette::Disabled, QPalette::Text, token.mutedText);
     palette.setColor(QPalette::Disabled, QPalette::ButtonText, token.mutedText);
     application.setPalette(palette);
-    if (backend) RegMapSuiteUi::update(backend, mode);
     WorkbenchControls::updateTheme(mode);
-    const bool ela = WorkbenchControls::backend() == WorkbenchControls::Backend::ela;
-    application.setStyleSheet(styleSheetImpl(mode, backend != nullptr || ela, ela));
+    application.setStyleSheet(styleSheet(mode));
     application.setProperty(themeProperty, modeName(mode));
     application.setProperty(
         reducedMotionProperty, reducedMotionEnabled());

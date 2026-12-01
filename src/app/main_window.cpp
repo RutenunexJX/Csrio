@@ -87,7 +87,6 @@
 #include <QTabWidget>
 #include <QTableView>
 #include <QTimer>
-#include <QToolBar>
 #include <QToolButton>
 #include <QTreeView>
 #include <QUrl>
@@ -5287,10 +5286,8 @@ void MainWindow::buildUi()
     fieldLayout->addWidget(fieldView_, 1);
     fieldLayout->addWidget(enumPanel_, 0, Qt::AlignTop);
 
-    if (WorkbenchControls::backend() == WorkbenchControls::Backend::ela) {
-        makePanelScrollable(registerPanel, QStringLiteral("registerPanelScroll"), registerView_);
-        makePanelScrollable(fieldPanel, QStringLiteral("fieldPanelScroll"));
-    }
+    makePanelScrollable(registerPanel, QStringLiteral("registerPanelScroll"), registerView_);
+    makePanelScrollable(fieldPanel, QStringLiteral("fieldPanelScroll"));
 
     editorSplitter_ = new QSplitter(Qt::Vertical, this);
     editorSplitter_->setObjectName(
@@ -5646,9 +5643,9 @@ void MainWindow::buildUi()
 void MainWindow::installWorkspaceHeader()
 {
     if (!workspaceHeader_)
-        workspaceHeader_ = new WorkspaceHeader(historyTools_, windowSearch_, themeButton_, this);
+        workspaceHeader_ = new WorkspaceHeader(windowSearch_, themeButton_, this);
     if (!deskGridManaged_ && !windowChrome_)
-        windowChrome_ = WorkbenchControls::installWindowChrome(this, workspaceHeader_, {historyTools_, windowSearch_, themeButton_});
+        windowChrome_ = WorkbenchControls::installWindowChrome(this, workspaceHeader_, {windowSearch_, themeButton_});
     if (windowChrome_) {
         // On DeskGrid release the header has been reparented into the native caption.
         if (menuWidget()) setMenuWidget(nullptr);
@@ -5769,7 +5766,6 @@ void MainWindow::buildActions()
     undoAction_->setObjectName(
         QStringLiteral("undoAction"));
     undoAction_->setShortcut(QKeySequence::Undo);
-    undoAction_->setIcon(workspaceIcon(WorkspaceGlyph::undo));
     undoAction_->setEnabled(false);
     connect(undoAction_, &QAction::triggered, this, [this] {
         QWidget* focus = QApplication::focusWidget();
@@ -5857,7 +5853,6 @@ void MainWindow::buildActions()
     redoAction_->setObjectName(
         QStringLiteral("redoAction"));
     redoAction_->setShortcut(QKeySequence::Redo);
-    redoAction_->setIcon(workspaceIcon(WorkspaceGlyph::redo));
     redoAction_->setEnabled(false);
     connect(redoAction_, &QAction::triggered, this, [this] {
         QWidget* focus = QApplication::focusWidget();
@@ -6194,20 +6189,6 @@ void MainWindow::buildActions()
     addAction(reloadAction_);
     addAction(exitAction);
     addActions({undoAction_, redoAction_, copyAction_, pasteAction_, deleteAction_});
-    historyTools_ = WorkbenchControls::toolBar(QStringLiteral("Workbench"), this);
-    historyTools_->setObjectName(QStringLiteral("workbenchHistoryToolBar"));
-    historyTools_->setAccessibleName(QStringLiteral("Workbench toolbar"));
-    historyTools_->setMovable(false);
-    historyTools_->setFloatable(false);
-    for (auto* action : {undoAction_, redoAction_}) {
-        auto* button = WorkbenchControls::toolButton(historyTools_);
-        button->setObjectName(action == undoAction_ ? QStringLiteral("undoButton") : QStringLiteral("redoButton"));
-        button->setAccessibleName(action->text());
-        button->setDefaultAction(action);
-        button->setToolButtonStyle(Qt::ToolButtonIconOnly);
-        button->setAutoRaise(true);
-        historyTools_->addWidget(button);
-    }
     auto* workspacePane = hierarchyView_->parentWidget();
     auto* footer = new QWidget(workspacePane);
     footer->setObjectName(QStringLiteral("workspaceProjectActions"));
@@ -7723,7 +7704,7 @@ bool MainWindow::eventFilter(
     QEvent* event)
 {
     if (watched == diffView_ && event->type() == QEvent::Show)
-        QTimer::singleShot(0, this, &MainWindow::refreshChangeDetails);
+        QTimer::singleShot(0, this, &MainWindow::ensureCurrentDiffRow);
     if (watched->property("requiresEditorCommit").toBool() &&
         event->type() == QEvent::MouseButtonPress && !commitActiveEditor()) {
         event->accept();
@@ -11932,7 +11913,14 @@ void MainWindow::refreshDiff()
         presentedExternalGeneration_ =
             controller_.externalChangeGeneration();
     }
+    ensureCurrentDiffRow();
     updateOutputStatus();
+}
+
+void MainWindow::ensureCurrentDiffRow()
+{
+    if (diffView_->isVisible() && !diffView_->currentIndex().isValid() && diffModel_->rowCount() > 0)
+        diffView_->setCurrentIndex(diffModel_->index(0, 0));
 }
 
 std::vector<std::string> MainWindow::selectedExternalChangeIds() const
@@ -16462,7 +16450,7 @@ void MainWindow::editRegisterTags(const QModelIndex& index)
     connect(
         popup,
         &QObject::destroyed,
-        this,
+        &controller_,
         [this, tagUndoGroup,
          tagSessionManifest,
          registerId,

@@ -71,7 +71,6 @@ function Invoke-PackagedCommand([string]$Executable, [string[]]$Arguments, [stri
     }
     $start.Environment['PATH'] = "$env:WINDIR\System32;$env:WINDIR"
     $start.Environment['QT_QPA_PLATFORM'] = 'windows'
-    $start.Environment['REGMAP_UI_STYLE'] = 'ela'
     $start.Environment['APPDATA'] = Join-Path $smokeRoot 'profile/Roaming'
     $start.Environment['LOCALAPPDATA'] = Join-Path $smokeRoot 'profile/Local'
     $process = [Diagnostics.Process]::Start($start)

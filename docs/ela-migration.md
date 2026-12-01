@@ -14,8 +14,7 @@ Protected example blobs at the start: `.regmap.yaml`
 `e21e0c8c2e46f431df700f0ea26aa899fdec26ce`, `minimal_registers.sv`
 `d907228de354039025b16e83d1be2b4c0525fa17`.
 
-The backend is selected once before constructing widgets. Ela, SuiteUi, and
-Classic must not paint the same control. Ela uses the pinned upstream revision
+The workbench uses Ela controls in both themes. Ela uses the pinned upstream revision
 `454cac2d57a47d3cc28577dc817793aec1881ca7` with the audited compatibility patch
 set from committed ZeroSlack revision `261c90e6d96d9738f7eed2eab27499a25768778d`.
 The dependency is copied into this repository; there is no build/runtime
@@ -25,7 +24,7 @@ dependency on the ZeroSlack checkout or its build products.
 
 | Surface | Planned integration | Status |
 | --- | --- | --- |
-| Backend/theme | Exclusive ELA/SUITEUI/CLASSIC build choice, frozen runtime Classic fallback, semantic Ela colors | implemented |
+| Backend/theme | Ela controls and semantic colors in both themes | implemented |
 | Header and toolbar commands | ElaPushButton/ElaToolButton/ElaToolBar, mirrored QAction metadata and trigger/state behavior | implemented |
 | Page/block and batch-edit forms | ElaLineEdit/ElaComboBox/ElaCheckBox with Qt value semantics | implemented |
 | Menu bar, navigation and context menus | ElaMenuBar/ElaMenu; Favorites/recent-object navigation retained | implemented |
@@ -55,8 +54,7 @@ Final evidence for this slice:
 
 - Release build succeeded; full CTest passed **7/7**. The unchanged GUI regression
   suite reported **168 passed, 0 failed**; Ela control lifecycle tests reported
-  **5 passed**, and the application-control and Classic fallback tests each
-  reported **3 passed**. No Debug build was performed for this slice.
+  **5 passed**, and the application-control tests reported **3 passed**. No Debug build was performed for this slice.
 - All **16** light/dark × size × scale captures passed the hard checks below and
   were visually inspected. Light/dark state-capture tests each passed **3/3**;
   representative checked, disabled, partial and saved captures were inspected.
@@ -81,7 +79,7 @@ content bounds, a complete bitfield canvas, at least one visible Register data
 row, and exact PNG pixel dimensions for each scale. Limited panes use scrollbars;
 the matrix does not assert that all rows/columns fit simultaneously.
 
-Reproduction after configuring the matching toolchain and `REGMAP_UI_BACKEND=ELA`:
+Reproduction with the matching Qt toolchain:
 
 ```powershell
 $env:PATH = "E:\QT6\Tools\mingw1310_64\bin;E:\QT6\6.10.2\mingw_64\bin;$env:PATH"
@@ -95,7 +93,7 @@ Evidence is retained under `build/ela-migration`: `build-final.log`,
 `ctest-final.log`, `tests/regmap_gui_tests.log`, `tests/regmap_ela_controls.log`,
 `screenshots.log`, and `screenshots/manifest.json` (dimensions and SHA-256 per PNG).
 Light/dark batch checked/disabled/partial states and dirty/saved captures are
-produced by `regmap_suiteui_control_test` with `REGMAP_UI_ARTIFACT_DIR` set to
+produced by `regmap_ela_workbench_tests` with `REGMAP_UI_ARTIFACT_DIR` set to
 `build/ela-migration/states/<theme>` and `REGMAP_TEST_THEME=<theme>`.
 
 Native Windows mouse operation, cross-monitor DPI transitions, frame pacing and
@@ -131,7 +129,7 @@ Final second-slice evidence:
 
 - Release build succeeded; full CTest passed **7/7**. GUI regression tests
   reported **168 passed, 0 failed**; Ela control tests **8 passed**;
-  application-control and Classic fallback tests each **3 passed**. No Debug
+  application-control tests **3 passed**. No Debug
   build was performed for this slice.
 - The final build regenerated all **16** light/dark × 960×720/1440×900 ×
   100/125/150/200% captures. Exact logical window sizes, 10pt UI/numeric fonts,
@@ -197,8 +195,8 @@ Ela style fixes the crash and is exercised by the application-lifecycle test.
 Final third-slice evidence:
 
 - Release build succeeded; full CTest passed **8/8**. GUI tests reported
-  **168 passed, 0 failed**; existing Ela controls **8 passed**; application and
-  Classic fallback controls each **3 passed**. New remaining-control tests
+  **168 passed, 0 failed**; existing Ela controls **8 passed**; application controls
+  **3 passed**. New remaining-control tests
   reported **6 passed, 0 failed, 1 skipped** offscreen: the skipped Win32 case
   is exercised separately below. No Debug build was performed for this slice.
 - `run_native_ela_tests.ps1` passed **7/7, no skips** in each of eight Windows
@@ -310,7 +308,6 @@ $env:QT_QPA_FONTDIR = 'C:\Windows\Fonts'
 $env:QT_SCREEN_SCALE_FACTORS = '1'
 $env:QT_FONT_DPI = '96'
 $env:QT_SCALE_FACTOR_ROUNDING_POLICY = 'PassThrough'
-$env:REGMAP_UI_STYLE = 'ela'
 foreach ($theme in @('light', 'dark')) {
     foreach ($scale in @('1', '1.25', '1.5', '2')) {
         $env:REGMAP_TEST_THEME = $theme

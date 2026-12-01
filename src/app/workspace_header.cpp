@@ -65,15 +65,6 @@ public:
             outline.addEllipse(QRectF(2.5, 2.5, 10.5, 10.5));
             outline.moveTo(11.5, 11.5); outline.lineTo(17, 17);
             break;
-        case WorkspaceGlyph::undo:
-        case WorkspaceGlyph::redo:
-            if (glyph_ == WorkspaceGlyph::redo) {
-                painter->translate(20, 0);
-                painter->scale(-1, 1);
-            }
-            outline.moveTo(7.5, 3.5); outline.lineTo(3, 8); outline.lineTo(7.5, 12.5);
-            outline.moveTo(3, 8); outline.lineTo(11, 8); outline.cubicTo(16, 8, 17, 11, 17, 16);
-            break;
         case WorkspaceGlyph::sun:
             outline.addEllipse(QRectF(6, 6, 8, 8));
             for (int angle = 0; angle < 360; angle += 45) {
@@ -104,7 +95,7 @@ QIcon workspaceIcon(WorkspaceGlyph glyph)
     return QIcon(new WorkspaceIconEngine(glyph));
 }
 
-WorkspaceHeader::WorkspaceHeader(QWidget* tools, QWidget* search, QWidget* theme, QWidget* parent)
+WorkspaceHeader::WorkspaceHeader(QWidget* search, QWidget* theme, QWidget* parent)
     : QWidget(parent), leading_(new QWidget(this)), search_(search), theme_(theme), document_(new QLabel(this))
 {
     setObjectName(QStringLiteral("workspaceHeader"));
@@ -122,8 +113,6 @@ WorkspaceHeader::WorkspaceHeader(QWidget* tools, QWidget* search, QWidget* theme
     auto* name = new QLabel(QStringLiteral("Csrio"), leading_);
     name->setObjectName(QStringLiteral("workspaceBrand"));
     row->addWidget(name);
-    row->addSpacing(6);
-    row->addWidget(tools);
     search_->setParent(this);
     theme_->setParent(this);
     document_->setObjectName(QStringLiteral("workspaceDocument"));

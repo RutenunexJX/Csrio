@@ -36,7 +36,6 @@ private slots:
     void initTestCase()
     {
         WorkbenchTheme::apply(*qApp, WorkbenchTheme::Mode::light);
-        QCOMPARE(WorkbenchControls::backend(), WorkbenchControls::Backend::ela);
     }
 
     void realControlsAndTheme()

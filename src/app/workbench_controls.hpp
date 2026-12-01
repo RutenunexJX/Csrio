@@ -26,10 +26,6 @@ class QTreeView;
 class QWidget;
 
 namespace WorkbenchControls {
-enum class Backend { classic, suiteUi, ela };
-
-// Fixed at first use, before creating controls. Theme changes never replace it.
-[[nodiscard]] Backend backend();
 void initialize(QApplication& application);
 void updateTheme(WorkbenchTheme::Mode mode);
 

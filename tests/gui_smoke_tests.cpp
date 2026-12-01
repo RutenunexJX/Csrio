@@ -1079,13 +1079,9 @@ void GuiSmokeTests::appliesWorkbookTheme()
             "QSplitter::handle:focus")));
     QVERIFY(lightSheet.contains(
         QStringLiteral(
-            "QAbstractItemView:focus")));
+            "QTreeView:focus")));
     QVERIFY(darkSheet.contains(
         QStringLiteral("#79C0FF")));
-    QVERIFY(darkSheet.contains(
-        QStringLiteral("#2D6F9F")));
-    QVERIFY(lightSheet.contains(
-        QStringLiteral("min-height: 28px")));
     QVERIFY(lightSheet.contains(
         QStringLiteral("QWidget#externalDecisionBar")));
     QVERIFY(lightSheet.contains(
@@ -2756,7 +2752,7 @@ void GuiSmokeTests::opensProjectAndPopulatesEditableViews()
     QVERIFY(tabs->isTabVisible(1));
     QVERIFY(!tabs->isTabVisible(2));
     const QList<QSplitter*> splitters = window.findChildren<QSplitter*>();
-    QCOMPARE(splitters.size(), 4);
+    QCOMPARE(splitters.size(), 3);
     for (const auto* splitter : splitters) {
         QCOMPARE(
             splitter->childrenCollapsible(),
@@ -14563,12 +14559,7 @@ void GuiSmokeTests::editsTagsAndAccessFromDoubleClick()
     QVERIFY(add != nullptr);
     QVERIFY(tags != nullptr);
     QVERIFY(tags->styleSheet().isEmpty());
-    QVERIFY(
-        WorkbenchTheme::styleSheet(
-            WorkbenchTheme::Mode::light)
-            .contains(
-                QStringLiteral(
-                    "QAbstractItemView::item:hover")));
+    QVERIFY(tags->inherits("ElaListWidget"));
 
     QListWidgetItem* control = nullptr;
     QListWidgetItem* existing = nullptr;

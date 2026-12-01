@@ -151,13 +151,16 @@ private slots:
         QTRY_COMPARE(doc->text(), QString("test.regmap.yaml"));
         QCOMPARE(QFileInfo(doc->toolTip()), QFileInfo(path));
         QVERIFY(window.findChildren<QMenuBar*>().isEmpty());
-        auto* tools = header->findChild<QToolBar*>("workbenchHistoryToolBar");
-        QVERIFY(tools);
-        auto* undo = tools->findChild<QToolButton*>("undoButton");
-        auto* redo = tools->findChild<QToolButton*>("redoButton");
-        QVERIFY(undo && redo && !undo->icon().isNull() && !redo->icon().isNull());
-        QCOMPARE(undo->defaultAction(), window.findChild<QAction*>("undoAction"));
-        QCOMPARE(redo->defaultAction(), window.findChild<QAction*>("redoAction"));
+        auto* brand = header->findChild<QLabel*>("workspaceBrand");
+        auto* undo = window.findChild<QAction*>("undoAction");
+        auto* redo = window.findChild<QAction*>("redoAction");
+        QVERIFY(brand && undo && redo);
+        QVERIFY(!header->findChild<QToolBar*>("workbenchHistoryToolBar"));
+        for (auto* button : header->findChildren<QToolButton*>()) {
+            QVERIFY(button->defaultAction() != undo && button->defaultAction() != redo);
+        }
+        QCOMPARE(undo->shortcut(), QKeySequence(Qt::CTRL | Qt::Key_Z));
+        QCOMPARE(redo->shortcut(), QKeySequence(Qt::CTRL | Qt::Key_Y));
         QVERIFY(!undo->isEnabled() && !redo->isEnabled());
         QVERIFY(!theme->icon().isNull());
         QCOMPARE(theme->toolTip(), QString("Switch to dark theme"));
@@ -168,15 +171,13 @@ private slots:
         QCOMPARE(WorkbenchTheme::currentMode(), WorkbenchTheme::Mode::light);
 #ifdef Q_OS_WIN
         const auto verifyCaptionHit = [&window](QWidget* control, const QPoint& hit) {
-            if (QApplication::platformName() != "windows" || !window.findChild<QWidget*>("workbenchAppBar")) return;
+            if (QApplication::platformName() != "windows") return;
             const auto handle = reinterpret_cast<HWND>(window.winId());
             const QPoint client = control->mapTo(&window, hit);
             POINT point{qRound(client.x() * window.devicePixelRatioF()), qRound(client.y() * window.devicePixelRatioF())};
             ClientToScreen(handle, &point);
             QCOMPARE(SendMessageW(handle, WM_NCHITTEST, 0, MAKELPARAM(point.x, point.y)), LRESULT(HTCLIENT));
         };
-        verifyCaptionHit(undo, undo->rect().center());
-        verifyCaptionHit(redo, redo->rect().center());
         verifyCaptionHit(theme, theme->rect().center());
 #endif
         auto* openButton = window.findChild<QToolButton*>("openProjectButton");
@@ -205,19 +206,19 @@ private slots:
         QVERIFY(controller->editWorkspace("Describe the third page", [](regmap::Workspace& workspace) {
             workspace.addressSpaces.back().description = "Peripheral register banks";
         }));
-        QTRY_VERIFY(undo->isEnabled() && undo->toolTip().contains("Describe the third page"));
-        QTest::mouseClick(undo, Qt::LeftButton);
+        QTRY_VERIFY(undo->isEnabled());
+        tree->setFocus();
+        QTest::keyClick(tree, Qt::Key_Z, Qt::ControlModifier);
         QTRY_VERIFY(controller->workspace()->addressSpaces.back().description.empty());
-        QTRY_VERIFY(redo->isEnabled() && redo->toolTip().contains("Describe the third page"));
-        QTest::mouseClick(redo, Qt::LeftButton);
+        QTRY_VERIFY(redo->isEnabled());
+        QTest::keyClick(tree, Qt::Key_Y, Qt::ControlModifier);
         QTRY_COMPARE(controller->workspace()->addressSpaces.back().description, std::string("Peripheral register banks"));
         tree->expandAll();
         tree->setCurrentIndex(firstPage());
         for (const auto size : {QSize(1440, 900), QSize(960, 720)}) {
             window.resize(size);
             QTest::qWait(60);
-            const QRect toolsRect(tools->mapTo(header, QPoint()), tools->size());
-            QVERIFY(toolsRect.right() < search->geometry().left());
+            QVERIFY(brand->mapTo(header, brand->rect().topRight()).x() < search->geometry().left());
             QVERIFY(search->geometry().right() < doc->geometry().left());
             QVERIFY(qAbs(search->mapTo(&window, search->rect().center()).x() - window.width() / 2) <= 2);
             QVERIFY(doc->geometry().right() < theme->geometry().left());
@@ -322,6 +323,7 @@ private slots:
         auto* panel = window.findChild<QWidget*>("hierarchyPanel");
         auto* search = window.findChild<QWidget*>("windowSearch");
         auto* caption = window.findChild<QWidget*>("workbenchAppBar");
+        QVERIFY(caption && caption->inherits("ElaAppBar"));
         auto* drawer = window.findChild<QWidget*>("resultsPanel");
         auto* results = window.findChild<QToolButton*>("resultsToggleButton");
         QVERIFY(registers && context && panel && search && drawer && results);
@@ -334,10 +336,8 @@ private slots:
             QTRY_VERIFY(context->isVisible() && registers->isVisible());
             const int gap = registers->mapTo(&window, QPoint()).y() - context->mapTo(&window, context->rect().bottomLeft()).y() - 1;
             QVERIFY(gap >= 0 && gap <= context->parentWidget()->layout()->spacing());
-            if (caption) {
-                QVERIFY(caption->isAncestorOf(search));
-                QTRY_VERIFY(qAbs(search->mapTo(&window, search->rect().center()).x() - window.width() / 2) <= 2);
-            }
+            QVERIFY(caption->isAncestorOf(search));
+            QTRY_VERIFY(qAbs(search->mapTo(&window, search->rect().center()).x() - window.width() / 2) <= 2);
             QVERIFY(results->isVisible() && results->isEnabled());
             if (!results->isChecked()) results->click();
             QTRY_VERIFY(drawer->isVisible());
@@ -352,7 +352,7 @@ private slots:
         Q_EMIT registers->clicked(open);
         QTRY_VERIFY(fields->isVisible());
         QTRY_VERIFY(!registers->isVisible());
-        QVERIFY(fields->viewport()->height() >= 100);
+        QTRY_VERIFY(fields->viewport()->height() >= 100);
         auto* values = window.findChild<QToolButton*>("enumValuesToggle");
         QVERIFY(values->isVisible());
         QVERIFY(!window.findChild<QTableView*>("enumView")->isVisible());
@@ -381,12 +381,13 @@ private slots:
         QVERIFY(window.findChild<QLineEdit*>("globalSearchEdit"));
         QVERIFY(window.findChild<QAction*>("allSearchResultsAction"));
     }
-    void previewsPropertyValuesAndLocatesCells()
+    void showsOnlyChangeListAndLocatesObjects()
     {
         QTemporaryDir directory;
         const auto path = makeProject(directory.path());
         QVERIFY(!path.isEmpty());
         MainWindow window; QVERIFY(window.openProjectPath(path));
+        window.resize(1280, 800);
         window.show();
         auto* controller = window.findChild<ProjectController*>();
         QVERIFY(controller->editWorkspace("Describe change", [](regmap::Workspace& model) {
@@ -401,16 +402,14 @@ private slots:
         if (!results->isChecked()) results->click();
         QTRY_VERIFY(tabs->isVisible());
         tabs->setCurrentIndex(2);
-        auto* details = window.findChild<QTableView*>("diffDetailsView");
-        QTRY_COMPARE(details->model()->rowCount(), 1);
-        QCOMPARE(details->model()->index(0, 1).data().toString(), QString("description"));
-        QCOMPARE(details->model()->index(0, 2).data().toString(), QString("Saved description"));
-        QCOMPARE(details->model()->index(0, 3).data().toString(), QString("Updated description"));
-        QVERIFY(details->model()->index(0, 0).data().toString().endsWith("Block_0 / REG_1"));
-        Q_EMIT details->doubleClicked(details->model()->index(0, 1));
+        QCOMPARE(tabs->currentWidget()->findChildren<QTableView*>(), QList<QTableView*>{changes});
+        QVERIFY(tabs->currentWidget()->findChildren<QSplitter*>().isEmpty());
+        QTRY_COMPARE(changes->currentIndex().row(), 0);
+        QTRY_COMPARE(changes->geometry(), tabs->currentWidget()->contentsRect());
+        changes->setFocus();
+        QTest::keyClick(changes, Qt::Key_Return);
         auto* registers = window.findChild<QTableView*>("registerView");
-        QCOMPARE(registers->currentIndex().row(), 1);
-        QCOMPARE(registers->currentIndex().column(), column(registers, "Description"));
+        QTRY_COMPARE(registers->currentIndex().data(Qt::UserRole + 1).toString(), QString("reg-1"));
         QVERIFY(controller->editWorkspace("Hardware access", [](regmap::Workspace& model) {
             regmap::findField(model, "field-0")->hardwareAccess = regmap::AccessMode::readOnly;
         }));
@@ -421,17 +420,15 @@ private slots:
             return -1;
         };
         QTRY_VERIFY(changedFieldRow() >= 0);
-        changes->setCurrentIndex(changes->model()->index(changedFieldRow(), 0));
-        QTRY_COMPARE(details->model()->index(0, 1).data().toString(), QString("hw_access"));
-        QCOMPARE(details->model()->rowCount(), 1);
-        QCOMPARE(details->model()->index(0, 2).data().toString(), QString("none"));
-        QCOMPARE(details->model()->index(0, 3).data().toString(), QString("ro"));
-        Q_EMIT details->doubleClicked(details->model()->index(0, 1));
+        const auto fieldChange = changes->model()->index(changedFieldRow(), 0);
+        changes->scrollTo(fieldChange);
+        const auto point = changes->visualRect(fieldChange).center();
+        QTest::mouseClick(changes->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+        const auto output = qEnvironmentVariable("REGMAP_UI_ARTIFACT_DIR");
+        if (!output.isEmpty()) QVERIFY(window.grab().save(output + "/diff.png"));
+        QTest::mouseDClick(changes->viewport(), Qt::LeftButton, Qt::NoModifier, point);
         auto* fields = window.findChild<QTableView*>("fieldView");
-        const int hardwareAccess = column(fields, "HW Access");
-        QVERIFY(hardwareAccess >= 0);
-        QVERIFY(!fields->isColumnHidden(hardwareAccess));
-        QCOMPARE(fields->currentIndex().column(), hardwareAccess);
+        QTRY_COMPARE(fields->currentIndex().data(Qt::UserRole + 1).toString(), QString("field-0"));
     }
     void navigatesBackWithCellAndScrollContext()
     {
@@ -449,7 +446,7 @@ private slots:
         auto* search = window.findChild<QLineEdit*>("globalSearchEdit");
         QVERIFY(search && search->isVisible());
 #ifdef Q_OS_WIN
-        if (QApplication::platformName() == "windows" && window.findChild<QWidget*>("workbenchAppBar")) {
+        if (QApplication::platformName() == "windows") {
             const auto handle = reinterpret_cast<HWND>(window.winId());
             const auto hit = [&](QPoint position) {
                 POINT screen{qRound(position.x() * window.devicePixelRatioF()), qRound(position.y() * window.devicePixelRatioF())};

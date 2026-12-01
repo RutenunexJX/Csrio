@@ -19,6 +19,7 @@
 #include <QStandardItemModel>
 #include <QTest>
 #include <QVBoxLayout>
+#include <memory>
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -76,7 +77,6 @@ private slots:
             ? WorkbenchTheme::Mode::dark : WorkbenchTheme::Mode::light);
         output_ = qEnvironmentVariable("REGMAP_UI_ARTIFACT_DIR");
         if (!output_.isEmpty()) QVERIFY(QDir().mkpath(output_));
-        QCOMPARE(WorkbenchControls::backend(), WorkbenchControls::Backend::ela);
         if (qEnvironmentVariableIsSet("REGMAP_EXPECTED_SCALE"))
             QCOMPARE(qApp->primaryScreen()->devicePixelRatio(), qEnvironmentVariable("REGMAP_EXPECTED_SCALE").toDouble());
     }
@@ -343,6 +343,28 @@ private slots:
         if (expected != original) controller->undo();
         QTRY_COMPARE(table->model()->index(row, column).data().toString(), original);
         QVERIFY(!controller->isDirty());
+    }
+
+    void destroysOpenTagPopupWithWorkbench() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto manifest = directory.filePath("tag-popup.regmap.yaml");
+        QVERIFY(createFixture(manifest));
+        auto window = std::make_unique<MainWindow>();
+        QVERIFY(window->openProjectPath(manifest));
+        window->show();
+        auto* table = window->findChild<QTableView*>("registerView");
+        QVERIFY(table);
+        const auto tags = table->model()->index(0, 10);
+        QVERIFY(tags.isValid());
+        QCOMPARE(table->model()->headerData(tags.column(), Qt::Horizontal).toString(), QString("Tags"));
+        table->setCurrentIndex(tags);
+        QTest::keyClick(table, Qt::Key_F2);
+        QTRY_VERIFY(QApplication::activePopupWidget());
+        QPointer<QWidget> popup(QApplication::activePopupWidget());
+        QCOMPARE(popup->objectName(), QString("tagPopup"));
+        window.reset();
+        QVERIFY(popup.isNull());
     }
 
     void keepsTagFilterUnchangedOnFocusLoss() {

@@ -9,7 +9,7 @@ $ErrorActionPreference = 'Stop'
 $repository = Split-Path -Parent $PSScriptRoot
 $buildRoot = [IO.Path]::GetFullPath((Join-Path $repository $BuildDirectory))
 $cache = Get-Content -LiteralPath (Join-Path $buildRoot 'CMakeCache.txt') -Raw
-foreach ($entry in @('CMAKE_PROJECT_NAME:STATIC=Csrio', 'CMAKE_BUILD_TYPE:STRING=Release', 'REGMAP_UI_BACKEND:STRING=ELA', 'REGMAP_BUILD_TESTS:BOOL=OFF')) {
+foreach ($entry in @('CMAKE_PROJECT_NAME:STATIC=Csrio', 'CMAKE_BUILD_TYPE:STRING=Release', 'REGMAP_BUILD_APP:BOOL=ON', 'REGMAP_BUILD_TESTS:BOOL=OFF')) {
     if ($cache -notmatch "(?m)^$([regex]::Escape($entry))\r?$") { throw "Required configuration: $entry" }
 }
 if ($cache -notmatch '(?m)^CMAKE_HOME_DIRECTORY:INTERNAL=(.+)\r?$' -or

@@ -1,7 +1,6 @@
 #include "main_window.hpp"
 #include "project_controller.hpp"
 #include "workbench_theme.hpp"
-#include "workbench_controls.hpp"
 
 #include "regmap/core/model.hpp"
 
@@ -487,37 +486,35 @@ int main(int argumentCount, char* arguments[])
                     if (window.size() != expectedSize) {
                         result = 8; application.exit(result); return;
                     }
-                    if (WorkbenchControls::backend() == WorkbenchControls::Backend::ela) {
-                        for (const auto* name : {"registerPanelScroll", "fieldPanelScroll"}) {
-                            auto* scroll = window.findChild<QScrollArea*>(name);
-                            if (scroll && !scroll->isVisible()) continue;
-                            if (!scroll || !scroll->widget() ||
-                                scroll->widget()->height() < scroll->widget()->minimumSizeHint().height() ||
-                                scroll->widget()->width() < scroll->widget()->minimumSizeHint().width()) {
-                                QTextStream(stderr) << "Panel content clipped: " << name
-                                    << " content=" << (scroll && scroll->widget() ? scroll->widget()->width() : -1)
-                                    << 'x' << (scroll && scroll->widget() ? scroll->widget()->height() : -1)
-                                    << " minimum=" << (scroll && scroll->widget() ? scroll->widget()->minimumSizeHint().width() : -1)
-                                    << 'x' << (scroll && scroll->widget() ? scroll->widget()->minimumSizeHint().height() : -1)
-                                    << " visible=" << (scroll && scroll->isVisible()) << '\n';
-                                result = 13; application.exit(result); return;
-                            }
-                            if (scroll->widget()->height() > scroll->viewport()->height() &&
-                                scroll->verticalScrollBar()->maximum() <= 0) {
-                                result = 14; application.exit(result); return;
-                            }
+                    for (const auto* name : {"registerPanelScroll", "fieldPanelScroll"}) {
+                        auto* scroll = window.findChild<QScrollArea*>(name);
+                        if (scroll && !scroll->isVisible()) continue;
+                        if (!scroll || !scroll->widget() ||
+                            scroll->widget()->height() < scroll->widget()->minimumSizeHint().height() ||
+                            scroll->widget()->width() < scroll->widget()->minimumSizeHint().width()) {
+                            QTextStream(stderr) << "Panel content clipped: " << name
+                                << " content=" << (scroll && scroll->widget() ? scroll->widget()->width() : -1)
+                                << 'x' << (scroll && scroll->widget() ? scroll->widget()->height() : -1)
+                                << " minimum=" << (scroll && scroll->widget() ? scroll->widget()->minimumSizeHint().width() : -1)
+                                << 'x' << (scroll && scroll->widget() ? scroll->widget()->minimumSizeHint().height() : -1)
+                                << " visible=" << (scroll && scroll->isVisible()) << '\n';
+                            result = 13; application.exit(result); return;
                         }
-                        auto* bitfield = window.findChild<QWidget*>("bitfieldView");
-                        if (!bitfield || bitfield->height() < 188) {
-                            result = 15; application.exit(result); return;
+                        if (scroll->widget()->height() > scroll->viewport()->height() &&
+                            scroll->verticalScrollBar()->maximum() <= 0) {
+                            result = 14; application.exit(result); return;
                         }
-                        auto* registers = window.findChild<QTableView*>("registerView");
-                        if (!registers || (registers->isVisible() && (registers->height() < 104 ||
-                            !registers->parentWidget()->rect().contains(registers->geometry()) ||
-                            registers->viewport()->height() < registers->verticalHeader()->defaultSectionSize()))) {
-                            QTextStream(stderr) << "Register table lost its visible data row\n";
-                            result = 16; application.exit(result); return;
-                        }
+                    }
+                    auto* bitfield = window.findChild<QWidget*>("bitfieldView");
+                    if (!bitfield || bitfield->height() < 188) {
+                        result = 15; application.exit(result); return;
+                    }
+                    auto* registers = window.findChild<QTableView*>("registerView");
+                    if (!registers || (registers->isVisible() && (registers->height() < 104 ||
+                        !registers->parentWidget()->rect().contains(registers->geometry()) ||
+                        registers->viewport()->height() < registers->verticalHeader()->defaultSectionSize()))) {
+                        QTextStream(stderr) << "Register table lost its visible data row\n";
+                        result = 16; application.exit(result); return;
                     }
                     if (!controlsFit()) {
                         QTextStream(stderr) << "Workspace controls clipped or overlapping after update\n";

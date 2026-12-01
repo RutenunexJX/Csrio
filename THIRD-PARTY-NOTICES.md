@@ -14,8 +14,7 @@ following components retain their original copyrights and licenses.
 | Qt 6.10.2 | LGPLv3 for selected modules, plus bundled dependencies' own terms | `thirdparty/runtime-licenses/Qt-LGPLv3.txt`, `GCC-COPYING3.txt` |
 | MinGW GCC, MinGW-w64, winpthreads | Upstream licenses and GCC runtime exception | `thirdparty/runtime-licenses/` |
 
-The optional SuiteApp/SuiteUi SDKs are separately installed dependencies. Their
-redistribution permission is not supplied by this repository's license.
+The optional SuiteApp SDK is installed separately. Permission to redistribute it is not supplied by this repository's license.
 See [asset provenance](docs/ASSET-PROVENANCE.md) for the application icon.
 
 Before distributing public binaries, provide the corresponding sources and

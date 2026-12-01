@@ -8,7 +8,6 @@
 #include <QScreen>
 #include <QTimer>
 
-#ifdef REGMAP_ENABLE_ELA
 #include <ElaMessageBar.h>
 #include <ElaToolTip.h>
 
@@ -75,18 +74,13 @@ private:
     QTimer timer_;
 };
 }
-#endif
 
 namespace WorkbenchControls {
 void installToolTip(QWidget* widget)
 {
-#ifdef REGMAP_ENABLE_ELA
-    if (!widget || backend() != Backend::ela || widget->property("regmapElaToolTip").toBool()) return;
+    if (!widget || widget->property("regmapElaToolTip").toBool()) return;
     widget->setProperty("regmapElaToolTip", true);
     new ControlToolTip(widget);
-#else
-    Q_UNUSED(widget);
-#endif
 }
 
 void dismissMessage(QWidget* parent)
@@ -98,8 +92,7 @@ void dismissMessage(QWidget* parent)
 
 QWidget* successMessage(QWidget* parent, const QString& title, const QString& text, int duration)
 {
-#ifdef REGMAP_ENABLE_ELA
-    if (!parent || backend() != Backend::ela || !parent->isVisible() || parent->width() < 240 || parent->height() < 200) return nullptr;
+    if (!parent || !parent->isVisible() || parent->width() < 240 || parent->height() < 200) return nullptr;
     dismissMessage(parent);
     ElaMessageBar::success(ElaMessageBarType::BottomRight, title, text, qMax(1, duration), parent);
     auto* bar = parent->findChild<ElaMessageBar*>(QStringLiteral("ElaMessageBar"), Qt::FindDirectChildrenOnly);
@@ -114,9 +107,5 @@ QWidget* successMessage(QWidget* parent, const QString& title, const QString& te
     QAccessibleEvent announced(bar, QAccessible::Alert);
     QAccessible::updateAccessibility(&announced);
     return bar;
-#else
-    Q_UNUSED(parent); Q_UNUSED(title); Q_UNUSED(text); Q_UNUSED(duration);
-    return nullptr;
-#endif
 }
 }

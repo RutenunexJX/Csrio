@@ -6,7 +6,6 @@
 #include <QTimer>
 #include <QVBoxLayout>
 
-#ifdef REGMAP_ENABLE_ELA
 #include <ElaDrawerArea.h>
 
 namespace {
@@ -148,56 +147,39 @@ PanelMotion* motion(QWidget* panel)
                                                 Qt::FindDirectChildrenOnly) : nullptr;
 }
 }
-#endif
 
 namespace WorkbenchControls {
 void installPanelMotion(QWidget* panel, Qt::Edge edge)
 {
-#ifdef REGMAP_ENABLE_ELA
-    if (panel && panel->layout() && backend() == Backend::ela && !motion(panel))
+    if (panel && panel->layout() && !motion(panel))
         new PanelMotion(panel, edge);
-#else
-    Q_UNUSED(panel); Q_UNUSED(edge);
-#endif
 }
 
 void setPanelVisible(QWidget* panel, bool visible)
 {
     if (!panel) return;
-#ifdef REGMAP_ENABLE_ELA
     if (auto* controller = motion(panel)) { controller->setVisible(visible); return; }
-#endif
     panel->setVisible(visible);
 }
 
 bool panelRequestedVisible(QWidget* panel)
 {
-#ifdef REGMAP_ENABLE_ELA
     if (auto* controller = motion(panel)) return controller->requested();
-#endif
     return panel && panel->isVisible();
 }
 
 void finishPanelAnimations(QWidget* window)
 {
-#ifdef REGMAP_ENABLE_ELA
     for (auto* controller : window->findChildren<PanelMotion*>()) controller->finish();
-#else
-    Q_UNUSED(window);
-#endif
 }
 
 void focusWhenVisible(QWidget* widget, Qt::FocusReason reason)
 {
-#ifdef REGMAP_ENABLE_ELA
     for (auto* parent = widget; parent; parent = parent->parentWidget()) {
         if (auto* controller = motion(parent)) { controller->requestFocus(widget, reason); return; }
     }
-#endif
     widget->setFocus(reason);
 }
 }
 
-#ifdef REGMAP_ENABLE_ELA
 #include "workbench_panel_motion.moc"
-#endif

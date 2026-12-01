@@ -26,7 +26,6 @@
 #include <QToolButton>
 #include <memory>
 
-#ifdef REGMAP_ENABLE_ELA
 #include <ElaApplication.h>
 #include <ElaCheckBox.h>
 #include <ElaComboBox.h>
@@ -42,26 +41,8 @@
 #include <ElaToolButton.h>
 #include <ElaTreeView.h>
 #include <ElaText.h>
-#endif
 
 namespace WorkbenchControls {
-Backend backend()
-{
-    static const Backend selected = [] {
-        if (qEnvironmentVariable("REGMAP_UI_STYLE") == QStringLiteral("classic"))
-            return Backend::classic;
-#ifdef REGMAP_ENABLE_ELA
-        return Backend::ela;
-#elif defined(REGMAP_ENABLE_SUITEUI)
-        return Backend::suiteUi;
-#else
-        return Backend::classic;
-#endif
-    }();
-    return selected;
-}
-
-#ifdef REGMAP_ENABLE_ELA
 namespace {
 template<class Control>
 class FocusControl : public Control {
@@ -174,7 +155,6 @@ Control* prepare(Control* control, int minimumHeight = WorkbenchTheme::metrics()
     control->setMinimumSize(0, minimumHeight);
     control->setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
     control->setFont(qApp->font());
-    control->setProperty("regmapElaControl", true);
     control->setFocusPolicy(Qt::StrongFocus);
     installToolTip(control);
     return control;
@@ -211,12 +191,10 @@ void mapTheme(WorkbenchTheme::Mode mode)
     set(ToggleSwitchNoToggledCenter, t.mutedText);
 }
 } // namespace
-#endif
 
 void initialize(QApplication& application)
 {
-#ifdef REGMAP_ENABLE_ELA
-    if (backend() != Backend::ela || application.property("regmapElaInitialized").toBool()) return;
+    if (application.property("regmapElaInitialized").toBool()) return;
     const auto font = application.font();
     const bool nativeSiblings = QApplication::testAttribute(Qt::AA_DontCreateNativeWidgetSiblings);
     eApp->init();
@@ -225,34 +203,20 @@ void initialize(QApplication& application)
     application.setProperty("regmapElaInitialized", true);
     mapTheme(WorkbenchTheme::Mode::light);
     mapTheme(WorkbenchTheme::Mode::dark);
-#else
-    Q_UNUSED(application);
-#endif
 }
 
 void updateTheme(WorkbenchTheme::Mode mode)
 {
-#ifdef REGMAP_ENABLE_ELA
-    if (backend() == Backend::ela) {
-        qApp->setProperty("ElaReducedMotion", WorkbenchTheme::reducedMotionEnabled());
-        eTheme->setThemeMode(mode == WorkbenchTheme::Mode::light
-                                ? ElaThemeType::Light : ElaThemeType::Dark);
-    }
-#else
-    Q_UNUSED(mode);
-#endif
+    qApp->setProperty("ElaReducedMotion", WorkbenchTheme::reducedMotionEnabled());
+    eTheme->setThemeMode(mode == WorkbenchTheme::Mode::light
+                            ? ElaThemeType::Light : ElaThemeType::Dark);
 }
 
 QPushButton* pushButton(QWidget* parent)
 {
-#ifdef REGMAP_ENABLE_ELA
-    if (backend() == Backend::ela) {
-        auto* button = prepare(new ActionButton(parent), WorkbenchTheme::metrics().standardControlHeight);
-        button->setBorderRadius(WorkbenchTheme::metrics().smallRadius);
-        return button;
-    }
-#endif
-    return new QPushButton(parent);
+    auto* button = prepare(new ActionButton(parent), WorkbenchTheme::metrics().standardControlHeight);
+    button->setBorderRadius(WorkbenchTheme::metrics().smallRadius);
+    return button;
 }
 QPushButton* pushButton(const QString& text, QWidget* parent)
 {
@@ -262,57 +226,39 @@ QPushButton* pushButton(const QString& text, QWidget* parent)
 }
 QToolButton* toolButton(QWidget* parent)
 {
-#ifdef REGMAP_ENABLE_ELA
-    if (backend() == Backend::ela) {
-        auto* button = prepare(new FocusControl<ElaToolButton>(parent));
-        // Match QToolButton: mouse clicks must not steal an active cell editor's
-        // focus before MainWindow's transactional navigation guard runs.
-        button->setFocusPolicy(Qt::TabFocus);
-        button->setPopupMode(QToolButton::DelayedPopup);
-        button->setIconSize(QSize(16, 16));
-        button->setBorderRadius(WorkbenchTheme::metrics().smallRadius);
-        button->setIsTransparent(false);
-        QObject::connect(button, &QToolButton::toggled, button, &ElaToolButton::setIsSelected);
-        return button;
-    }
-#endif
-    return new QToolButton(parent);
+    auto* button = prepare(new FocusControl<ElaToolButton>(parent));
+    // Match QToolButton: mouse clicks must not steal an active cell editor's
+    // focus before MainWindow's transactional navigation guard runs.
+    button->setFocusPolicy(Qt::TabFocus);
+    button->setPopupMode(QToolButton::DelayedPopup);
+    button->setIconSize(QSize(16, 16));
+    button->setBorderRadius(WorkbenchTheme::metrics().smallRadius);
+    button->setIsTransparent(false);
+    QObject::connect(button, &QToolButton::toggled, button, &ElaToolButton::setIsSelected);
+    return button;
 }
 QLineEdit* lineEdit(QWidget* parent)
 {
-#ifdef REGMAP_ENABLE_ELA
-    if (backend() == Backend::ela) {
-        auto* edit = prepare(new TextInput(parent));
-        edit->setIsClearButtonEnable(false);
-        edit->setStyleSheet({});
-        edit->setTextMargins(8, 0, 8, 0);
-        return edit;
-    }
-#endif
-    return new QLineEdit(parent);
+    auto* edit = prepare(new TextInput(parent));
+    edit->setIsClearButtonEnable(false);
+    edit->setStyleSheet({});
+    edit->setTextMargins(8, 0, 8, 0);
+    return edit;
 }
 QComboBox* comboBox(QWidget* parent)
 {
-#ifdef REGMAP_ENABLE_ELA
-    if (backend() == Backend::ela) return prepare(new ChoiceBox(parent));
-#endif
-    return new QComboBox(parent);
+    return prepare(new ChoiceBox(parent));
 }
 
 QLabel* label(QWidget* parent)
 {
-#ifdef REGMAP_ENABLE_ELA
-    if (backend() == Backend::ela) {
-        auto* text = new ElaText(parent);
-        text->setThemeColorEnabled(false);
-        text->setStyleSheet({});
-        text->setPalette(QPalette());
-        text->setFont(qApp->font());
-        text->setWordWrap(false);
-        return text;
-    }
-#endif
-    return new QLabel(parent);
+    auto* text = new ElaText(parent);
+    text->setThemeColorEnabled(false);
+    text->setStyleSheet({});
+    text->setPalette(QPalette());
+    text->setFont(qApp->font());
+    text->setWordWrap(false);
+    return text;
 }
 
 QLabel* label(const QString& text, QWidget* parent)
@@ -324,68 +270,47 @@ QLabel* label(const QString& text, QWidget* parent)
 
 QDialog* contentDialog(QWidget* parent)
 {
-#ifdef REGMAP_ENABLE_ELA
-    if (backend() == Backend::ela) {
-        auto* dialog = new ContentDialog(parent);
-        dialog->setStandardButtonsVisible(false);
-        dialog->setFont(qApp->font());
-        auto* central = new QWidget(dialog);
-        auto* shell = new QVBoxLayout(central);
-        shell->setContentsMargins(0, 0, 0, 0);
-        auto* title = label(dialog->windowTitle(), central);
-        title->setObjectName(QStringLiteral("contentDialogTitle"));
-        title->setContentsMargins(16, 16, 16, 0);
-        auto font = title->font(); font.setBold(true); title->setFont(font);
-        QObject::connect(dialog, &QWidget::windowTitleChanged, title, &QLabel::setText);
-        auto* body = new QWidget(central);
-        body->setObjectName(QStringLiteral("contentDialogBody"));
-        shell->addWidget(title); shell->addWidget(body);
-        dialog->setCentralWidget(central);
-        return dialog;
-    }
-#endif
-    return new QDialog(parent);
+    auto* dialog = new ContentDialog(parent);
+    dialog->setStandardButtonsVisible(false);
+    dialog->setFont(qApp->font());
+    auto* central = new QWidget(dialog);
+    auto* shell = new QVBoxLayout(central);
+    shell->setContentsMargins(0, 0, 0, 0);
+    auto* title = label(dialog->windowTitle(), central);
+    title->setObjectName(QStringLiteral("contentDialogTitle"));
+    title->setContentsMargins(16, 16, 16, 0);
+    auto font = title->font(); font.setBold(true); title->setFont(font);
+    QObject::connect(dialog, &QWidget::windowTitleChanged, title, &QLabel::setText);
+    auto* body = new QWidget(central);
+    body->setObjectName(QStringLiteral("contentDialogBody"));
+    shell->addWidget(title); shell->addWidget(body);
+    dialog->setCentralWidget(central);
+    return dialog;
 }
 
 QWidget* dialogContent(QDialog* dialog)
 {
-    if (auto* body = dialog->findChild<QWidget*>(QStringLiteral("contentDialogBody"))) return body;
-    return dialog;
+    return dialog->findChild<QWidget*>(QStringLiteral("contentDialogBody"));
 }
 QCheckBox* checkBox(const QString& text, QWidget* parent)
 {
-#ifdef REGMAP_ENABLE_ELA
-    if (backend() == Backend::ela) {
-        auto* check = prepare(new FocusControl<ElaCheckBox>(parent));
-        check->setText(text);
-        return check;
-    }
-#endif
-    return new QCheckBox(text, parent);
+    auto* check = prepare(new FocusControl<ElaCheckBox>(parent));
+    check->setText(text);
+    return check;
 }
 QMenu* menu(QWidget* parent)
 {
-#ifdef REGMAP_ENABLE_ELA
-    if (backend() == Backend::ela) {
-        auto* menu = new ElaMenu(parent);
-        menu->setNativeMenuBehavior(true);
-        menu->setFont(qApp->font());
-        menu->setMenuItemHeight(WorkbenchTheme::metrics().standardControlHeight);
-        return menu;
-    }
-#endif
-    return new QMenu(parent);
+    auto* menu = new ElaMenu(parent);
+    menu->setNativeMenuBehavior(true);
+    menu->setFont(qApp->font());
+    menu->setMenuItemHeight(WorkbenchTheme::metrics().standardControlHeight);
+    return menu;
 }
 QMenuBar* menuBar(QWidget* parent)
 {
-#ifdef REGMAP_ENABLE_ELA
-    if (backend() == Backend::ela) {
-        auto* bar = new ElaMenuBar(parent);
-        bar->setMinimumHeight(WorkbenchTheme::metrics().compactControlHeight);
-        return bar;
-    }
-#endif
-    return new QMenuBar(parent);
+    auto* bar = new ElaMenuBar(parent);
+    bar->setMinimumHeight(WorkbenchTheme::metrics().compactControlHeight);
+    return bar;
 }
 QMenu* addMenu(QMenuBar* parent, const QString& title)
 {
@@ -403,21 +328,12 @@ QMenu* addMenu(QMenu* parent, const QString& title)
 }
 QToolBar* toolBar(const QString& title, QWidget* parent)
 {
-#ifdef REGMAP_ENABLE_ELA
-    if (backend() == Backend::ela) {
-        auto* toolbar = new ElaToolBar(title, parent);
-        toolbar->setToolBarSpacing(WorkbenchTheme::metrics().baseSpacing);
-        return toolbar;
-    }
-#endif
-    return new QToolBar(title, parent);
+    auto* toolbar = new ElaToolBar(title, parent);
+    toolbar->setToolBarSpacing(WorkbenchTheme::metrics().baseSpacing);
+    return toolbar;
 }
 void addAction(QToolBar* toolbar, QAction* action)
 {
-    if (backend() != Backend::ela) {
-        toolbar->addAction(action);
-        return;
-    }
     auto* button = toolButton(toolbar);
     button->setDefaultAction(action);
     button->setToolButtonStyle(Qt::ToolButtonTextOnly);
@@ -437,26 +353,20 @@ void addAction(QToolBar* toolbar, QAction* action)
 }
 QTabWidget* tabWidget(QWidget* parent)
 {
-#ifdef REGMAP_ENABLE_ELA
-    if (backend() == Backend::ela) {
-        auto* tabs = new ElaTabWidget(parent);
-        tabs->setTabsClosable(false);
-        tabs->setMovable(false);
-        tabs->setAcceptDrops(false);
-        tabs->tabBar()->setAcceptDrops(false);
-        tabs->tabBar()->setUsesScrollButtons(true);
-        tabs->setIsContainerAcceptDrops(false);
-        tabs->setTabSize(QSize(140, WorkbenchTheme::metrics().standardControlHeight));
-        return tabs;
-    }
-#endif
-    return new QTabWidget(parent);
+    auto* tabs = new ElaTabWidget(parent);
+    tabs->setTabsClosable(false);
+    tabs->setMovable(false);
+    tabs->setAcceptDrops(false);
+    tabs->tabBar()->setAcceptDrops(false);
+    tabs->tabBar()->setUsesScrollButtons(true);
+    tabs->setIsContainerAcceptDrops(false);
+    tabs->setTabSize(QSize(140, WorkbenchTheme::metrics().standardControlHeight));
+    return tabs;
 }
 
 void styleScrollArea(QAbstractScrollArea* area)
 {
-#ifdef REGMAP_ENABLE_ELA
-    if (!area || backend() != Backend::ela || area->property("regmapElaScrollBars").toBool()) return;
+    if (!area || area->property("regmapElaScrollBars").toBool()) return;
     if (!area->property("regmapElaItemView").isValid()) area->setProperty("regmapElaItemView", false);
     if (auto* table = qobject_cast<QTableView*>(area)) {
         for (auto* header : {table->horizontalHeader(), table->verticalHeader()})
@@ -470,15 +380,11 @@ void styleScrollArea(QAbstractScrollArea* area)
     area->horizontalScrollBar()->setAccessibleName(QStringLiteral("Horizontal scroll"));
     area->verticalScrollBar()->setAccessibleName(QStringLiteral("Vertical scroll"));
     area->setProperty("regmapElaScrollBars", true);
-#else
-    Q_UNUSED(area);
-#endif
 }
 
 void enableSmoothScrolling(QAbstractScrollArea* area)
 {
-#ifdef REGMAP_ENABLE_ELA
-    if (!area || backend() != Backend::ela || area->property("regmapSmoothScrolling").toBool()) return;
+    if (!area || area->property("regmapSmoothScrolling").toBool()) return;
     styleScrollArea(area);
     area->setProperty("regmapSmoothScrolling", true);
     new PrecisionWheelRouter(area);
@@ -492,15 +398,11 @@ void enableSmoothScrolling(QAbstractScrollArea* area)
             ela->setWheelAnimationDuration(160);
         }
     }
-#else
-    Q_UNUSED(area);
-#endif
 }
 
 void styleHierarchy(QTreeView* view)
 {
-#ifdef REGMAP_ENABLE_ELA
-    if (!view || backend() != Backend::ela) return;
+    if (!view) return;
     auto* style = ElaTreeView::createStyle(qApp, qMax(28, view->fontMetrics().height() + 10));
     view->setStyle(style);
     QObject::connect(view, &QObject::destroyed, style, &QObject::deleteLater);
@@ -508,15 +410,11 @@ void styleHierarchy(QTreeView* view)
     view->setProperty("ElaUseQtItemSemantics", true);
     view->setAnimated(!WorkbenchTheme::reducedMotionEnabled());
     enableSmoothScrolling(view);
-#else
-    Q_UNUSED(view);
-#endif
 }
 
 QDialogButtonBox* dialogButtons(QWidget* parent)
 {
     auto* box = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, parent);
-    if (backend() != Backend::ela) return box;
     for (auto which : {QDialogButtonBox::Ok, QDialogButtonBox::Cancel}) {
         auto* original = box->button(which);
         auto* button = pushButton(original->text(), box);

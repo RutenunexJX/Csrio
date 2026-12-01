@@ -83,8 +83,6 @@ public:
     [[nodiscard]] bool recoveryDraftAvailable() const;
     [[nodiscard]] std::optional<RecoveryDraftInfo>
     recoveryDraftInfo(bool includePreview = false) const;
-    [[nodiscard]] std::vector<regmap::ui::PropertyDifference> changeDetails(
-        const QString& origin, const QString& objectId) const;
     void deferRecoveryDraft();
     [[nodiscard]] bool recoveryDraftDeferred() const noexcept { return recoveryDraftDeferred_; }
     [[nodiscard]] QDateTime recoveryDraftModified() const;

@@ -211,10 +211,6 @@ if(TARGET RegMap::WorkbenchUi)
             REGMAP_GUI_EXECUTABLE="$<TARGET_FILE:regmap_workbench>")
         add_dependencies(regmap_cli_session_tests regmapc regmap_workbench)
         regmap_enable_warnings(regmap_cli_session_tests)
-        if(REGMAP_ENABLE_ELA)
-            add_custom_command(TARGET regmap_cli_session_tests POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:ElaWidgetTools> $<TARGET_FILE_DIR:regmap_cli_session_tests>)
-        endif()
         add_test(NAME regmap_cli_session_tests COMMAND regmap_cli_session_tests
             -o "${CMAKE_CURRENT_BINARY_DIR}/regmap_cli_session_tests.log,txt")
         set_tests_properties(regmap_cli_session_tests PROPERTIES TIMEOUT 90
@@ -276,20 +272,15 @@ foreach(target regmap_gui_tests regmap_core_tests regmap_cli_tests regmap_suitea
     endif()
 endforeach()
 if(REGMAP_BUILD_APP)
-    qt_add_executable(regmap_suiteui_control_test suiteui_controls_test.cpp)
-    set_target_properties(regmap_suiteui_control_test PROPERTIES AUTOMOC ON)
-    target_link_libraries(regmap_suiteui_control_test PRIVATE RegMap::WorkbenchUi Qt6::Test)
-    target_compile_definitions(regmap_suiteui_control_test PRIVATE
-        REGMAP_TEST_SUITEUI_ENABLED=$<BOOL:${REGMAP_ENABLE_SUITEUI}>
-        REGMAP_TEST_ELA_ENABLED=$<BOOL:${REGMAP_ENABLE_ELA}>)
-    add_test(NAME regmap_suiteui_controls COMMAND regmap_suiteui_control_test
-        -o "${CMAKE_CURRENT_BINARY_DIR}/regmap_suiteui_controls.log,txt")
-    set_tests_properties(regmap_suiteui_controls PROPERTIES
+    qt_add_executable(regmap_ela_workbench_tests ela_workbench_test.cpp)
+    set_target_properties(regmap_ela_workbench_tests PROPERTIES AUTOMOC ON)
+    target_link_libraries(regmap_ela_workbench_tests PRIVATE RegMap::WorkbenchUi Qt6::Test)
+    add_test(NAME regmap_ela_workbench COMMAND regmap_ela_workbench_tests
+        -o "${CMAKE_CURRENT_BINARY_DIR}/regmap_ela_workbench.log,txt")
+    set_tests_properties(regmap_ela_workbench PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
-endif()
 
-if(REGMAP_BUILD_APP AND REGMAP_ENABLE_ELA)
     qt_add_executable(regmap_ela_native_tests ela_native_capabilities_test.cpp test_profile.cpp)
     set_target_properties(regmap_ela_native_tests PROPERTIES AUTOMOC ON)
     target_link_libraries(regmap_ela_native_tests PRIVATE RegMap::WorkbenchUi Qt6::Test Ela::WidgetTools)
@@ -297,7 +288,7 @@ if(REGMAP_BUILD_APP AND REGMAP_ENABLE_ELA)
         add_test(NAME regmap_ela_native_${scale} COMMAND regmap_ela_native_tests
             -o "${CMAKE_CURRENT_BINARY_DIR}/regmap_ela_native_${scale}.log,txt")
         set_tests_properties(regmap_ela_native_${scale} PROPERTIES
-            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;REGMAP_UI_STYLE=ela;QT_SCALE_FACTOR=${scale};QT_FONT_DPI=96;QT_SCREEN_SCALE_FACTORS=1"
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_SCALE_FACTOR=${scale};QT_FONT_DPI=96;QT_SCREEN_SCALE_FACTORS=1"
             ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     endforeach()
     qt_add_executable(regmap_ui_performance ui_performance.cpp)
@@ -309,7 +300,7 @@ if(REGMAP_BUILD_APP AND REGMAP_ENABLE_ELA)
     add_test(NAME regmap_ela_remaining COMMAND regmap_ela_remaining_tests
         -o "${CMAKE_CURRENT_BINARY_DIR}/regmap_ela_remaining.log,txt")
     set_tests_properties(regmap_ela_remaining PROPERTIES
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;REGMAP_UI_STYLE=ela"
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     qt_add_executable(regmap_ela_control_tests ela_controls_test.cpp test_profile.cpp)
     set_target_properties(regmap_ela_control_tests PROPERTIES AUTOMOC ON)
@@ -317,23 +308,8 @@ if(REGMAP_BUILD_APP AND REGMAP_ENABLE_ELA)
     add_test(NAME regmap_ela_controls COMMAND regmap_ela_control_tests
         -o "${CMAKE_CURRENT_BINARY_DIR}/regmap_ela_controls.log,txt")
     set_tests_properties(regmap_ela_controls PROPERTIES
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;REGMAP_UI_STYLE=ela"
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
-    add_test(NAME regmap_classic_controls COMMAND regmap_suiteui_control_test
-        -o "${CMAKE_CURRENT_BINARY_DIR}/regmap_classic_controls.log,txt")
-    set_tests_properties(regmap_classic_controls PROPERTIES
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;REGMAP_UI_STYLE=classic"
-        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
-    if(WIN32)
-        foreach(target regmap_ela_native_tests regmap_ui_performance regmap_gui_tests regmap_ui_snapshot regmap_suiteapp_integration_test
-                       regmap_suiteui_control_test regmap_ela_control_tests regmap_ela_remaining_tests regmap_suiteapp_runtime_test)
-            if(TARGET ${target})
-                add_custom_command(TARGET ${target} POST_BUILD
-                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                        $<TARGET_FILE:ElaWidgetTools> $<TARGET_FILE_DIR:${target}>)
-            endif()
-        endforeach()
-    endif()
 endif()
 
 if(TARGET RegMap::Cli)
@@ -361,9 +337,21 @@ if(TARGET RegMap::WorkbenchUi AND TARGET regmapc)
     set_tests_properties(regmap_xlsx_enum_links_tests PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
-    if(WIN32 AND TARGET ElaWidgetTools)
-        add_custom_command(TARGET regmap_xlsx_enum_links_tests POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                $<TARGET_FILE:ElaWidgetTools> $<TARGET_FILE_DIR:regmap_xlsx_enum_links_tests>)
-    endif()
+endif()
+
+if(WIN32 AND TARGET RegMap::WorkbenchUi)
+    # The GUI test binaries share one runtime directory per configuration.
+    add_custom_target(regmap_ela_test_runtime
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:regmap_gui_tests>"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:ElaWidgetTools>" "$<TARGET_FILE_DIR:regmap_gui_tests>"
+        DEPENDS ElaWidgetTools
+        VERBATIM)
+    get_property(test_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(target IN LISTS test_targets)
+        get_target_property(libraries ${target} LINK_LIBRARIES)
+        if("RegMap::WorkbenchUi" IN_LIST libraries)
+            add_dependencies(${target} regmap_ela_test_runtime)
+        endif()
+    endforeach()
 endif()

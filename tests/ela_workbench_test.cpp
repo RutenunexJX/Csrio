@@ -1,7 +1,6 @@
 #define main unusedSnapshotMain
 #include "ui_snapshot.cpp"
 #undef main
-#include "suiteui_adapter.hpp"
 #include "workbench_controls.hpp"
 #include <QAccessible>
 #include <QCheckBox>
@@ -31,31 +30,17 @@ private slots:
         QVERIFY(QFontMetrics(qApp->font()).inFontUcs4('0'));
         qInfo() << "Fonts:" << QFontInfo(qApp->font()).family()
                 << QFontInfo(WorkbenchTheme::monospaceFont()).family();
-        const bool expectsSdk = REGMAP_TEST_SUITEUI_ENABLED
-            && qEnvironmentVariable("REGMAP_UI_STYLE") != "classic";
-        QCOMPARE(RegMapSuiteUi::enabled(), expectsSdk);
-        QStyle* backend = expectsSdk ? RegMapSuiteUi::install(*qApp) : nullptr;
-        if (expectsSdk) {
-            QVERIFY(backend);
-            QCOMPARE(backend->objectName(), QStringLiteral("RegMapSuiteUi"));
-        }
-        qInfo() << "Renderer:" << (backend ? backend->objectName()
-            : WorkbenchControls::backend() == WorkbenchControls::Backend::ela
-                ? QStringLiteral("ElaWidgetTools") : QStringLiteral("classic"));
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         const auto manifest = directory.filePath("pilot.regmap.yaml");
         QVERIFY(createFixture(manifest));
         MainWindow window;
-        const bool expectsEla = REGMAP_TEST_ELA_ENABLED
-            && qEnvironmentVariable("REGMAP_UI_STYLE") != "classic";
-        QCOMPARE(WorkbenchControls::backend() == WorkbenchControls::Backend::ela, expectsEla);
         for (const auto& entry : {qMakePair("resultsToggleButton", "ElaToolButton"),
                                  qMakePair("pageBaseEdit", "ElaLineEdit"),
                                  qMakePair("resultTabs", "ElaTabWidget")}) {
             auto* widget = window.findChild<QWidget*>(entry.first);
             QVERIFY2(widget, entry.first);
-            QCOMPARE(widget->inherits(entry.second), expectsEla);
+            QVERIFY(widget->inherits(entry.second));
         }
         QVERIFY(window.openProjectPath(manifest));
         window.resize(1440, 900); window.show(); QTest::qWait(50);
@@ -67,15 +52,14 @@ private slots:
                                  "generatedView", "diffView"}) {
             auto* area = window.findChild<QAbstractScrollArea*>(name);
             QVERIFY2(area, name);
-            QCOMPARE(area->verticalScrollBar()->inherits("ElaScrollBar"), expectsEla);
-            QCOMPARE(area->horizontalScrollBar()->inherits("ElaScrollBar"), expectsEla);
+            QVERIFY(area->verticalScrollBar()->inherits("ElaScrollBar"));
+            QVERIFY(area->horizontalScrollBar()->inherits("ElaScrollBar"));
         }
         const auto tableFont = registers->font();
         const auto headerFont = registers->horizontalHeader()->font();
         const auto columns = registers->model()->columnCount();
         for (auto other : {WorkbenchTheme::Mode::dark, WorkbenchTheme::Mode::light, mode}) {
             WorkbenchTheme::apply(*qApp, other); QTest::qWait(30);
-            if (backend) QCOMPARE(RegMapSuiteUi::install(*qApp), backend);
             QCOMPARE(registers->font(), tableFont);
             QCOMPARE(registers->horizontalHeader()->font(), headerFont);
             QCOMPARE(registers->model()->columnCount(), columns);
@@ -116,11 +100,9 @@ private slots:
         QTest::mouseClick(toggle, Qt::LeftButton); QCOMPARE(clicks.count(), 2);
         window.findChild<QAction*>("saveSyncAction")->trigger();
         auto* message = window.centralWidget()->findChild<QWidget*>("workbenchSuccessMessage");
-        QCOMPARE(message != nullptr, expectsEla);
-        if (message) {
-            QVERIFY(message->inherits("ElaMessageBar"));
-            QCOMPARE(message->accessibleDescription(), window.statusBar()->currentMessage());
-        }
+        QVERIFY(message);
+        QVERIFY(message->inherits("ElaMessageBar"));
+        QCOMPARE(message->accessibleDescription(), window.statusBar()->currentMessage());
         QVERIFY(QMetaObject::invokeMethod(controller, "syncStatusChanged", Qt::DirectConnection,
                                          Q_ARG(QString, QString("Generation failed"))));
         QCOMPARE(window.statusBar()->currentMessage(), QString("Generation failed"));
@@ -146,8 +128,8 @@ private slots:
             auto* ok = WorkbenchControls::standardButton(buttons, QDialogButtonBox::Ok);
             auto* cancel = WorkbenchControls::standardButton(buttons, QDialogButtonBox::Cancel);
             QVERIFY(ok && cancel);
-            QCOMPARE(ok->inherits("ElaPushButton"), expectsEla);
-            QCOMPARE(cancel->inherits("ElaPushButton"), expectsEla);
+            QVERIFY(ok->inherits("ElaPushButton"));
+            QVERIFY(cancel->inherits("ElaPushButton"));
             QCOMPARE(buttons->buttonRole(ok), QDialogButtonBox::AcceptRole);
             QCOMPARE(buttons->buttonRole(cancel), QDialogButtonBox::RejectRole);
             QVERIFY(!ok->isEnabled());
@@ -213,7 +195,7 @@ int main(int argc, char** argv) {
     if (!profile.isValid()) return 2;
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, profile.path());
-    app.setOrganizationName("RegMapTests"); app.setApplicationName("RegMapSuiteUiContracts");
+    app.setOrganizationName("RegMapTests"); app.setApplicationName("RegMapElaWorkbench");
     if (qEnvironmentVariableIsSet("REGMAP_UI_REVIEW")) {
         WorkbenchTheme::apply(app, WorkbenchTheme::Mode::light);
         QTemporaryDir project;
@@ -222,7 +204,7 @@ int main(int argc, char** argv) {
         MainWindow window;
         if (!window.openProjectPath(manifest)) return 4;
         window.resize(1150, 780);
-        window.setWindowTitle("RegMap SuiteUi SDK - temporary fixture");
+        window.setWindowTitle("Csrio Workbench - temporary fixture");
         window.show();
         QTimer::singleShot(300000, &app, &QApplication::quit);
         return app.exec();
@@ -230,4 +212,4 @@ int main(int argc, char** argv) {
     Contracts tests;
     return QTest::qExec(&tests, argc, argv);
 }
-#include "suiteui_controls_test.moc"
+#include "ela_workbench_test.moc"

@@ -7,7 +7,7 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $outputRoot = [IO.Path]::GetFullPath((Join-Path $root $OutputDirectory))
 $controls = Join-Path $root "$BuildDirectory/tests/regmap_ela_control_tests.exe"
-$application = Join-Path $root "$BuildDirectory/tests/regmap_suiteui_control_test.exe"
+$application = Join-Path $root "$BuildDirectory/tests/regmap_ela_workbench_tests.exe"
 $remaining = Join-Path $root "$BuildDirectory/tests/regmap_ela_remaining_tests.exe"
 foreach ($executable in @($controls, $application)) {
     if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) { throw "Missing executable: $executable" }
@@ -15,7 +15,7 @@ foreach ($executable in @($controls, $application)) {
 New-Item -ItemType Directory -Path $outputRoot -Force | Out-Null
 $saved = @{}
 foreach ($name in @("QT_QPA_PLATFORM", "QT_SCALE_FACTOR", "QT_SCREEN_SCALE_FACTORS", "QT_FONT_DPI",
-                    "QT_QPA_FONTDIR", "QT_SCALE_FACTOR_ROUNDING_POLICY", "REGMAP_UI_STYLE",
+                    "QT_QPA_FONTDIR", "QT_SCALE_FACTOR_ROUNDING_POLICY",
                     "REGMAP_TEST_THEME", "REGMAP_UI_ARTIFACT_DIR")) {
     $saved[$name] = [Environment]::GetEnvironmentVariable($name, "Process")
 }
@@ -25,7 +25,6 @@ try {
     $env:QT_FONT_DPI = "96"
     $env:QT_QPA_FONTDIR = Join-Path $env:WINDIR "Fonts"
     $env:QT_SCALE_FACTOR_ROUNDING_POLICY = "PassThrough"
-    $env:REGMAP_UI_STYLE = "ela"
     foreach ($scale in @("1", "1.25", "1.5", "2")) {
         $env:QT_SCALE_FACTOR = $scale
         $env:REGMAP_UI_ARTIFACT_DIR = Join-Path $outputRoot "scale-$scale/feedback"

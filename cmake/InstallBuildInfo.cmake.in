@@ -47,7 +47,7 @@ Source state: ${_regmap_source_state}
 Platform: @REGMAP_PACKAGE_PLATFORM@
 Build type: ${_regmap_build_type}
 Qt: @Qt6_VERSION@
-UI backend: @REGMAP_UI_BACKEND@
+UI backend: ELA
 Tests: @REGMAP_BUILD_TESTS@
 SuiteApp: @REGMAP_SUITEAPP_ENABLED@
 SuiteApp SDK version: @REGMAP_SUITEAPP_VERSION@

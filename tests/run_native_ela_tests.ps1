@@ -11,7 +11,7 @@ $outputRoot = [IO.Path]::GetFullPath((Join-Path $root $OutputDirectory))
 New-Item -ItemType Directory -Path $outputRoot -Force | Out-Null
 $saved = @{}
 foreach ($name in @("QT_QPA_PLATFORM", "QT_SCALE_FACTOR", "QT_SCREEN_SCALE_FACTORS", "QT_FONT_DPI",
-                    "QT_SCALE_FACTOR_ROUNDING_POLICY", "REGMAP_UI_STYLE", "REGMAP_UI_REVIEW",
+                    "QT_SCALE_FACTOR_ROUNDING_POLICY", "REGMAP_UI_REVIEW",
                     "REGMAP_TEST_THEME", "REGMAP_UI_ARTIFACT_DIR", "REGMAP_EXPECTED_SCALE")) {
     $saved[$name] = [Environment]::GetEnvironmentVariable($name, "Process")
 }
@@ -21,7 +21,6 @@ try {
     $env:QT_SCREEN_SCALE_FACTORS = "1"
     $env:QT_FONT_DPI = "96"
     $env:QT_SCALE_FACTOR_ROUNDING_POLICY = "PassThrough"
-    $env:REGMAP_UI_STYLE = "ela"
     $env:REGMAP_UI_REVIEW = $null
     foreach ($scale in @("1", "1.25", "1.5", "2")) {
         $env:QT_SCALE_FACTOR = $scale

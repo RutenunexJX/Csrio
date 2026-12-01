@@ -20,12 +20,9 @@
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QSplitter>
-#include <QSplitterHandle>
 #include <QStandardItemModel>
 #include <QStatusBar>
-#include <QTabWidget>
 #include <QTableView>
-#include <QTimer>
 #include <QToolButton>
 #include <QTreeView>
 #include <QVBoxLayout>
@@ -83,44 +80,6 @@ void MainWindow::buildWorkflowActions()
         header->insertWidget(1, enumValuesToggle_);
     connect(enumValuesToggle_, &QToolButton::toggled, this, &MainWindow::updateFocusedEditorLayout);
 
-    auto* diffPanel = diffView_->parentWidget();
-    auto* diffLayout = qobject_cast<QVBoxLayout*>(diffPanel->layout());
-    diffLayout->removeWidget(diffView_);
-    auto* splitter = new QSplitter(Qt::Vertical, diffPanel);
-    splitter->setObjectName("diffDetailsSplitter");
-    splitter->addWidget(diffView_);
-    diffDetailsView_ = WorkbenchControls::resultTable(splitter);
-    diffDetailsView_->setObjectName("diffDetailsView");
-    diffDetailsView_->setAccessibleName("Selected change: property values before and after");
-    diffDetailsModel_ = new QStandardItemModel(this);
-    diffDetailsView_->setModel(diffDetailsModel_);
-    diffDetailsView_->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    diffDetailsView_->setSelectionBehavior(QAbstractItemView::SelectRows);
-    diffDetailsView_->setSelectionMode(QAbstractItemView::SingleSelection);
-    diffView_->installEventFilter(this);
-    splitter->addWidget(diffDetailsView_);
-    splitter->setChildrenCollapsible(false);
-    splitter->setHandleWidth(8);
-    splitter->handle(1)->setFocusPolicy(Qt::StrongFocus);
-    splitter->handle(1)->setAccessibleName("Resize changes and property values");
-    splitter->setStretchFactor(0, 1);
-    splitter->setStretchFactor(1, 1);
-    diffLayout->addWidget(splitter, 1);
-    diffDetailsView_->hide();
-    auto* detailsTimer = new QTimer(this);
-    detailsTimer->setSingleShot(true);
-    connect(detailsTimer, &QTimer::timeout, this, &MainWindow::refreshChangeDetails);
-    const auto scheduleDetails = [detailsTimer] { detailsTimer->start(0); };
-    connect(diffView_->selectionModel(), &QItemSelectionModel::currentChanged, this, scheduleDetails);
-    connect(diffModel_, &QAbstractItemModel::modelReset, this, scheduleDetails);
-    connect(diffModel_, &QAbstractItemModel::rowsInserted, this, scheduleDetails);
-    connect(tabs_, &QTabWidget::currentChanged, this, scheduleDetails);
-    connect(resultsToggleButton_, &QToolButton::toggled, this, scheduleDetails);
-    connect(diffDetailsView_, &QTableView::doubleClicked, this, &MainWindow::activateChangeDetail);
-    auto* detailsReturn = new QShortcut(QKeySequence(Qt::Key_Return), diffDetailsView_);
-    detailsReturn->setContext(Qt::WidgetShortcut);
-    connect(detailsReturn, &QShortcut::activated, this,
-        [this] { activateChangeDetail(diffDetailsView_->currentIndex()); });
     updateNavigationActions();
 }
 
@@ -136,81 +95,6 @@ void MainWindow::updateFocusedEditorLayout()
     enumValuesToggle_->setVisible(compactLayout_ && implicit);
     enumValuesToggle_->setText(enumValuesToggle_->isChecked() ? "Hide values" : "Show values");
     enumView_->setVisible(!compactLayout_ || !implicit || enumValuesToggle_->isChecked());
-}
-
-void MainWindow::refreshChangeDetails()
-{
-    if (!diffDetailsModel_ || !tabs_->isVisible() || tabs_->currentIndex() != 2) return;
-    if (!diffView_->currentIndex().isValid() && diffModel_->rowCount() > 0)
-        diffView_->setCurrentIndex(diffModel_->index(0, 0));
-    const auto index = diffView_->currentIndex();
-    diffDetailsModel_->clear();
-    diffDetailsModel_->setHorizontalHeaderLabels({"Object path", "Property", "Before", "After"});
-    if (!index.isValid()) { diffDetailsView_->hide(); return; }
-    const auto key = diffModel_->index(index.row(), 0);
-    const auto details = controller_.changeDetails(key.data(changeOriginRole).toString(),
-                                                   key.data(objectIdRole).toString());
-    for (const auto& detail : details) {
-        QList<QStandardItem*> row;
-        for (const auto& value : {detail.path, detail.property, detail.before, detail.after}) {
-            auto* item = new QStandardItem(value);
-            item->setToolTip(value);
-            item->setData(detail.objectId, objectIdRole);
-            item->setData(detail.property, propertyRole);
-            row.push_back(item);
-        }
-        diffDetailsModel_->appendRow(row);
-    }
-    diffDetailsView_->setVisible(!details.empty());
-    diffDetailsView_->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
-    diffDetailsView_->setColumnWidth(0, 280);
-    diffDetailsView_->setColumnWidth(1, 120);
-    diffDetailsView_->setColumnWidth(2, 240);
-    diffDetailsView_->horizontalHeader()->setStretchLastSection(true);
-}
-
-void MainWindow::activateChangeDetail(const QModelIndex& index)
-{
-    if (!index.isValid() || !commitActiveEditor()) return;
-    const auto id = index.data(objectIdRole).toString().toStdString();
-    const QString property = index.data(propertyRole).toString();
-    if (!navigateToObject(id, true)) {
-        statusBar()->showMessage("This object is absent from the current model; its previous values remain in the preview.", 6000);
-        return;
-    }
-    for (auto* table : {registerView_, fieldView_, enumView_}) {
-        const QString tableProperty = table == registerView_ &&
-            (property == "minimum" || property == "maximum") ? QString("range") : property;
-        for (int row = 0; row < table->model()->rowCount(); ++row) {
-            if (table->model()->index(row, 0).data(objectIdRole).toString().toStdString() != id) continue;
-            for (int column = 0; column < table->model()->columnCount(); ++column) {
-                const auto cell = table->model()->index(row, column);
-                if (cell.data(propertyRole).toString() == tableProperty ||
-                    (table == fieldView_ && property == "lsb" &&
-                     table->model()->headerData(column, Qt::Horizontal).toString() == "LSB")) {
-                    if (table->isColumnHidden(column)) {
-                        if (table == fieldView_) showAdvancedFieldsAction_->setChecked(true);
-                        else if (table == registerView_) showDetailedRegistersAction_->setChecked(true);
-                    }
-                    table->setCurrentIndex(cell);
-                    table->scrollTo(cell);
-                    WorkbenchControls::focusWhenVisible(table, Qt::OtherFocusReason);
-                    return;
-                }
-            }
-        }
-    }
-    QLineEdit* context = nullptr;
-    if (id == selectedBlockId_) {
-        if (property == "base") context = blockBaseEdit_;
-        else if (property == "size") context = blockSizeEdit_;
-        else if (property == "description") context = blockDescriptionEdit_;
-    } else if (id == selectedAddressId_) {
-        if (property == "base") context = pageBaseEdit_;
-        else if (property == "address_width") context = pageWidthEdit_;
-        else if (property == "description") context = pageDescriptionEdit_;
-    }
-    if (context && context->isVisible()) { context->setFocus(); context->selectAll(); }
 }
 
 MainWindow::NavigationPosition MainWindow::captureNavigationPosition() const

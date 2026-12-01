@@ -40,7 +40,6 @@ class QStandardItem;
 class QStandardItemModel;
 class QTabWidget;
 class QTableView;
-class QToolBar;
 class QToolButton;
 class QTreeView;
 class QWidget;
@@ -127,7 +126,6 @@ private:
     QWidget* windowChrome_{nullptr};
     WorkspaceHeader* workspaceHeader_{nullptr};
     QToolButton* themeButton_{nullptr};
-    QToolBar* historyTools_{nullptr};
 
     QTreeView* hierarchyView_{nullptr};
     QPushButton* hierarchyAddButton_{nullptr};
@@ -180,8 +178,6 @@ private:
     QString lastSyncMessage_;
     QToolButton* allSearchResultsButton_{nullptr};
     QToolButton* enumValuesToggle_{nullptr};
-    QTableView* diffDetailsView_{nullptr};
-    QStandardItemModel* diffDetailsModel_{nullptr};
     QLineEdit* globalSearchEdit_{nullptr};
     QLabel* searchResultLabel_{nullptr};
     QLabel* activeContextLabel_{nullptr};
@@ -352,8 +348,6 @@ private:
     void buildWorkflowActions();
     void updateFocusedEditorLayout();
     void showAllSearchResults();
-    void refreshChangeDetails();
-    void activateChangeDetail(const QModelIndex& index);
     bool navigateToObjectImpl(const std::string& id, bool focusTarget);
     NavigationPosition captureNavigationPosition() const;
     void restoreNavigationPosition(const NavigationPosition& position);
@@ -402,6 +396,7 @@ private:
     void refreshGenerated();
     void addObjectContextActions(QMenu& menu, const std::string& id, const regmap::SourceLocation& source);
     void refreshDiff();
+    void ensureCurrentDiffRow();
     void updateExternalDecisionBar();
     [[nodiscard]] std::vector<std::string>
     selectedExternalChangeIds() const;
