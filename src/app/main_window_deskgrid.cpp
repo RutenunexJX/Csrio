@@ -7,6 +7,7 @@
 #include <QScrollBar>
 #include <QTableView>
 #include <QTreeView>
+#include <QToolButton>
 
 bool MainWindow::openDeskGridProject(const regmap::workbench::ProjectTarget& target,
                                      QString& code, QString& reason, const QString& recoveryOwner)
@@ -97,6 +98,7 @@ void MainWindow::leaveDeskGrid(bool lostNativeWindow)
         create();
     }
     deskGridManaged_ = false;
+    switchViewButton_->show();
     setAcceptDrops(true);
     newProjectAction_->setEnabled(true);
     openProjectAction_->setEnabled(true);

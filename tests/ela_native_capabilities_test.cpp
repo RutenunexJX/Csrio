@@ -303,6 +303,7 @@ private slots:
         const auto path = project.filePath("native.regmap.yaml");
         QVERIFY(createFixture(path));
         QSettings().clear();
+        QSettings{}.setValue("ui/openProjectsInHandbook", false);
         MainWindow window; QVERIFY(window.openProjectPath(path));
         window.resize(1440,900); window.show(); QTest::qWait(30); window.resize(1440,900);
         auto* toggle = window.findChild<QAction*>("toggleResultsAction");

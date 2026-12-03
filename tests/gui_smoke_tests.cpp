@@ -339,6 +339,7 @@ public:
         settings.remove(QStringLiteral("ui"));
         settings.remove(QStringLiteral("projects"));
         settings.remove(QStringLiteral("navigation"));
+        settings.setValue("ui/openProjectsInHandbook", false);
         settings.sync();
     }
 
@@ -981,6 +982,8 @@ bool invokeTableContextAction(MainWindow& window,
 
 void GuiSmokeTests::init()
 {
+    // These workflows target the structural editing tables in Workbench.
+    QSettings{}.setValue("ui/openProjectsInHandbook", false);
     if (QWidget* popup =
             QApplication::activePopupWidget();
         popup != nullptr) {

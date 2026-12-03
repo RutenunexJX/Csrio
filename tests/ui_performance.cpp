@@ -122,6 +122,7 @@ int main(int argc, char** argv)
     if (!profile.isValid() || !project.isValid()) return 3;
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, profile.path());
+    QSettings{}.setValue("ui/openProjectsInHandbook", false);
     WorkbenchTheme::apply(app, WorkbenchTheme::Mode::light);
     const auto path = project.filePath("performance.regmap.yaml");
     if (!createFixture(path)) return 4;

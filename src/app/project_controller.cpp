@@ -294,6 +294,8 @@ bool ProjectController::beginUntitled(bool discardCurrentDraft)
     draft.id = regmap::makeStableObjectId(draft, "workspace");
     draft.name = "Untitled";
     store_.reset(std::move(draft));
+    handbookBaseline_ = currentInspection();
+    handbookChangesRevision_ = store_.revision();
     rebuildDiagnostics();
     refreshWatchPaths();
     emit projectChanged();
@@ -984,6 +986,10 @@ void ProjectController::resetProjectState(bool discardCurrentDraft)
     store_ = regmap::WorkspaceStore {};
     inspection_.clear();
     inspectionRevision_.reset();
+    handbookBaseline_.clear();
+    handbookBaselineRevision_.clear();
+    handbookChanges_.clear();
+    handbookChangesRevision_.reset();
     currentDiffSnapshot_.reset();
     savedDiffSnapshot_.reset();
     recoveryBaseWorkspace_.reset();
@@ -1120,10 +1126,17 @@ void ProjectController::reloadImpl(
     saveDiagnostics_.clear();
 
     if (loaded.manifest().has_value() && loaded.workspace().has_value()) {
+        const bool newReview = !workspace() || workspace()->id != loaded.workspace()->id;
         manifest_ = loaded.manifest();
         {
             const PhaseTimer timer(this, "phaseAdoptStoreMs");
             static_cast<void>(store_.resetLoadedProject(std::move(loaded)));
+        }
+        if (newReview) {
+            handbookBaseline_ = currentInspection();
+            handbookBaselineRevision_ = QStringLiteral("sha256:") + QString::fromLatin1(loadedDigest.toHex());
+            handbookChanges_.clear();
+            handbookChangesRevision_ = store_.revision();
         }
         clearExternalComparison();
         rebuildSavedChanges();
@@ -1514,6 +1527,24 @@ const regmap::ui::WorkspaceInspection& ProjectController::currentInspection() co
         inspectionRevision_ = store_.revision();
     }
     return inspection_;
+}
+
+QString ProjectController::handbookBaselineLabel() const
+{
+    if (handbookBaseline_.isEmpty()) return {};
+    return handbookBaselineRevision_.isEmpty() ? QStringLiteral("Initial untitled draft")
+        : QStringLiteral("Project at open · %1").arg(handbookBaselineRevision_);
+}
+
+const std::vector<HandbookChange>& ProjectController::handbookChanges() const
+{
+    if (handbookChangesRevision_ != store_.revision()) {
+        handbookChanges_ = workspace()
+            ? regmap::ui::inspectHandbookChanges(handbookBaseline_, currentInspection())
+            : std::vector<HandbookChange>{};
+        handbookChangesRevision_ = store_.revision();
+    }
+    return handbookChanges_;
 }
 
 const regmap::WorkspaceDiffSnapshot& ProjectController::currentDiffSnapshot()

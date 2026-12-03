@@ -115,6 +115,17 @@ if(TARGET RegMap::WorkbenchUi)
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     qt_add_executable(regmap_usability_tests usability_tests.cpp)
+    foreach(handbook_test IN ITEMS handbook_tests handbook_fields_tests)
+        qt_add_executable(regmap_${handbook_test} ${handbook_test}.cpp)
+        set_target_properties(regmap_${handbook_test} PROPERTIES AUTOMOC ON)
+        target_link_libraries(regmap_${handbook_test} PRIVATE RegMap::WorkbenchUi Qt6::Test)
+        regmap_enable_warnings(regmap_${handbook_test})
+        add_test(NAME regmap_${handbook_test} COMMAND regmap_${handbook_test}
+            -o "${CMAKE_CURRENT_BINARY_DIR}/regmap_${handbook_test}.log,txt" -o -,txt)
+        set_tests_properties(regmap_${handbook_test} PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+            ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+    endforeach()
     set_target_properties(regmap_usability_tests PROPERTIES AUTOMOC ON)
     target_link_libraries(regmap_usability_tests PRIVATE RegMap::WorkbenchUi Qt6::Test)
     regmap_enable_warnings(regmap_usability_tests)

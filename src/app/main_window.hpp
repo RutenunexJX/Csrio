@@ -12,6 +12,7 @@
 #include <QString>
 
 #include <filesystem>
+#include <functional>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -36,6 +37,8 @@ class QModelIndex;
 class QPushButton;
 class QResizeEvent;
 class QSplitter;
+class QStackedWidget;
+class RegisterHandbook;
 class QStandardItem;
 class QStandardItemModel;
 class QTabWidget;
@@ -172,6 +175,12 @@ private:
     QLineEdit* diagnosticsFilterEdit_{nullptr};
     QComboBox* diagnosticsSeverityFilter_{nullptr};
     QSplitter* workspaceSplitter_{nullptr};
+    QStackedWidget* workspaceViews_{nullptr};
+    RegisterHandbook* handbook_{nullptr};
+    QToolButton* switchViewButton_{nullptr};
+    bool handbookActive() const;
+    void showHandbook(bool enabled);
+    bool deferHandbookNavigation(std::function<void()> continuation);
     QSplitter* editorSplitter_{nullptr};
     QSplitter* resultsSplitter_{nullptr};
     QWidget* windowSearch_{nullptr};

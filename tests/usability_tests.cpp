@@ -1,11 +1,13 @@
 #include "main_window.hpp"
 #include "project_controller.hpp"
+#include "regmap/core/serialization.hpp"
 #include "workbench_theme.hpp"
 #include "workspace_inspection.hpp"
 #include <QAbstractAnimation>
 #include <QAction>
 #include <QApplication>
 #include <QComboBox>
+#include <QCryptographicHash>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QFile>
@@ -103,7 +105,10 @@ private slots:
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings_.path());
         WorkbenchTheme::apply(*qApp, WorkbenchTheme::Mode::light);
     }
-    void init() { QSettings{}.clear(); }
+    void init() {
+        QSettings{}.clear();
+        QSettings{}.setValue("ui/openProjectsInHandbook", false);
+    }
     void verifiesWorkspaceChrome()
     {
         QTemporaryDir directory;
@@ -577,6 +582,72 @@ private slots:
         QCOMPARE(regmap::findRegister(*controller->workspace(), "reg-1")->description,
                  std::string("Draft description"));
         QVERIFY(controller->isDirty()); QCOMPARE(bytes(path), projectBeforeRestore);
+    }
+    void handbookReviewTracksOpeningRevision()
+    {
+        QTemporaryDir directory;
+        const auto path = makeProject(directory.path());
+        QVERIFY(!path.isEmpty());
+        ProjectController controller;
+        QVERIFY(controller.openProject(path));
+        QVERIFY(controller.editWorkspace("Arrange two pages", [](regmap::Workspace& ws) {
+            regmap::AddressSpace other;
+            other.id = "other-page"; other.name = "Other"; other.baseAddress = 0x10000;
+            auto& blocks = ws.addressSpaces.front().blocks;
+            other.blocks.push_back(std::move(blocks.back()));
+            blocks.pop_back();
+            ws.addressSpaces.push_back(std::move(other));
+            regmap::findField(ws, "field-30")->description = "Old setting";
+        }));
+        controller.save();
+        controller.finishPendingWorkbookSave();
+        QVERIFY(controller.openProject(path));
+        const QString opened = controller.adoptedRevision();
+        QCOMPARE(opened, QStringLiteral("sha256:") + QString::fromLatin1(
+            QCryptographicHash::hash(bytes(path), QCryptographicHash::Sha256).toHex()));
+        QVERIFY(controller.handbookBaselineLabel().contains(opened));
+        QVERIFY(controller.handbookChanges().empty());
+
+        auto external = *controller.workspace();
+        regmap::findField(external, "field-30")->description = "Changed by external editor";
+        regmap::findRegister(external, "reg-30")->resetValue = regmap::UnsignedValue(1);
+        QVERIFY(regmap::saveProjectFile(*controller.manifest(), external).empty());
+        const auto disk = controller.diskRevision();
+        QVERIFY(disk != opened);
+        QCOMPARE(controller.adoptDiskRevision(opened, {}), QStringLiteral("revision_conflict"));
+        QVERIFY(controller.handbookChanges().empty());
+        QCOMPARE(controller.adoptDiskRevision(disk, {}), QString{});
+        const auto changes = controller.handbookChanges();
+        QCOMPARE(changes.size(), std::size_t{1});
+        const auto& item = changes.front();
+        QCOMPARE(item.objectId, QStringLiteral("field-30"));
+        QCOMPARE(item.pageId, QStringLiteral("other-page"));
+        QCOMPARE(item.blockId, QStringLiteral("block-1"));
+        QCOMPARE(item.registerId, QStringLiteral("reg-30"));
+        QCOMPARE(item.fieldId, item.objectId);
+        QVERIFY(item.path.endsWith(QStringLiteral("Other / Block_1 / REG_30 / ENABLE")));
+        const auto deltas = item.differences.join('\n');
+        QVERIFY(deltas.contains("Old setting → Changed by external editor"));
+        QVERIFY(deltas.contains("0x0 → 0x1"));
+
+        QVERIFY(controller.editWorkspace("Remove field", [](regmap::Workspace& ws) {
+            regmap::findRegister(ws, "reg-0")->fields.clear();
+        }));
+        const auto& withDeletion = controller.handbookChanges();
+        QCOMPARE(withDeletion.size(), std::size_t{2});
+        QCOMPARE(withDeletion.front().objectId, QStringLiteral("field-0"));
+        QCOMPARE(withDeletion.front().registerId, QStringLiteral("reg-0"));
+        QVERIFY(withDeletion.front().fieldId.isEmpty());
+        QVERIFY(withDeletion.front().path.endsWith(QStringLiteral("Main / Block_0 / REG_0 / ENABLE")));
+        controller.undo();
+        QCOMPARE(controller.handbookChanges().size(), std::size_t{1});
+        controller.save();
+        controller.finishPendingWorkbookSave();
+        QCOMPARE(controller.handbookChanges().front().objectId, item.objectId);
+        QVERIFY(controller.handbookBaselineLabel().contains(opened));
+        QVERIFY(controller.openProject(path));
+        QVERIFY(controller.handbookChanges().empty());
+        QVERIFY(controller.handbookBaselineLabel().contains(controller.diskRevision()));
     }
 };
 QTEST_MAIN(UsabilityTests)

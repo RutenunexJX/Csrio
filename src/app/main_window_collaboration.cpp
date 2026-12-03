@@ -1,4 +1,5 @@
 #include "main_window.hpp"
+#include "register_handbook.hpp"
 #include "workspace_inspection.hpp"
 
 #include <QApplication>
@@ -50,6 +51,7 @@ void MainWindow::resetGuiSession()
 
 bool MainWindow::hasActiveGuiEditor() const
 {
+    if (handbookActive() && handbook_->hasActiveEditor()) return true;
     for (const auto* view : {static_cast<QAbstractItemView*>(hierarchyView_),
              static_cast<QAbstractItemView*>(registerView_), static_cast<QAbstractItemView*>(fieldView_),
              static_cast<QAbstractItemView*>(enumView_)}) {
@@ -66,6 +68,7 @@ bool MainWindow::hasActiveGuiEditor() const
 
 QString MainWindow::selectedSessionObjectId() const
 {
+    if (handbookActive()) return handbook_->selectedObjectId();
     const QAbstractItemView* view = lastCommandView_ == enumView_ ? enumView_
         : lastCommandView_ == fieldView_ ? fieldView_
         : lastCommandView_ == registerView_ ? registerView_ : static_cast<QAbstractItemView*>(hierarchyView_);

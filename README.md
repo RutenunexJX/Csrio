@@ -1,10 +1,15 @@
 # Csrio
 
-The top bar contains project search, the current filename and the theme switch. An asterisk marks
-unsaved edits. New Project and Open Project are at the bottom of the Workspace pane,
-and Results opens from the lower left. The Register
-table sits directly below the Page and Block properties. Select a row in Problems to locate
-the affected object.
+Open a saved project to read its register handbook. Choose a Page and Block, expand a register,
+then select a field in the bit diagram or the table. **Edit** changes its reset value and
+description. **Changes** compares the current model with the revision read when the project
+was opened, including edits adopted from disk during the session. **Done** restores the
+previous reading position.
+
+Choose **Workbench** at the bottom for structural editing or to open another project.
+The window remembers your choice of view for subsequent opens. New unsaved projects start in
+Workbench. Both views share project search, `Ctrl+S`, and **Results > Generated** for opening
+the exported workbook.
 
 Workbench and `regmapc` edit the same YAML project and export a read-only XLSX workbook.
 Older schema-v2 projects open directly, and their XLSX settings are retained.

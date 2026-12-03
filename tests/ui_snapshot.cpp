@@ -346,6 +346,7 @@ int main(int argumentCount, char* arguments[])
         QSettings::IniFormat,
         QSettings::UserScope,
         settingsDirectory.path());
+    QSettings{}.setValue("ui/openProjectsInHandbook", false);
     WorkbenchTheme::apply(
         application,
         options->theme);

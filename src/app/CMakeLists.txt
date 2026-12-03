@@ -9,6 +9,12 @@ add_library(
     main_window_collaboration.cpp
     main_window_deskgrid.cpp
     main_window.hpp
+    register_handbook.cpp
+    register_handbook.hpp
+    handbook_fields.cpp
+    handbook_fields.hpp
+    handbook_palette.hpp
+    field_reset.hpp
     workspace_inspection.cpp
     workspace_inspection.hpp
     project_controller.cpp

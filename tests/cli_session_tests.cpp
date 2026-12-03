@@ -113,6 +113,7 @@ private slots:
         QSettings::setPath(QSettings::IniFormat,QSettings::SystemScope,profile_.path());
         QCoreApplication::setOrganizationName("CsrioCliSessionTests");
         QCoreApplication::setApplicationName("IsolatedGui");
+        QSettings{}.setValue("ui/openProjectsInHandbook", false);
         WorkbenchTheme::apply(*qApp);
     }
     void repeatedlySavesAndAdoptsWithoutReopening() {

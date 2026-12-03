@@ -45,6 +45,8 @@ struct RecoveryDraftInfo {
     QByteArray revision;
 };
 
+using HandbookChange = regmap::ui::HandbookChange;
+
 class ProjectController final : public QObject {
     Q_OBJECT
 
@@ -122,6 +124,8 @@ public:
     [[nodiscard]] const std::vector<regmap::Diagnostic>& modelDiagnostics() const noexcept;
     [[nodiscard]] std::uint64_t modelRevision() const noexcept { return store_.revision(); }
     [[nodiscard]] const regmap::ui::WorkspaceInspection& currentInspection() const;
+    [[nodiscard]] const std::vector<HandbookChange>& handbookChanges() const;
+    [[nodiscard]] QString handbookBaselineLabel() const;
     [[nodiscard]] std::uint64_t modelValidationCount() const noexcept { return store_.validationCount(); }
     [[nodiscard]] std::uint64_t beginUndoGroup(const QString& description);
     bool endUndoGroup(std::uint64_t token);
@@ -203,6 +207,10 @@ private:
     std::optional<regmap::WorkspaceDiffSnapshot> currentDiffSnapshot_;
     mutable regmap::ui::WorkspaceInspection inspection_;
     mutable std::optional<std::uint64_t> inspectionRevision_;
+    regmap::ui::WorkspaceInspection handbookBaseline_;
+    QString handbookBaselineRevision_;
+    mutable std::vector<HandbookChange> handbookChanges_;
+    mutable std::optional<std::uint64_t> handbookChangesRevision_;
     std::optional<regmap::WorkspaceDiffSnapshot> savedDiffSnapshot_;
     std::optional<regmap::WorkspaceDiffSnapshot> externalDiffSnapshot_;
     std::uint64_t currentDiffRevision_{0};

@@ -1,7 +1,10 @@
 #include "phase_timer.hpp"
 #include "main_window.hpp"
+#include "register_handbook.hpp"
+#include <QStackedWidget>
 
 #include "bitfield_view.hpp"
+#include "field_reset.hpp"
 #include "source_navigation.hpp"
 #include "table_selection_utils.hpp"
 #include "workbench_theme.hpp"
@@ -4061,41 +4064,8 @@ hierarchyPasteDestination(
     return {};
 }
 
-void refreshFieldResets(regmap::Field& field,
-                        const std::optional<regmap::UnsignedValue>& registerReset,
-                        std::uint64_t parentLsb)
-{
-    if (!registerReset) {
-        field.resetValue.reset();
-        for (auto& member : field.members) {
-            refreshFieldResets(
-                member, std::nullopt, 0);
-        }
-        return;
-    }
-    std::uint64_t absoluteLsb = 0;
-    if (field.msb < field.lsb || addOverflow(parentLsb, field.lsb, absoluteLsb)) {
-        field.resetValue.reset();
-        for (auto& member : field.members) {
-            refreshFieldResets(
-                member, std::nullopt, 0);
-        }
-        return;
-    }
-    const std::size_t width = field.width();
-    field.resetValue = registerReset->slice(
-        static_cast<std::size_t>(absoluteLsb), width);
-    for (auto& member : field.members) {
-        refreshFieldResets(member, registerReset, absoluteLsb);
-    }
-}
-
-void refreshRegisterFieldResets(regmap::Register& reg)
-{
-    for (auto& field : reg.fields) {
-        refreshFieldResets(field, reg.resetValue, 0);
-    }
-}
+using regmap::ui::refreshFieldResets;
+using regmap::ui::refreshRegisterFieldResets;
 
 [[nodiscard]] std::optional<regmap::UnsignedValue>
 mergedRegisterReset(const regmap::Register& reg, std::string_view fieldId,
@@ -5587,7 +5557,9 @@ void MainWindow::buildUi()
     resultsSplitter_->setSizePolicy(
         QSizePolicy::Ignored,
         QSizePolicy::Ignored);
-    resultsSplitter_->addWidget(workspaceSplitter_);
+    workspaceViews_ = new QStackedWidget(resultsSplitter_);
+    workspaceViews_->addWidget(workspaceSplitter_);
+    resultsSplitter_->addWidget(workspaceViews_);
     resultsPanel_ = new QWidget(this);
     resultsPanel_->setObjectName(QStringLiteral("resultsPanel"));
     auto* resultsLayout = new QVBoxLayout(resultsPanel_);
@@ -5626,18 +5598,75 @@ void MainWindow::buildUi()
         resultsSplitter_, 1);
     resultsToggleButton_ = WorkbenchControls::toolButton(workbenchCanvas);
     resultsToggleButton_->setObjectName(QStringLiteral("resultsToggleButton"));
+    resultsToggleButton_->setToolButtonStyle(Qt::ToolButtonTextOnly);
     resultsToggleButton_->setText(QStringLiteral("Results"));
     resultsToggleButton_->setAccessibleName(QStringLiteral("Results"));
     resultsToggleButton_->setCheckable(true);
     resultsToggleButton_->setEnabled(false);
     resultsToggleButton_->installEventFilter(this);
-    canvasLayout->addWidget(resultsToggleButton_, 0, Qt::AlignLeft);
+    auto* footer = new QHBoxLayout;
+    footer->addWidget(resultsToggleButton_);
+    switchViewButton_ = WorkbenchControls::toolButton(workbenchCanvas);
+    switchViewButton_->setObjectName(QStringLiteral("switchProjectView"));
+    switchViewButton_->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    switchViewButton_->setText(tr("Handbook"));
+    switchViewButton_->setVisible(!deskGridManaged_);
+    footer->addWidget(switchViewButton_);
+    footer->addStretch();
+    canvasLayout->addLayout(footer);
+    connect(switchViewButton_, &QToolButton::clicked, this, [this] {
+        const bool toHandbook = !handbookActive();
+        const auto changeView = [this, toHandbook] {
+            const QString id = selectedSessionObjectId();
+            showHandbook(toHandbook);
+            QSettings{}.setValue("ui/openProjectsInHandbook", toHandbook);
+            if (toHandbook) {
+                if (!id.isEmpty()) handbook_->locateObject(id);
+            } else {
+                navigateToObjectImpl(id.toStdString(), true);
+            }
+        };
+        if (handbookActive()) handbook_->requestNavigation(changeView);
+        else if (commitActiveEditor()) changeView();
+    });
     setCentralWidget(workbenchCanvas);
     const std::array<QAbstractScrollArea*, 7> scrollAreas{
         hierarchyView_, registerView_, fieldView_, enumView_, problemsView_,
         generatedView_, diffView_};
     for (auto* area : scrollAreas) WorkbenchControls::styleScrollArea(area);
     WorkbenchControls::installPanelMotion(fieldPanel_, Qt::RightEdge);
+}
+
+bool MainWindow::handbookActive() const
+{
+    return handbook_ && workspaceViews_->currentWidget() == handbook_;
+}
+
+bool MainWindow::deferHandbookNavigation(std::function<void()> continuation)
+{
+    if (!handbookActive() || !handbook_->hasActiveEditor()) return false;
+    handbook_->requestNavigation(std::move(continuation));
+    return true;
+}
+
+void MainWindow::showHandbook(bool enabled)
+{
+    if (enabled && !handbook_) {
+        handbook_ = new RegisterHandbook(&controller_, workspaceViews_);
+        workspaceViews_->addWidget(handbook_);
+        connect(handbook_, &RegisterHandbook::editorStateChanged, this, [this] {
+            if (controller_.hasExternalProjectChange())
+                QTimer::singleShot(0, this, &MainWindow::adoptExternalRevisionIfClean);
+        });
+    }
+    workspaceViews_->setCurrentWidget(enabled ? static_cast<QWidget*>(handbook_) : workspaceSplitter_);
+    for (auto* action : {deleteAction_, copyAction_, pasteAction_, openSourceAction_,
+                         navigateBackAction_, navigateForwardAction_, toggleFavoriteAction_}) {
+        if (enabled) removeAction(action);
+        else if (!actions().contains(action)) addAction(action);
+    }
+    switchViewButton_->setText(enabled ? tr("Workbench") : tr("Handbook"));
+    if (enabled) handbook_->setFocus(Qt::OtherFocusReason);
 }
 
 void MainWindow::installWorkspaceHeader()
@@ -5665,11 +5694,13 @@ void MainWindow::buildActions()
     newProjectAction_->setIcon(workspaceIcon(WorkspaceGlyph::newProject));
     newProjectAction_->setShortcut(QKeySequence::New);
     connect(newProjectAction_, &QAction::triggered, this, [this] {
+        if (deferHandbookNavigation([this] { newProjectAction_->trigger(); })) return;
         if (controller_.isUntitled()) {
             createProjectFromDialog();
         } else if (confirmProjectReplacement()) {
             untitledDirectory_ = projectChooserDirectory(controller_.manifestPath(), untitledDirectory_);
             finalizeProjectReplacement(controller_.beginUntitled(discardRecoveryAfterReplacement_));
+            if (controller_.isUntitled()) showHandbook(false);
             registerView_->setFocus();
         }
     });
@@ -5679,6 +5710,7 @@ void MainWindow::buildActions()
     openProjectAction_->setIcon(workspaceIcon(WorkspaceGlyph::folder));
     openProjectAction_->setShortcut(QKeySequence::Open);
     connect(openProjectAction_, &QAction::triggered, this, [this] {
+        if (deferHandbookNavigation([this] { openProjectAction_->trigger(); })) return;
         if (!commitActiveEditor()) {
             return;
         }
@@ -5712,6 +5744,7 @@ void MainWindow::buildActions()
     reloadAction_->setShortcut(QKeySequence::Refresh);
     reloadAction_->setEnabled(false);
     connect(reloadAction_, &QAction::triggered, this, [this] {
+        if (deferHandbookNavigation([this] { reloadAction_->trigger(); })) return;
         if (!commitActiveEditor()) {
             return;
         }
@@ -7557,6 +7590,7 @@ void MainWindow::connectSignals()
 
 bool MainWindow::commitActiveEditor()
 {
+    if (handbookActive() && handbook_->hasActiveEditor()) return handbook_->commitEditor();
     activeEditorCommitRejected_ = false;
     QWidget* focused = QApplication::focusWidget();
     QLineEdit* contextEditor =
@@ -7705,7 +7739,7 @@ bool MainWindow::eventFilter(
 {
     if (watched == diffView_ && event->type() == QEvent::Show)
         QTimer::singleShot(0, this, &MainWindow::ensureCurrentDiffRow);
-    if (watched->property("requiresEditorCommit").toBool() &&
+    if (!handbookActive() && watched->property("requiresEditorCommit").toBool() &&
         event->type() == QEvent::MouseButtonPress && !commitActiveEditor()) {
         event->accept();
         return true;
@@ -8678,8 +8712,13 @@ bool MainWindow::confirmProjectReplacement()
 
 bool MainWindow::openProjectPath(const QString& path, bool offerRecovery)
 {
+    if (handbookActive() && handbook_->hasActiveEditor()) return false;
     const bool opened = controller_.openProject(path, discardRecoveryAfterReplacement_);
     finalizeProjectReplacement(opened);
+    if (opened && !deskGridManaged_) {
+        showHandbook(QSettings{}.value("ui/openProjectsInHandbook", true).toBool());
+        if (handbookActive() && !controller_.hasProjectErrors()) setResultsPanelRequested(false);
+    }
     if (opened && offerRecovery) promptRecoveryDraft();
     return opened;
 }
@@ -8718,6 +8757,7 @@ void MainWindow::dropEvent(
             *path)) {
         return;
     }
+    if (deferHandbookNavigation([this, target = *path] { openRecentProject(target); })) return;
     if (QWidget* active =
             QApplication::
                 activePopupWidget();
@@ -9028,7 +9068,8 @@ bool MainWindow::openProjectForSuite(const QString& path,
             *failureReason = reason;
         return false;
     };
-    if (QApplication::activeModalWidget() != nullptr || !commitActiveEditor()) {
+    if (QApplication::activeModalWidget() != nullptr ||
+        (handbookActive() && handbook_->hasActiveEditor()) || !commitActiveEditor()) {
         return fail(QStringLiteral("Finish the current dialog or edit before opening a Suite resource"));
     }
     if (!keepCurrentProjectIfSame(path)) {
@@ -9063,13 +9104,6 @@ QJsonObject MainWindow::guiSession(const QJsonObject& parameters)
     const auto activeEditor = [this] {
         return hasActiveGuiEditor();
     };
-    const auto selectedObjectId = [this] {
-        const QAbstractItemView* view = lastCommandView_ == enumView_ ? enumView_
-            : lastCommandView_ == fieldView_ ? fieldView_
-            : lastCommandView_ == registerView_ ? registerView_
-            : static_cast<QAbstractItemView*>(hierarchyView_);
-        return view->currentIndex().data(objectIdRole).toString();
-    };
     const auto state = [&](const QString& code = {}, const QString& message = {}) {
         const QString disk = controller_.diskRevision();
         const QString accepted = controller_.adoptedRevision();
@@ -9077,7 +9111,7 @@ QJsonObject MainWindow::guiSession(const QJsonObject& parameters)
         const bool editing = activeEditor();
         const bool modal = QApplication::activeModalWidget() != nullptr;
         const bool recovery = controller_.recoveryDraftAvailable();
-        const QString selectedId = selectedObjectId();
+        const QString selectedId = selectedSessionObjectId();
         QJsonObject result{
             {QStringLiteral("ok"), code.isEmpty()},
             {QStringLiteral("session"), QString::number(QCoreApplication::applicationPid())},
@@ -9149,7 +9183,7 @@ QJsonObject MainWindow::guiSession(const QJsonObject& parameters)
     if (!requestedId.isEmpty()) {
         if (!navigateToObject(requestedId.toUtf8().toStdString(), true))
             return state(QStringLiteral("object_not_found"), QStringLiteral("The stable ID could not be selected in the adopted model."));
-        located = selectedObjectId() == requestedId;
+        located = selectedSessionObjectId() == requestedId;
         if (!located)
             return state(QStringLiteral("navigation_failed"), QStringLiteral("The object exists but the current view did not select it."));
     }
@@ -9279,6 +9313,7 @@ void MainWindow::removeRecentProject(const QString& path)
 
 void MainWindow::openRecentProject(const QString& path)
 {
+    if (deferHandbookNavigation([this, path] { openRecentProject(path); })) return;
     if (!commitActiveEditor()) {
         return;
     }
@@ -11657,6 +11692,7 @@ void MainWindow::refreshGenerated()
          QStringLiteral("Updated")});
     const auto& artifacts = controller_.artifacts();
     int retryCount = 0;
+    bool outputFailed = false;
     const bool modelDirty = controller_.isDirty();
     for (std::size_t index = 0; index < artifacts.size(); ++index) {
         const auto& artifact = artifacts[index];
@@ -11684,6 +11720,7 @@ void MainWindow::refreshGenerated()
         QString status = QStringLiteral("Synchronized");
         if (!failure.isEmpty()) {
             status = QStringLiteral("Failed");
+            outputFailed = true;
             ++retryCount;
         } else if (artifact.binaryContent.empty() && controller_.generationPending()) {
             status = modelDirty ? QStringLiteral("Out of date") : QStringLiteral("Generating");
@@ -11762,7 +11799,7 @@ void MainWindow::refreshGenerated()
     tabs_->setTabText(1, QStringLiteral("Generated (%1)").arg(artifacts.size()));
     retryOutputsButton_->setVisible(
         retryCount > 0 && !modelDirty);
-    if (retryCount > 0 && !modelDirty) {
+    if (retryCount > 0 && !modelDirty && (!handbookActive() || outputFailed)) {
         tabs_->setCurrentIndex(1);
         resultsPanelRequested_ = true;
     }
@@ -11901,7 +11938,9 @@ void MainWindow::refreshDiff()
         controller_.externalChangeGeneration() !=
             presentedExternalGeneration_;
     updateExternalDecisionBar();
-    if (controller_.hasExternalProjectChange()) {
+    if (controller_.hasExternalProjectChange() &&
+        (!handbookActive() || controller_.isDirty() || hasActiveGuiEditor() ||
+         controller_.recoveryDraftAvailable() || !blockedAutoRevision_.isEmpty())) {
         resultsPanelRequested_ = true;
     }
     updateBottomPanelVisibility();
@@ -12736,6 +12775,8 @@ void MainWindow::updateBottomPanelVisibility()
                   .arg(pendingTotal)
             : QStringLiteral(
                   "Results"));
+        resultsToggleButton_->setMinimumWidth(
+            resultsToggleButton_->fontMetrics().horizontalAdvance(resultsToggleButton_->text()) + 16);
         resultsToggleButton_->setEnabled(
             hasResults);
         resultsToggleButton_->setToolTip(
@@ -26697,6 +26738,10 @@ bool MainWindow::nativeEvent(const QByteArray& type, void* message, qintptr* res
 
 void MainWindow::closeEvent(QCloseEvent* event)
 {
+    if (deferHandbookNavigation([this] { QTimer::singleShot(0, this, &QWidget::close); })) {
+        event->ignore();
+        return;
+    }
     if (!commitActiveEditor()) {
         event->ignore();
         return;

@@ -556,6 +556,7 @@ int main(int argc, char** argv) {
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, profile.path());
     app.setOrganizationName("RegMapTests"); app.setApplicationName("RegMapElaRemainingContracts");
+    QSettings{}.setValue("ui/openProjectsInHandbook", false);
     if (qEnvironmentVariableIsSet("REGMAP_UI_REVIEW")) {
         WorkbenchTheme::apply(app, WorkbenchTheme::Mode::light);
         QTemporaryDir project;

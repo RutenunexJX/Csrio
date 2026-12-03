@@ -1,4 +1,5 @@
 #include "main_window.hpp"
+#include "register_handbook.hpp"
 #include "bitfield_view.hpp"
 #include "workbench_controls.hpp"
 #include "workspace_inspection.hpp"
@@ -125,6 +126,20 @@ MainWindow::NavigationPosition MainWindow::captureNavigationPosition() const
 
 bool MainWindow::navigateToObject(const std::string& id, bool focusTarget)
 {
+    if (handbookActive()) {
+        const auto key = QString::fromStdString(id);
+        const auto& objects = controller_.currentInspection();
+        const auto object = objects.constFind(key);
+        if (object == objects.cend()) return false;
+        if (deferHandbookNavigation([this, id, focusTarget] { navigateToObject(id, focusTarget); }))
+            return true;
+        if (object->kind == "address-space" || object->kind == "block" ||
+            object->kind == "register" || object->kind == "field") {
+            handbook_->locateObject(key);
+            return true;
+        }
+        showHandbook(false);
+    }
     updateNavigationActions();
     const auto before = captureNavigationPosition();
     if (!navigateToObjectImpl(id, focusTarget)) return false;
@@ -221,6 +236,7 @@ void MainWindow::updateNavigationActions()
 
 void MainWindow::showAllSearchResults()
 {
+    if (deferHandbookNavigation([this] { showAllSearchResults(); })) return;
     if (!commitActiveEditor() || !controller_.workspace()) return;
     if (allSearchResultsDialog_) { allSearchResultsDialog_->raise(); return; }
     QDialog dialog(this);
