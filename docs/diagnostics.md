@@ -3,6 +3,10 @@
 Diagnostics carry a stable code, severity, message, object ID, and source location when one is
 available.
 
+`RM1106` identifies a repeated key within one YAML model mapping. Its `source` points to
+the repeated key and `related_source` to the first occurrence. For overlapping register
+addresses, `RM3024` supplies the two register offset locations.
+
 | Range | Area |
 |---|---|
 | `RM1000`–`RM1099` | Project manifest structure and path contract |

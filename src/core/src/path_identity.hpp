@@ -3,12 +3,25 @@
 #include <QtCore/qglobal.h>
 
 #include <filesystem>
+#include <string>
+#include <string_view>
 
 #ifdef Q_OS_WIN
 #include <QString>
 #endif
 
 namespace regmap::detail {
+
+[[nodiscard]] inline std::filesystem::path pathFromUtf8(std::string_view text)
+{
+    return std::filesystem::path(std::u8string(text.begin(), text.end()));
+}
+
+[[nodiscard]] inline std::string genericPathUtf8(const std::filesystem::path& path)
+{
+    const auto text = path.generic_u8string();
+    return {text.begin(), text.end()};
+}
 
 #ifdef Q_OS_WIN
 using PathIdentity = QString;

@@ -29,7 +29,8 @@ if(WIN32)
 endif()
 regmap_enable_warnings(regmap_workspace_performance)
 
-add_test(NAME regmap_core_tests COMMAND regmap_core_tests)
+add_test(NAME regmap_core_tests COMMAND regmap_core_tests -v1
+    -o "${CMAKE_CURRENT_BINARY_DIR}/regmap_core_tests.log,txt" -o -,txt)
 set_tests_properties(
     regmap_core_tests
     PROPERTIES
@@ -75,7 +76,7 @@ if(TARGET RegMap::Cli)
         regmap_cli_tests)
     add_test(
         NAME regmap_cli_tests
-        COMMAND regmap_cli_tests -o "${CMAKE_CURRENT_BINARY_DIR}/regmap_cli_tests.log,txt" -o -,txt
+        COMMAND regmap_cli_tests -v1 -o "${CMAKE_CURRENT_BINARY_DIR}/regmap_cli_tests.log,txt" -o -,txt
     )
     set_tests_properties(
         regmap_cli_tests
@@ -101,7 +102,7 @@ if(TARGET RegMap::WorkbenchUi)
             add_dependencies(regmap_deskgrid_tests regmapc)
         endif()
         regmap_enable_warnings(regmap_deskgrid_tests)
-        add_test(NAME regmap_deskgrid_native COMMAND regmap_deskgrid_tests -o "${CMAKE_CURRENT_BINARY_DIR}/deskgrid_session.log,txt" -o -,txt)
+        add_test(NAME regmap_deskgrid_native COMMAND regmap_deskgrid_tests -v1 -o "${CMAKE_CURRENT_BINARY_DIR}/deskgrid_session.log,txt" -o -,txt)
         set_tests_properties(regmap_deskgrid_native PROPERTIES RUN_SERIAL TRUE TIMEOUT 150
             ENVIRONMENT "QT_QPA_PLATFORM=windows"
             ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:${REGMAP_TEST_TOOLCHAIN_RUNTIME_DIR}")
@@ -182,8 +183,8 @@ if(TARGET RegMap::WorkbenchUi)
     regmap_enable_warnings(regmap_gui_tests)
     add_test(
         NAME regmap_gui_tests
-        COMMAND regmap_gui_tests
-            -o "${CMAKE_CURRENT_BINARY_DIR}/regmap_gui_tests.log,txt"
+        COMMAND regmap_gui_tests -v1
+            -o "${CMAKE_CURRENT_BINARY_DIR}/regmap_gui_tests.log,txt" -o -,txt
     )
     set_tests_properties(
         regmap_gui_tests

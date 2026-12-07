@@ -119,7 +119,7 @@ void addDiagnostic(
     std::string_view yamlPath,
     std::vector<Diagnostic>& diagnostics)
 {
-    const std::filesystem::path declared = std::filesystem::path(value);
+    const auto declared = detail::pathFromUtf8(value);
     if (declared.empty() || declared.is_absolute() || declared.has_root_name()) {
         addDiagnostic(
             diagnostics,
@@ -286,7 +286,7 @@ void parseGeneration(
         if (!entry.IsMap()) return;
         const auto path = entry["path"];
         if (path && path.IsScalar() && !path.Scalar().empty())
-            retiredPaths.insert(detail::pathIdentity(base / std::filesystem::path(path.Scalar())));
+            retiredPaths.insert(detail::pathIdentity(base / detail::pathFromUtf8(path.Scalar())));
     };
     if (const auto rtl = root["rtl"]; rtl) protectLegacyPath(rtl, manifest.manifestPath.parent_path());
 
@@ -320,7 +320,7 @@ void parseGeneration(
         const auto path = scalar(
             target, "path", true, manifest.manifestPath, targetPathValue, diagnostics);
         if (path) {
-            const std::filesystem::path declared = std::filesystem::path(*path);
+            const auto declared = detail::pathFromUtf8(*path);
             const std::filesystem::path normalized = declared.lexically_normal();
             const bool escapesOutputDirectory = !normalized.empty()
                 && *normalized.begin() == "..";

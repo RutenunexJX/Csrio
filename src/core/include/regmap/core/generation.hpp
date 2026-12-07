@@ -58,6 +58,15 @@ struct GeneratedArtifactInspection {
 [[nodiscard]] GeneratedArtifactInspection inspectGeneratedArtifact(
     const GeneratedArtifact& artifact);
 
+struct ArtifactWriteOutcome {
+    bool written{false};
+    bool permissionsChanged{false};
+};
+
+[[nodiscard]] ArtifactWriteOutcome writeGeneratedArtifact(
+    const GeneratedArtifact& artifact, std::vector<Diagnostic>& diagnostics,
+    const GenerationObserver& observer = {});
+
 [[nodiscard]] std::vector<Diagnostic> writeGeneratedArtifacts(
     const std::vector<GeneratedArtifact>& artifacts, const GenerationObserver& observer = {});
 

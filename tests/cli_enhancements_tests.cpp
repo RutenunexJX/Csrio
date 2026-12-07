@@ -1,4 +1,5 @@
 #include "cli_app.hpp"
+#include "cli_artifacts.hpp"
 #include "regmap/core/project.hpp"
 #include "regmap/core/serialization.hpp"
 #include "regmap/core/three_way_merge.hpp"
@@ -92,6 +93,9 @@ private slots:
     void preflightsWithoutRejectingEarlierStateChanges();
     void preservesWorkbookOrderAndRejectsInvalidOutputOptions();
     void findsScopedReferencesAndKeepsTextAdvisory();
+    void resolvesQualifiedReferencesAfterSentences();
+    void distinguishesDuplicateKeysAndOverlappingRegisters();
+    void reportsContentAndPermissionOperations();
     void previewsRenameAndReferenceFixTogether();
     void deletesWithExplicitReferenceFixWithoutMovingOtherObjects();
 };
@@ -125,6 +129,138 @@ void CliEnhancementsTests::findsScopedReferencesAndKeepsTextAdvisory()
         const auto item = value.toObject();
         return item.value("object_id") == "page-c" && item.value("ambiguous").toBool() && item.value("candidate_ids").toArray().size() == 2;
     }));
+}
+
+void CliEnhancementsTests::distinguishesDuplicateKeysAndOverlappingRegisters()
+{
+    Fixture f;
+    const auto original = read(f.path);
+    const auto key = original.indexOf("offset: 0x4");
+    QVERIFY(key > 0);
+    const auto start = original.lastIndexOf('\n', key) + 1;
+    const auto end = original.indexOf('\n', key);
+    auto duplicate = original;
+    auto repeated = original.sliced(start, end - start);
+    repeated.replace("0x4", "0x8");
+    duplicate.insert(end, '\n' + repeated);
+    QVERIFY(write(f.path, duplicate));
+    const auto diagnostic = [](const Reply& reply, const QString& code) {
+        for (const auto& value : reply.root.value("diagnostics").toArray())
+            if (value.toObject().value("code") == code) return value.toObject();
+        return QJsonObject{};
+    };
+    const auto repeatedReply = call({"validate", f.path});
+    QVERIFY(repeatedReply.code != 0);
+    const auto error = diagnostic(repeatedReply, "RM1106");
+    const auto first = error.value("related_source").toObject();
+    const auto second = error.value("source").toObject();
+    QCOMPARE(first.value("row").toInteger(), original.first(key).count('\n') + 1);
+    QCOMPARE(second.value("row").toInteger(), first.value("row").toInteger() + 1);
+    QCOMPARE(first.value("column").toInteger(), key - start + 1);
+    QCOMPARE(second.value("column"), first.value("column"));
+    QCOMPARE(second.value("cell"), first.value("cell"));
+    QVERIFY(first.value("cell").toString().endsWith(".offset"));
+    QCOMPARE(QDir::fromNativeSeparators(first.value("file").toString()), f.path);
+    QCOMPARE(read(f.path), duplicate);
+
+    auto overlap = original;
+    overlap.replace(key, sizeof("offset: 0x4") - 1, "offset: 0x0");
+    QVERIFY(write(f.path, overlap));
+    const auto overlapping = call({"validate", f.path});
+    QCOMPARE(overlapping.code, 1);
+    QVERIFY(diagnostic(overlapping, "RM1106").isEmpty());
+    const auto conflict = diagnostic(overlapping, "RM3024");
+    QVERIFY(conflict.value("source").toObject().value("row").toInt() > 0);
+    QVERIFY(conflict.value("related_source").toObject().value("row").toInt() > 0);
+    QVERIFY(conflict.value("source") != conflict.value("related_source"));
+}
+
+void CliEnhancementsTests::reportsContentAndPermissionOperations()
+{
+    Fixture f;
+    auto generated = call({"generate", f.path});
+    QCOMPARE(generated.code, 0);
+    QVERIFY(generated.result().value("written").toBool());
+    const auto original = read(f.xlsx);
+    QVERIFY(original.startsWith("PK"));
+    const auto modified = QFileInfo(f.xlsx).lastModified();
+    QVERIFY(QFile::setPermissions(f.xlsx, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+    const auto preview = call({"generate", f.path, "--dry-run"}).result().value("artifacts").toArray().first().toObject();
+    QCOMPARE(preview.value("action").toString(), QStringLiteral("set_permissions"));
+    QCOMPARE(preview.value("permissions_changed"), QJsonValue(false));
+    for (bool repair : {true, false}) {
+        generated = call({"generate", f.path});
+        QCOMPARE(generated.code, 0);
+        const auto item = generated.result().value("artifacts").toArray().first().toObject();
+        QCOMPARE(item.value("action").toString(), repair ? QStringLiteral("permissions_updated") : QStringLiteral("skipped"));
+        QCOMPARE(generated.result().value("written"), QJsonValue(false));
+        QCOMPARE(generated.result().value("permissions_changed"), QJsonValue(repair));
+        QCOMPARE(item.value("written"), QJsonValue(false));
+        QCOMPARE(item.value("permissions_changed"), QJsonValue(repair));
+        QCOMPARE(item.value("skipped"), QJsonValue(!repair));
+        QCOMPARE(item.value("failed"), QJsonValue(false));
+        QVERIFY(item.value("read_only").toBool());
+        QCOMPARE(QFileInfo(f.xlsx).lastModified(), modified);
+        QCOMPARE(read(f.xlsx), original);
+    }
+    // Move the newly committed file between the real write and chmod operations.
+    const auto path = f.directory.filePath("replacement.xlsx");
+    const auto captured = f.directory.filePath("committed.xlsx");
+    GeneratedArtifact artifact{GenerationTargetKind::xlsx, std::filesystem::path(path.toStdWString()),
+                               {original.begin(), original.end()}};
+    const auto interrupted = regmap::cli::writeArtifactsWithReport({artifact},
+        [&](std::string_view stage, double, std::uint64_t bytes, bool ok) {
+            if (stage == "write.xlsx" && ok && bytes > 0) QVERIFY(QFile::rename(path, captured));
+        });
+    const auto item = interrupted.artifacts.first().toObject();
+    QCOMPARE(read(captured), original);
+    QCOMPARE(interrupted.writtenCount, 1);
+    QCOMPARE(interrupted.failedCount, 1);
+    QCOMPARE(item.value("written"), QJsonValue(true));
+    QCOMPARE(item.value("permissions_changed"), QJsonValue(false));
+    QCOMPARE(item.value("failed"), QJsonValue(true));
+    QVERIFY(!interrupted.diagnostics.empty());
+    QCOMPARE(interrupted.diagnostics.front().code, std::string("RM4000"));
+    const auto alreadyProtected = regmap::cli::writeArtifactsWithReport({artifact},
+        [&](std::string_view stage, double, std::uint64_t bytes, bool ok) {
+            if (stage == "write.xlsx" && ok && bytes > 0)
+                QVERIFY(QFile::setPermissions(path, QFileDevice::ReadOwner));
+        });
+    QVERIFY(alreadyProtected.successful());
+    const auto protectedItem = alreadyProtected.artifacts.first().toObject();
+    QCOMPARE(protectedItem.value("written"), QJsonValue(true));
+    QCOMPARE(protectedItem.value("permissions_changed"), QJsonValue(false));
+    QCOMPARE(read(path), original);
+    // A failure before commit cannot claim either mutation.
+    artifact.path = std::filesystem::path(captured.toStdWString()) / "invalid.xlsx";
+    const auto blocked = regmap::cli::writeArtifactsWithReport({artifact});
+    QCOMPARE(blocked.writtenCount, 0);
+    QCOMPARE(blocked.failedCount, 1);
+    QCOMPARE(blocked.artifacts.first().toObject().value("permissions_changed"), QJsonValue(false));
+}
+
+void CliEnhancementsTests::resolvesQualifiedReferencesAfterSentences()
+{
+    Fixture f;
+    const auto text = QStringLiteral("Done. Page_b.Common.VERSION\nDone.\nPage_b / Common / VERSION\n"
+                                     "完成。Page_b/Common/VERSION\nDone. VERSION\n"
+                                     "Unknown.Page_b.Common.VERSION\nWrong / Page_b / Common / VERSION");
+    QCOMPARE(f.apply({set("status-a", "description", text)}, {"--defer-generation"}).code, 0);
+    const auto saved = read(f.path);
+    for (const auto& [id, expected] : {std::pair{"version-a", 1}, std::pair{"version-b", 3}}) {
+        const auto reply = call({"references", f.path, id});
+        QCOMPARE(reply.code, 0);
+        int found = 0;
+        for (const auto& entry : reply.result().value("references").toArray()) {
+            const auto item = entry.toObject();
+            if (item.value("object_id") != "status-a" || item.value("kind") != "text") continue;
+            QCOMPARE(item.value("target_id").toString(), QString::fromLatin1(id));
+            QVERIFY(!item.value("ambiguous").toBool());
+            ++found;
+        }
+        QCOMPARE(found, expected);
+    }
+    QCOMPARE(read(f.path), saved);
 }
 
 void CliEnhancementsTests::previewsRenameAndReferenceFixTogether()

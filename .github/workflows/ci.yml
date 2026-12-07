@@ -39,3 +39,13 @@ jobs:
 
       - name: Test
         run: ctest --test-dir build -C Debug --output-on-failure
+
+      - name: Preserve failed test output
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-test-logs
+          path: |
+            build/Testing/Temporary/LastTest.log
+            build/tests/*.log
+          if-no-files-found: ignore

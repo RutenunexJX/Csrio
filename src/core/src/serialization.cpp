@@ -3,6 +3,7 @@
 #include "regmap/core/model_tokens.hpp"
 #include "project_document.hpp"
 #include "atomic_file_writer.hpp"
+#include "path_identity.hpp"
 
 #include <QByteArray>
 #include <QDir>
@@ -23,6 +24,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -35,6 +37,7 @@ constexpr std::string_view invalidValueCode = "RM1102";
 constexpr std::string_view writeFailureCode = "RM1103";
 constexpr std::string_view legacyResetMigrationCode = "RM1104";
 constexpr std::string_view legacyResetConflictCode = "RM1105";
+constexpr std::string_view duplicateKeyCode = "RM1106";
 
 [[nodiscard]] SourceLocation yamlLocation(const std::filesystem::path& path, const YAML::Mark& mark,
                                           std::string yamlPath = {})
@@ -96,22 +99,36 @@ void addSourceDiagnostic(std::vector<Diagnostic>& diagnostics, std::string_view 
 // Read keys once per YAML object. Value decoding and source locations use the same nodes.
 class ModelMapping {
 public:
-    explicit ModelMapping(const YAML::Node& mapping) : node(mapping)
+    ModelMapping(const YAML::Node& mapping, const std::filesystem::path& filePath,
+                 std::string_view path, std::vector<Diagnostic>& diagnostics) : node(mapping)
     {
         entries_.reserve(node.size());
         for (const auto& item : node) {
-            if (item.first.IsScalar()) entries_.emplace_back(item.first.Scalar(), item.second);
+            if (!item.first.IsScalar()) continue;
+            const auto& key = item.first.Scalar();
+            const auto [it, inserted] = entries_.try_emplace(key, item.second, item.first.Mark());
+            if (inserted) continue;
+            const auto keyPath = childPath(path, key);
+            const auto& first = it->second.mark;
+            const auto repeat = item.first.Mark();
+            addDiagnostic(diagnostics, duplicateKeyCode, "Duplicate YAML key '" + key +
+                "' in the same mapping (first at " + std::to_string(first.line + 1) + ":" +
+                std::to_string(first.column + 1) + ", repeated at " + std::to_string(repeat.line + 1) +
+                ":" + std::to_string(repeat.column + 1) + ").", filePath, item.first, keyPath);
+            diagnostics.back().relatedSource = yamlLocation(filePath, first, keyPath);
         }
     }
     const YAML::Node& operator[](std::string_view key) const
     {
-        for (const auto& [name, value] : entries_) if (name == key) return value;
+        const auto it = entries_.find(key);
+        if (it != entries_.end()) return it->second.value;
         static const YAML::Node absent(YAML::NodeType::Undefined);
         return absent;
     }
     const YAML::Node& node;
 private:
-    std::vector<std::pair<std::string_view, YAML::Node>> entries_;
+    struct Entry { YAML::Node value; YAML::Mark mark; };
+    std::unordered_map<std::string_view, Entry> entries_;
 };
 
 [[nodiscard]] std::optional<std::string> scalar(const ModelMapping& parent, std::string_view key,
@@ -303,7 +320,7 @@ template <typename Enum, typename Parser>
         return result;
     }
 
-    const ModelMapping properties(node);
+    const ModelMapping properties(node, filePath, path, diagnostics);
     result.id = scalar(properties, "id", true, filePath, path, diagnostics).value_or("");
     result.name = scalar(properties, "name", true, filePath, path, diagnostics).value_or("");
     result.value =
@@ -326,7 +343,7 @@ template <typename Enum, typename Parser>
         return result;
     }
 
-    const ModelMapping properties(node);
+    const ModelMapping properties(node, filePath, path, diagnostics);
     result.id = scalar(properties, "id", true, filePath, path, diagnostics).value_or("");
     result.name = scalar(properties, "name", true, filePath, path, diagnostics).value_or("");
     result.msb = uint32Value(properties, "msb", true, filePath, path, diagnostics).value_or(0);
@@ -506,7 +523,7 @@ void reportOverriddenLegacyFieldResets(const std::vector<Field>& fields,
         return result;
     }
 
-    const ModelMapping properties(node);
+    const ModelMapping properties(node, filePath, path, diagnostics);
     result.id = scalar(properties, "id", true, filePath, path, diagnostics).value_or("");
     result.name = scalar(properties, "name", true, filePath, path, diagnostics).value_or("");
     result.offset = uint64Value(properties, "offset", true, filePath, path, diagnostics).value_or(0);
@@ -549,7 +566,7 @@ void reportOverriddenLegacyFieldResets(const std::vector<Field>& fields,
                           "Value '" + arrayPath + "' must be a mapping.", filePath, array,
                           arrayPath);
         } else {
-            const ModelMapping arrayProperties(array);
+            const ModelMapping arrayProperties(array, filePath, arrayPath, diagnostics);
             (void)uint32Value(arrayProperties, "count", false, filePath, arrayPath, diagnostics);
             (void)uint64Value(arrayProperties, "stride", false, filePath, arrayPath, diagnostics);
         }
@@ -629,7 +646,7 @@ void reportOverriddenLegacyFieldResets(const std::vector<Field>& fields,
         return result;
     }
 
-    const ModelMapping properties(node);
+    const ModelMapping properties(node, filePath, path, diagnostics);
     result.id = scalar(properties, "id", true, filePath, path, diagnostics).value_or("");
     result.name = scalar(properties, "name", true, filePath, path, diagnostics).value_or("");
     result.baseAddress = uint64Value(properties, "base", true, filePath, path, diagnostics).value_or(0);
@@ -663,7 +680,7 @@ void reportOverriddenLegacyFieldResets(const std::vector<Field>& fields,
         return result;
     }
 
-    const ModelMapping properties(node);
+    const ModelMapping properties(node, filePath, path, diagnostics);
     result.id = scalar(properties, "id", true, filePath, path, diagnostics).value_or("");
     result.name = scalar(properties, "name", true, filePath, path, diagnostics).value_or("");
     result.baseAddress = uint64Value(properties, "base", true, filePath, path, diagnostics).value_or(0);
@@ -864,7 +881,8 @@ WorkspaceFileLoadResult detail::decodeProjectWorkspace(
         return result;
     }
 
-    const YAML::Node workspaceNode = root["workspace"];
+    const ModelMapping rootProperties(root, sourcePath, {}, result.diagnostics);
+    const YAML::Node workspaceNode = rootProperties["workspace"];
     if (!workspaceNode || !workspaceNode.IsMap()) {
         addDiagnostic(result.diagnostics, missingValueCode,
                       "Required mapping 'workspace' is missing.", sourcePath,
@@ -874,7 +892,7 @@ WorkspaceFileLoadResult detail::decodeProjectWorkspace(
 
     Workspace workspace;
     workspace.manifestPath = sourcePath;
-    const ModelMapping properties(workspaceNode);
+    const ModelMapping properties(workspaceNode, sourcePath, "workspace", result.diagnostics);
     workspace.id = scalar(properties, "id", true, sourcePath, "workspace", result.diagnostics)
                        .value_or("");
     workspace.name =
@@ -931,12 +949,12 @@ ProjectTextSerializationResult serializeProjectText(
     output << YAML::EndSeq << YAML::EndMap
            << YAML::Key << "generation" << YAML::Value << YAML::BeginMap << YAML::Key
            << "output_directory" << YAML::Value
-           << manifest.outputDirectory.declared.generic_string() << YAML::Key << "targets"
+           << detail::genericPathUtf8(manifest.outputDirectory.declared) << YAML::Key << "targets"
            << YAML::Value << YAML::BeginSeq;
     for (const auto& target : manifest.targets) {
         output << YAML::BeginMap << YAML::Key << "kind" << YAML::Value
                << std::string(toString(target.kind)) << YAML::Key << "path" << YAML::Value
-               << target.path.declared.generic_string();
+               << detail::genericPathUtf8(target.path.declared);
         if (!target.options.empty()) {
             output << YAML::Key << "options" << YAML::Value << YAML::BeginMap;
             for (const auto& [name, value] : target.options) {

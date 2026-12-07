@@ -15,6 +15,7 @@
 #include <QString>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <limits>
@@ -308,6 +309,61 @@ void copySources(FlatObject& target, const T& model, SourceLocations locations)
 
 template <typename Value>
 using Grouped = std::map<ObjectId, std::vector<std::pair<std::size_t, Value>>, std::less<>>;
+
+// Compare sibling positions on a common scale. A deletion leaves its base slot
+// vacant, while a reorder changes which surviving object occupies each slot.
+void alignSiblingOrders(FlatWorkspace& base, FlatWorkspace& local, FlatWorkspace& disk)
+{
+    using Siblings = std::array<std::vector<FlatObject*>, 3>;
+    std::map<std::pair<ObjectId, ObjectKind>, Siblings> groups;
+    const std::array versions{&base, &local, &disk};
+    for (std::size_t side = 0; side < versions.size(); ++side) {
+        for (auto& [id, object] : *versions[side]) {
+            if (object.kind != ObjectKind::workspace)
+                groups[{property(object, "parent"), object.kind}][side].push_back(&object);
+        }
+    }
+
+    for (auto& [parent, siblings] : groups) {
+        // The flattened maps iterate by ID. With identical membership, raw
+        // indices already share a scale, including any deliberate reorders.
+        const auto sameMembers = [&](const auto& side) {
+            return std::ranges::equal(siblings[0], side, {}, &FlatObject::id, &FlatObject::id);
+        };
+        if (sameMembers(siblings[1]) && sameMembers(siblings[2])) continue;
+        for (auto& version : siblings) {
+            std::ranges::sort(version, {}, [](const FlatObject* object) { return order(*object); });
+        }
+        std::map<ObjectId, std::size_t, std::less<>> baseSlots;
+        for (std::size_t i = 0; i < siblings[0].size(); ++i)
+            baseSlots.emplace(siblings[0][i]->id, i + 1);
+
+        // New siblings retain their sequence in the gap after the preceding
+        // survivor. Slot zero accommodates insertions before any survivor.
+        using Position = std::pair<std::size_t, std::size_t>;
+        std::map<Position, std::vector<FlatObject*>> positions;
+        for (const auto& version : siblings) {
+            std::vector<std::size_t> occupied;
+            for (const auto* object : version) {
+                const auto it = baseSlots.find(object->id);
+                if (it != baseSlots.end()) occupied.push_back(it->second);
+            }
+            std::ranges::sort(occupied);
+            auto next = occupied.begin();
+            Position position{};
+            for (auto* object : version) {
+                if (baseSlots.contains(object->id)) position = {*next++, 0};
+                else ++position.second;
+                positions[position].push_back(object);
+            }
+        }
+        std::size_t index = 0;
+        for (auto& [position, objects] : positions) {
+            const auto value = std::to_string(index++);
+            for (auto* object : objects) object->properties["order"] = value;
+        }
+    }
+}
 
 template <typename Value>
 [[nodiscard]] std::vector<Value> takeGroup(Grouped<Value>& groups, const ObjectId& parent)
@@ -766,9 +822,10 @@ void addFileDiagnostic(std::vector<Diagnostic>& diagnostics, std::string_view co
 ThreeWayMergeResult mergeWorkspaces(const Workspace& base, const Workspace& workbench,
                                     const Workspace& disk, MergePreference preference)
 {
-    const FlatWorkspace baseValues = flatten(base);
-    const FlatWorkspace leftValues = flatten(workbench);
-    const FlatWorkspace rightValues = flatten(disk);
+    FlatWorkspace baseValues = flatten(base);
+    FlatWorkspace leftValues = flatten(workbench);
+    FlatWorkspace rightValues = flatten(disk);
+    alignSiblingOrders(baseValues, leftValues, rightValues);
     FlatWorkspace mergedValues;
     ThreeWayMergeResult result;
 

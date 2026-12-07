@@ -63,6 +63,7 @@ private slots:
     void rejectsUnsafeManifestPaths();
     void rejectsPlatformOutputPathCollisions();
     void loadsStableProjectFixture();
+    void roundTripsUnicodeOutputPathsAndDiagnostics();
     void loadsOneSnapshotWithEquivalentDiagnostics_data();
     void loadsOneSnapshotWithEquivalentDiagnostics();
     void adoptsOnlyUnmodifiedLoadSnapshots();
@@ -91,6 +92,7 @@ private slots:
     void groupsOnlyExplicitContiguousTransactions();
     void diffSnapshotsOwnTheirInput();
     void mergesDisjointChangesAndReportsConflicts();
+    void mergesIndependentSiblingDeletions();
     void roundTripsSynchronizationBaseline();
     void rejectsCorruptSynchronizationBaseline();
     void validatesModelConflicts();
@@ -764,6 +766,41 @@ void CoreTests::loadsStableProjectFixture()
     QCOMPARE(controlBlock->registers.front().propertySources.at("offset").cell,
              std::string("workspace.address_spaces[0].blocks[0].registers[0].offset"));
 
+}
+
+void CoreTests::roundTripsUnicodeOutputPathsAndDiagnostics()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto path = std::filesystem::path(directory.path().toStdWString()) / u8"设备🧭.regmap.yaml";
+    auto manifest = stableManifest(path);
+    manifest.outputDirectory.declared = u8"输出🧭";
+    manifest.outputDirectory.resolved = path.parent_path() / manifest.outputDirectory.declared;
+    auto& target = manifest.targets.front();
+    target.path.declared = u8"寄存器🧭.xlsx";
+    target.path.resolved = manifest.outputDirectory.resolved / target.path.declared;
+    const auto workspace = stableWorkspace();
+    QVERIFY(regmap::saveProjectFile(manifest, workspace).empty());
+    const auto opened = regmap::openProject(path);
+    QVERIFY(opened.manifest && opened.workspace);
+    QCOMPARE(opened.manifest->outputDirectory.declared, manifest.outputDirectory.declared);
+    QCOMPARE(opened.manifest->targets.front().path.resolved, target.path.resolved);
+    const auto generated = regmap::generateArtifacts(*opened.workspace, *opened.manifest);
+    QVERIFY(!generated.hasErrors());
+    QVERIFY(regmap::writeGeneratedArtifacts(generated.artifacts).empty());
+    const auto name = QString::fromStdWString(target.path.resolved.wstring());
+    QVERIFY(QFileInfo::exists(name));
+    QVERIFY(QFile::setPermissions(name, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+    auto invalid = *opened.workspace;
+    auto& regs = invalid.addressSpaces.front().blocks.front().registers;
+    regs[1].offset = regs[0].offset;
+    regs[1].name = regs[0].name;
+    const auto diagnostics = regmap::validateWorkspace(invalid);
+    for (const auto* code : {"RM3002", "RM3024"}) {
+        QVERIFY(std::ranges::any_of(diagnostics, [&](const auto& d) {
+            return d.code == code && d.source.workbook == path;
+        }));
+    }
 }
 
 void CoreTests::loadsOneSnapshotWithEquivalentDiagnostics_data()
@@ -2238,6 +2275,74 @@ void CoreTests::mergesDisjointChangesAndReportsConflicts()
     QCOMPARE(normalizedStatus->array.count, std::uint32_t{1});
     QCOMPARE(normalizedStatus->array.stride, std::uint64_t{4});
     QVERIFY(normalizedReady->resetValue == std::optional(regmap::UnsignedValue(1)));
+}
+
+void CoreTests::mergesIndependentSiblingDeletions()
+{
+    auto base = stableWorkspace();
+    const auto registers = [](auto& workspace) -> auto& {
+        return workspace.addressSpaces.front().blocks.front().registers;
+    };
+    auto& list = registers(base);
+    list.clear();
+    for (const auto* id : {"A", "B", "C", "D"}) {
+        regmap::Register reg;
+        reg.id = reg.name = id;
+        reg.offset = list.size() * 4;
+        list.push_back(reg);
+    }
+    const auto ids = [&](const auto& workspace) {
+        QStringList names;
+        for (const auto& reg : registers(workspace)) names << QString::fromStdString(reg.id);
+        return names;
+    };
+    for (auto preference : {regmap::MergePreference::workbench, regmap::MergePreference::disk}) {
+        auto three = base;
+        registers(three).pop_back();
+        auto local = three;
+        auto disk = three;
+        QVERIFY(regmap::removeObject(local, "A"));
+        QVERIFY(regmap::removeObject(disk, "B"));
+        const auto disjoint = regmap::mergeWorkspaces(three, local, disk, preference);
+        QVERIFY(disjoint.conflicts.empty());
+        QVERIFY(disjoint.merged);
+        QCOMPARE(ids(*disjoint.merged), QStringList{"C"});
+        const auto same = regmap::mergeWorkspaces(three, disk, disk, preference);
+        QVERIFY(same.conflicts.empty());
+        QVERIFY(same.merged);
+        QCOMPARE(ids(*same.merged), (QStringList{"A", "C"}));
+
+        registers(local).front().description = "real edit to B";
+        const auto edited = regmap::mergeWorkspaces(three, local, disk, preference);
+        QCOMPARE(edited.conflicts.size(), std::size_t{1});
+        QCOMPARE(edited.conflicts.front().objectId, std::string("B"));
+        QCOMPARE(edited.conflicts.front().property, std::string("<presence>"));
+        QVERIFY(edited.merged);
+        QCOMPARE(ids(*edited.merged), preference == regmap::MergePreference::disk
+            ? QStringList{"C"} : (QStringList{"B", "C"}));
+    }
+
+    auto local = base;
+    auto disk = base;
+    QVERIFY(regmap::removeObject(local, "A"));
+    QVERIFY(regmap::removeObject(local, "C"));
+    QVERIFY(regmap::removeObject(disk, "B"));
+    auto extra = registers(base).back();
+    extra.id = extra.name = "Inserted";
+    registers(disk).insert(registers(disk).end() - 1, extra);
+    const auto inserted = regmap::mergeWorkspaces(base, local, disk);
+    QVERIFY(inserted.conflicts.empty());
+    QVERIFY(inserted.merged);
+    QCOMPARE(ids(*inserted.merged), (QStringList{"Inserted", "D"}));
+
+    local = base;
+    std::swap(registers(local)[0], registers(local)[1]);
+    disk = base;
+    QVERIFY(regmap::removeObject(disk, "B"));
+    const auto reordered = regmap::mergeWorkspaces(base, local, disk);
+    QVERIFY(std::ranges::any_of(reordered.conflicts, [](const auto& conflict) {
+        return conflict.objectId == "B" && conflict.property == "<presence>";
+    }));
 }
 
 void CoreTests::roundTripsSynchronizationBaseline()

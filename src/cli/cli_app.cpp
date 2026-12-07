@@ -890,6 +890,8 @@ collectDiffObjectStates(
         {QStringLiteral("source"),
          sourceJson(diagnostic.source)},
     };
+    if (diagnostic.relatedSource)
+        result.insert(QStringLiteral("related_source"), sourceJson(*diagnostic.relatedSource));
     if (diagnostic.fileError) {
         const auto& error = *diagnostic.fileError;
         result.insert(QStringLiteral("file_error"), QJsonObject{
@@ -7945,6 +7947,7 @@ descendantCount(
               QJsonArray{
                   QStringLiteral("action"),
                   QStringLiteral("written"),
+                  QStringLiteral("permissions_changed"),
                   QStringLiteral("skipped"),
                   QStringLiteral("failed")}},
              {QStringLiteral(
@@ -15076,6 +15079,9 @@ void addGenerationRecovery(
                 {QStringLiteral(
                      "written"),
                  written},
+                {QStringLiteral("permissions_changed"), std::ranges::any_of(artifacts, [](const QJsonValue& value) {
+                     return value.toObject().value(QStringLiteral("permissions_changed")).toBool();
+                 })},
                 {QStringLiteral(
                      "outputs_current"),
                  outputsCurrent},
@@ -15134,8 +15140,7 @@ void addGenerationRecovery(
                     false,
                     actual,
                     artifacts);
-            if (written &&
-                !actual.isEmpty()) {
+            if (!actual.isEmpty() && (written || result.value(QStringLiteral("permissions_changed")).toBool())) {
                 addGenerationRecovery(
                     result,
                     opened.path,

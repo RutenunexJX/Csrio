@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -410,9 +411,6 @@ void BitfieldView::mousePressEvent(QMouseEvent* event)
     if (!id.isEmpty() && register_) {
         const auto contextId = register_->id;
         const auto clickedBit = bitAtX(event->position().x());
-        const auto* pressedField = fieldById(id);
-        const auto pressedAnchor = pressedField && clickedBit > pressedField->lsb
-                                       ? clickedBit - pressedField->lsb : 0;
         cancelDrag();
         // Selection may synchronously rebuild this view. Start from the refreshed
         // field, and never carry a gesture into a different register/container.
@@ -423,9 +421,10 @@ void BitfieldView::mousePressEvent(QMouseEvent* event)
                 if (width > 0 && width <= register_->width) {
                     draggedFieldId_ = id;
                     draggedWidth_ = static_cast<std::uint32_t>(width);
-                    anchorFromLsb_ = std::min(pressedAnchor, draggedWidth_ - 1);
+                    // A narrow field's clickable region can extend to either side of its bits.
+                    anchorFromLsb_ = clickedBit - field->lsb;
                     previewLsb_ = field->lsb;
-                    dragStartPosition_ = event->position().toPoint();
+                    dragStartX_ = event->position().x();
                     dragPending_ = true;
                     dragging_ = false;
                 }
@@ -448,11 +447,7 @@ void BitfieldView::mouseMoveEvent(QMouseEvent* event)
                 event);
             return;
         }
-        const int distance =
-            (event->position()
-                 .toPoint() -
-             dragStartPosition_)
-                .manhattanLength();
+        const auto distance = qAbs(event->position().x() - dragStartX_);
         if (distance <
             QApplication::
                 startDragDistance()) {
@@ -691,17 +686,17 @@ QString BitfieldView::fieldIdAt(
     return exact.isEmpty() ? findHit(hitRegions_) : exact;
 }
 
-std::uint32_t BitfieldView::bitAtX(qreal x) const
+std::int64_t BitfieldView::bitAtX(qreal x) const
 {
     if (!register_ || register_->width == 0) {
         return 0;
     }
     const qreal left = 14.0;
     const qreal available = std::max(1.0, static_cast<qreal>(width()) - 28.0);
-    const qreal relative = std::clamp((x - left) / available, 0.0, 0.999999);
-    const auto fromMsb =
-        static_cast<std::uint32_t>(relative * static_cast<qreal>(register_->width));
-    return register_->width - 1 - std::min(fromMsb, register_->width - 1);
+    // Allow an expanded grip to travel beyond either end before clamping the field.
+    const qreal relative = std::clamp((x - left) / available, -1.0, 2.0);
+    const auto fromMsb = static_cast<std::int64_t>(std::floor(relative * register_->width));
+    return static_cast<std::int64_t>(register_->width) - 1 - fromMsb;
 }
 
 void BitfieldView::cancelDrag()
@@ -717,7 +712,7 @@ void BitfieldView::cancelDrag()
     previewLsb_.reset();
     draggedWidth_ = 0;
     anchorFromLsb_ = 0;
-    dragStartPosition_ = {};
+    dragStartX_ = 0;
 
     if (QWidget::mouseGrabber() == this) {
         releaseMouse();
@@ -732,10 +727,9 @@ void BitfieldView::updateDrag(qreal x)
     if (!dragging_ || !register_ || draggedWidth_ == 0 || draggedWidth_ > register_->width) {
         return;
     }
-    const std::uint32_t cursorBit = bitAtX(x);
     const std::uint32_t maximumLsb = register_->width - draggedWidth_;
-    const std::uint32_t proposed = cursorBit >= anchorFromLsb_ ? cursorBit - anchorFromLsb_ : 0;
-    const std::uint32_t lsb = std::min(proposed, maximumLsb);
+    const auto proposed = bitAtX(x) - anchorFromLsb_;
+    const auto lsb = static_cast<std::uint32_t>(std::clamp<std::int64_t>(proposed, 0, maximumLsb));
     if (previewLsb_ == lsb) {
         return;
     }

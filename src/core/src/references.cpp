@@ -21,13 +21,19 @@ bool bounded(const QString& text, qsizetype start, qsizetype length)
         (start + length == text.size() || !identifierCharacter(text.at(start + length)) || !identifierCharacter(text.at(start + length - 1)));
 }
 
+bool hasQualifierBefore(const QString& text, qsizetype position)
+{
+    if (position > 0 && text.at(position - 1) == '.') return true;
+    // Readable paths may use " / ". A period followed by whitespace ends a sentence.
+    while (position > 0 && text.at(position - 1).isSpace()) --position;
+    return position > 0 && text.at(position - 1) == '/';
+}
+
 std::vector<ObjectId> resolveName(const InspectedModel& symbols, const InspectedModel& sources,
     const ObjectId& source, const std::vector<ObjectId>& named, const QString& text, qsizetype position, qsizetype length)
 {
     // A qualified path binds to its ancestor names, not the source's scope.
-    auto prefix = position;
-    while (prefix > 0 && text.at(prefix - 1).isSpace()) --prefix;
-    if (prefix > 0 && (text.at(prefix - 1) == '.' || text.at(prefix - 1) == '/')) {
+    if (hasQualifierBefore(text, position)) {
         std::vector<ObjectId> matches;
         for (const auto& candidate : named) {
             QStringList names;
@@ -38,10 +44,8 @@ std::vector<ObjectId> resolveName(const InspectedModel& symbols, const Inspected
                 for (const auto* separator : {".","/"," / "}) {
                     const auto path = names.sliced(names.size() - count).join(QString::fromLatin1(separator));
                     const auto start = position + length - path.size();
-                    auto preceding = start;
-                    while (preceding > 0 && text.at(preceding - 1).isSpace()) --preceding;
                     if (start >= 0 && text.sliced(start,path.size()) == path && bounded(text,start,path.size()) &&
-                        (preceding == 0 || (text.at(preceding - 1) != '.' && text.at(preceding - 1) != '/'))) {
+                        !hasQualifierBefore(text, start)) {
                         matched = true; break;
                     }
                 }

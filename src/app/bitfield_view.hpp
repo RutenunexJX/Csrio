@@ -59,14 +59,14 @@ private:
     QString hoveredFieldId_;
     std::optional<std::uint32_t> previewLsb_;
     std::uint32_t draggedWidth_ {0};
-    std::uint32_t anchorFromLsb_ {0};
-    QPoint dragStartPosition_;
+    std::int64_t anchorFromLsb_ {0};
+    qreal dragStartX_{0};
     bool dragPending_ {false};
     bool dragging_ {false};
 
     [[nodiscard]] const regmap::Field* fieldById(const QString& id) const;
     [[nodiscard]] QString fieldIdAt(const QPoint& position) const;
-    [[nodiscard]] std::uint32_t bitAtX(qreal x) const;
+    [[nodiscard]] std::int64_t bitAtX(qreal x) const;
     void cancelDrag();
     void updateDrag(qreal x);
 };

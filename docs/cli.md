@@ -1028,8 +1028,10 @@ without guessing which revision to generate. A successful write reports `written
 `outputs_current: true`, `generated_from_revision`, and
 `current_revision`. Dry-run reports `outputs_current: null` because it does not replace files or
 claim that the selected output set was synchronized. Each artifact includes its expected `sha256`, `state`, and
-`action`; write responses also expose `written`, `skipped`, and `failed` booleans. A synchronized
-artifact is skipped without changing its timestamp.
+`action`. The `written` flag records an atomic content commit and `permissions_changed` records a
+change to file permissions. A permission-only repair reports `action: permissions_updated`
+and preserves the file timestamp. A failed read-only update after a commit reports both
+`written: true` and `failed: true`. A synchronized artifact reports `skipped: true`.
 
 Supported writable properties are returned by `regmapc --json schema`. Setting Field `lsb`
 repositions the Field while preserving its current width and deriving the new MSB; setting

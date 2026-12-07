@@ -20,6 +20,7 @@ struct Diagnostic {
     ObjectId objectId;
     SourceLocation source;
     std::optional<FileIoError> fileError{};
+    std::optional<SourceLocation> relatedSource{};
     bool operator==(const Diagnostic&) const = default;
 };
 

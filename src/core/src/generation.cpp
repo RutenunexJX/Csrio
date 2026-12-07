@@ -27,13 +27,15 @@ namespace {
 constexpr std::string_view writeFailureCode = "RM4000";
 constexpr std::string_view pathCollisionCode = "RM4001";
 constexpr std::string_view invalidOutputOptionCode = "RM4003";
+constexpr auto writePermissions = QFileDevice::WriteOwner | QFileDevice::WriteUser |
+    QFileDevice::WriteGroup | QFileDevice::WriteOther;
 
 [[nodiscard]] std::string outputWriteFailureMessage(const GeneratedArtifact& artifact,
                                                     std::string_view operation,
                                                     const QString& error)
 {
     std::string message = "Cannot " + std::string(operation) + " generated output '" +
-                          artifact.path.string() + "'";
+                          detail::genericPathUtf8(artifact.path) + "'";
     if (!error.isEmpty()) {
         message += ": " + error.toUtf8().toStdString();
     }
@@ -122,12 +124,11 @@ GenerationResult generateArtifacts(const Workspace& workspace, const ProjectMani
                 "enum_tables must be full or consecutive.", {}, std::move(source));
             continue;
         }
-        const std::string displayPath = target.path.resolved.generic_string();
         if (!paths.insert(detail::pathIdentity(target.path.resolved)).second) {
             SourceLocation source;
             source.workbook = manifest.manifestPath;
             addDiagnostic(result.diagnostics, pathCollisionCode,
-                          "Multiple generation targets resolve to '" + displayPath + "'.", {},
+                          "Multiple generation targets resolve to '" + detail::genericPathUtf8(target.path.resolved) + "'.", {},
                           std::move(source));
             continue;
         }
@@ -136,7 +137,7 @@ GenerationResult generateArtifacts(const Workspace& workspace, const ProjectMani
             source.workbook = manifest.manifestPath;
             addDiagnostic(result.diagnostics, pathCollisionCode,
                           "Generated output would overwrite a project source file: '" +
-                              displayPath + "'.",
+                              detail::genericPathUtf8(target.path.resolved) + "'.",
                           {}, std::move(source));
             continue;
         }
@@ -161,12 +162,7 @@ GeneratedArtifactInspection inspectGeneratedArtifact(
     if (!information.exists()) {
         return result;
     }
-    result.readOnly =
-        (information.permissions() &
-         (QFileDevice::WriteOwner |
-          QFileDevice::WriteUser |
-          QFileDevice::WriteGroup |
-          QFileDevice::WriteOther)) == 0;
+    result.readOnly = !(information.permissions() & writePermissions);
     if (!information.isFile()) {
         result.state = GeneratedArtifactState::unreadable;
         return result;
@@ -190,104 +186,75 @@ GeneratedArtifactInspection inspectGeneratedArtifact(
     return result;
 }
 
-std::vector<Diagnostic> writeGeneratedArtifacts(const std::vector<GeneratedArtifact>& artifacts, const GenerationObserver& observer)
+ArtifactWriteOutcome writeGeneratedArtifact(const GeneratedArtifact& artifact,
+                                           std::vector<Diagnostic>& diagnostics,
+                                           const GenerationObserver& observer)
 {
-    std::vector<Diagnostic> diagnostics;
-    for (const auto& artifact : artifacts) {
-        const ArtifactTiming timing(observer, artifact, diagnostics, "write." + std::string(toString(artifact.kind)));
-        const QString path = fromPath(artifact.path);
+    ArtifactWriteOutcome outcome;
+    const QString path = fromPath(artifact.path);
+    const std::string target(toString(artifact.kind));
+    const auto fail = [&](std::string message) {
+        SourceLocation source;
+        source.workbook = artifact.path;
+        addDiagnostic(diagnostics, writeFailureCode, std::move(message), {}, std::move(source));
+    };
+    {
+        ArtifactTiming timing(observer, artifact, diagnostics, "write." + target);
+        timing.payloadBytes = 0;
         const QFileInfo information(path);
-        QDir directory;
-        if (!directory.mkpath(information.absolutePath())) {
-            SourceLocation source;
-            source.workbook = artifact.path;
-            addDiagnostic(diagnostics, writeFailureCode,
-                          "Cannot create output directory for '" + artifact.path.string() + "'.",
-                          {}, std::move(source));
-            continue;
+        if (!QDir().mkpath(information.absolutePath())) {
+            fail("Cannot create output directory for '" + path.toStdString() + "'.");
+            return outcome;
         }
-
-        const bool outputExisted =
-            information.exists();
-        if (outputExisted) {
-            const auto inspection =
-                inspectGeneratedArtifact(artifact);
-            if (inspection.contentCurrent()) {
-                if (!inspection.readOnly &&
-                    !QFile::setPermissions(
-                        path,
-                        QFileDevice::ReadOwner |
-                            QFileDevice::ReadGroup |
-                            QFileDevice::ReadOther)) {
-                    SourceLocation source;
-                    source.workbook = artifact.path;
-                    addDiagnostic(
-                        diagnostics,
-                        writeFailureCode,
-                        "Generated output is current, but could not be marked read-only: '" +
-                            artifact.path.string() + "'.",
-                        {},
-                        std::move(source));
+        const auto inspection = inspectGeneratedArtifact(artifact);
+        if (inspection.synchronized()) return outcome;
+        if (information.exists() && !information.isFile()) {
+            fail("The generated output path is not a file: '" + path.toStdString() + "'.");
+            return outcome;
+        }
+        if (!inspection.contentCurrent()) {
+            const detail::AtomicFileWriter writer(path);
+            const auto originalPermissions = information.permissions();
+            const bool unlocked = information.exists() && inspection.readOnly &&
+                writer.destinationUnchanged() && QFile::setPermissions(path, originalPermissions | QFileDevice::WriteOwner);
+            const auto bytes = QByteArray::fromRawData(reinterpret_cast<const char*>(artifact.binaryContent.data()),
+                                                       static_cast<qsizetype>(artifact.binaryContent.size()));
+            const auto write = writer.write(bytes, QIODevice::WriteOnly);
+            if (!write.committed) {
+                const std::string_view operation(write.operation);
+                fail(outputWriteFailureMessage(artifact, operation == "commit" || operation == "changed"
+                    ? "replace" : operation, write.errorText));
+                diagnostics.back().fileError = write.fileError;
+                if (unlocked && writer.destinationUnchanged() && !QFile::setPermissions(path, originalPermissions)) {
+                    outcome.permissionsChanged = true;
+                    fail("Could not restore the original permissions of '" + path.toStdString() + "'.");
                 }
-                continue;
+                return outcome;
             }
-        }
-        const detail::AtomicFileWriter writer(path);
-        const QFileDevice::Permissions
-            originalPermissions =
-                information.permissions();
-        const auto restorePermissions =
-            [&]() {
-                if (outputExisted && writer.destinationUnchanged()) {
-                    QFile::setPermissions(
-                        path,
-                        originalPermissions);
-                }
-            };
-        if (outputExisted && writer.destinationUnchanged()) {
-            QFile::setPermissions(
-                path,
-                originalPermissions |
-                    QFileDevice::WriteOwner);
-        }
-
-        const auto bytes = QByteArray::fromRawData(reinterpret_cast<const char*>(artifact.binaryContent.data()),
-                                                   static_cast<qsizetype>(artifact.binaryContent.size()));
-        const auto written = writer.write(bytes, QIODevice::WriteOnly);
-        if (!written.committed) {
-            SourceLocation source;
-            source.workbook = artifact.path;
-            addDiagnostic(
-                diagnostics,
-                writeFailureCode,
-                outputWriteFailureMessage(
-                    artifact,
-                    std::string_view(written.operation) == "commit" ||
-                            std::string_view(written.operation) == "changed"
-                        ? "replace" : written.operation,
-                    written.errorText),
-                {},
-                std::move(source));
-            diagnostics.back().fileError = written.fileError;
-            restorePermissions();
-            continue;
-        }
-        if (!QFile::setPermissions(
-                path,
-                QFileDevice::ReadOwner |
-                    QFileDevice::ReadGroup |
-                    QFileDevice::ReadOther)) {
-            SourceLocation source;
-            source.workbook = artifact.path;
-            addDiagnostic(
-                diagnostics,
-                writeFailureCode,
-                "Generated output was written, but could not be marked read-only: '" +
-                    artifact.path.string() + "'.",
-                {},
-                std::move(source));
+            outcome.written = true;
+            timing.payloadBytes = artifact.binaryContent.size();
         }
     }
+
+    ArtifactTiming timing(observer, artifact, diagnostics, "permissions." + target);
+    timing.payloadBytes = 0;
+    const QFileInfo output(path);
+    if (output.isFile() && !(output.permissions() & writePermissions)) return outcome;
+    if (QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::ReadGroup | QFileDevice::ReadOther)) {
+        outcome.permissionsChanged = true;
+    } else {
+        const std::string state = outcome.written ? "was written" : "is current";
+        fail("Generated output " + state + ", but could not be marked read-only: '" + path.toStdString() + "'.");
+    }
+    return outcome;
+}
+
+std::vector<Diagnostic> writeGeneratedArtifacts(const std::vector<GeneratedArtifact>& artifacts,
+                                               const GenerationObserver& observer)
+{
+    std::vector<Diagnostic> diagnostics;
+    for (const auto& artifact : artifacts)
+        (void)writeGeneratedArtifact(artifact, diagnostics, observer);
     return diagnostics;
 }
 

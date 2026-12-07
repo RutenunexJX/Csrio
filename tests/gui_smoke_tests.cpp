@@ -210,6 +210,7 @@ private slots:
     void deletesSelectedRowsAtomically();
     void deletesSelectedEnumValuesAtomically();
     void dragsFieldsAndResolvesOverlaps();
+    void dragsNarrowBitsFromExpandedHitArea();
     void startsFirstDragAfterSelectionRefresh();
     void cancelsDragWhenContextChanges();
     void navigatesBitfieldWithKeyboard();
@@ -13244,6 +13245,47 @@ void GuiSmokeTests::startsFirstDragAfterSelectionRefresh()
     controller->undo();
     QVERIFY(!controller->isDirty());
     makeGeneratedFilesWritable(directory.path());
+}
+
+void GuiSmokeTests::dragsNarrowBitsFromExpandedHitArea()
+{
+    regmap::Field field;
+    field.id = field.name = "NARROW";
+    field.lsb = field.msb = 10;
+    regmap::Register reg;
+    reg.id = "reg";
+    reg.width = 32;
+    reg.type = regmap::FieldType::structure;
+    reg.fields = {field};
+    BitfieldView view;
+    view.setRegister(&reg);
+    view.resize(188, 188); // 5 pixels per bit, 11 pixels per hit target.
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    QVERIFY(!view.grab().isNull());
+    QSignalSpy activated(&view, &BitfieldView::fieldActivated);
+    QSignalSpy preview(&view, &BitfieldView::fieldDragPreview);
+    QSignalSpy move(&view, &BitfieldView::fieldMoveRequested);
+    // The painted bit covers x=119..123, the hit target covers x=116..126.
+    for (int x : {116, 121, 126}) {
+        for (int dx : {0, -25, 25, -110, 57}) {
+            const QPoint start(x, 93);
+            const QPoint end = start + QPoint(dx, 45);
+            QTest::mousePress(view.windowHandle(), Qt::LeftButton, Qt::NoModifier, start);
+            QTest::mouseMove(view.windowHandle(), end);
+            QTest::mouseRelease(view.windowHandle(), Qt::LeftButton, Qt::NoModifier, end);
+            QCOMPARE(activated.size(), 1);
+            QCOMPARE(activated.takeFirst().at(0).toString(), QStringLiteral("NARROW"));
+            QCOMPARE(move.size(), dx == 0 ? 0 : 1);
+            QCOMPARE(preview.size(), move.size());
+            if (dx != 0) {
+                const auto request = move.takeFirst();
+                QCOMPARE(preview.takeFirst(), request);
+                QCOMPARE(request.at(1).toInt(), std::clamp(10 - dx / 5, 0, 31));
+                QCOMPARE(request.at(2), request.at(1));
+            }
+        }
+    }
 }
 
 void GuiSmokeTests::cancelsDragWhenContextChanges()

@@ -361,11 +361,11 @@ QJsonArray artifactPreviewJson(
         const bool skip = inspection.synchronized();
         item.insert(
             QStringLiteral("action"),
-            skip
-                ? QStringLiteral("skip")
-                : QStringLiteral("write"));
+            skip ? QStringLiteral("skip") : inspection.contentCurrent()
+                ? QStringLiteral("set_permissions") : QStringLiteral("write"));
         item.insert(
             QStringLiteral("written"), false);
+        item.insert(QStringLiteral("permissions_changed"), false);
         item.insert(
             QStringLiteral("skipped"), skip);
         item.insert(
@@ -389,48 +389,24 @@ QJsonObject artifactStatusJson(
 ArtifactWriteReport writeArtifactsWithReport(
     const std::vector<GeneratedArtifact>& artifacts, const GenerationObserver& observer)
 {
-    std::vector<bool> synchronizedBefore;
-    synchronizedBefore.reserve(artifacts.size());
-    for (const auto& artifact : artifacts) {
-        synchronizedBefore.push_back(
-            inspectGeneratedArtifact(artifact)
-                .synchronized());
-    }
-
     ArtifactWriteReport result;
-    result.diagnostics =
-        writeGeneratedArtifacts(artifacts, observer);
-    for (std::size_t index = 0;
-         index < artifacts.size();
-         ++index) {
-        const auto& artifact = artifacts[index];
+    for (const auto& artifact : artifacts) {
+        const auto diagnosticStart = result.diagnostics.size();
+        const auto outcome = writeGeneratedArtifact(artifact, result.diagnostics, observer);
         const GeneratedArtifactInspection after =
             inspectGeneratedArtifact(artifact);
         QJsonObject item = artifactBaseJson(artifact);
         addInspection(item, artifact, after);
-        const bool skipped =
-            synchronizedBefore[index] &&
-            after.synchronized();
-        const bool written =
-            !synchronizedBefore[index] &&
-            after.synchronized();
-        const bool failed = !after.synchronized();
-        if (skipped) {
-            ++result.skippedCount;
-        } else if (written) {
-            ++result.writtenCount;
-        } else {
-            ++result.failedCount;
-        }
-        item.insert(
-            QStringLiteral("action"),
-            skipped
-                ? QStringLiteral("skipped")
-                : written
-                    ? QStringLiteral("written")
-                    : QStringLiteral("failed"));
-        item.insert(
-            QStringLiteral("written"), written);
+        const bool failed = result.diagnostics.size() != diagnosticStart || !after.synchronized();
+        const bool skipped = !failed && !outcome.written && !outcome.permissionsChanged;
+        if (skipped) ++result.skippedCount;
+        if (outcome.written) ++result.writtenCount;
+        if (failed) ++result.failedCount;
+        item.insert(QStringLiteral("action"), failed ? QStringLiteral("failed") :
+            outcome.written ? QStringLiteral("written") :
+            outcome.permissionsChanged ? QStringLiteral("permissions_updated") : QStringLiteral("skipped"));
+        item.insert(QStringLiteral("written"), outcome.written);
+        item.insert(QStringLiteral("permissions_changed"), outcome.permissionsChanged);
         item.insert(
             QStringLiteral("skipped"), skipped);
         item.insert(

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <map>
 #include <optional>
@@ -212,21 +213,12 @@ void addDiagnostic(std::vector<Diagnostic>& diagnostics, std::string_view code, 
         return 3;
     };
 
-    return std::tuple{severityRank(left.severity),
-                      left.source.workbook.generic_string(),
-                      left.source.sheet,
-                      left.source.row.value_or(0),
-                      left.source.column.value_or(0),
-                      left.code,
-                      left.objectId,
-                      left.message} < std::tuple{severityRank(right.severity),
-                                                 right.source.workbook.generic_string(),
-                                                 right.source.sheet,
-                                                 right.source.row.value_or(0),
-                                                 right.source.column.value_or(0),
-                                                 right.code,
-                                                 right.objectId,
-                                                 right.message};
+    const auto key = [&](const Diagnostic& item) {
+        return std::make_tuple(severityRank(item.severity), std::cref(item.source.workbook),
+            std::cref(item.source.sheet), item.source.row.value_or(0), item.source.column.value_or(0),
+            std::cref(item.code), std::cref(item.objectId), std::cref(item.message));
+    };
+    return key(left) < key(right);
 }
 
 class Validator {
@@ -486,6 +478,7 @@ void Validator::validateAddressIntervals(std::vector<AddressInterval>& intervals
                 "' overlaps register '" + active->reg->name + "'.";
             addDiagnostic(diagnostics_, addressOverlapCode, message, current.reg->id,
                           propertySource(*current.reg, "offset"));
+            diagnostics_.back().relatedSource = propertySource(*active->reg, "offset");
         }
         if (current.last > active->last) {
             active = &current;
