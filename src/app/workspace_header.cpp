@@ -1,4 +1,5 @@
 #include "workspace_header.hpp"
+#include "handbook_palette.hpp"
 #include "workbench_theme.hpp"
 
 #include <QEvent>
@@ -95,8 +96,8 @@ QIcon workspaceIcon(WorkspaceGlyph glyph)
     return QIcon(new WorkspaceIconEngine(glyph));
 }
 
-WorkspaceHeader::WorkspaceHeader(QWidget* search, QWidget* theme, QWidget* parent)
-    : QWidget(parent), leading_(new QWidget(this)), search_(search), theme_(theme), document_(new QLabel(this))
+WorkspaceHeader::WorkspaceHeader(QWidget* search, QLabel* matches, QWidget* theme, QWidget* parent)
+    : QWidget(parent), leading_(new QWidget(this)), search_(search), matches_(matches), theme_(theme), document_(new QLabel(this))
 {
     setObjectName(QStringLiteral("workspaceHeader"));
     auto* row = new QHBoxLayout(leading_);
@@ -119,7 +120,43 @@ WorkspaceHeader::WorkspaceHeader(QWidget* search, QWidget* theme, QWidget* paren
     document_->setTextFormat(Qt::PlainText);
     document_->setAlignment(Qt::AlignCenter);
     document_->hide();
+    tools_ = new QWidget(this);
+    actions_ = new QHBoxLayout(tools_);
+    actions_->setContentsMargins(0, 0, 0, 0);
+    actions_->setSpacing(4);
+    tools_->installEventFilter(this);
+    tools_->hide();
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+}
+
+void WorkspaceHeader::setHandbookActions(QWidget* search, QWidget* menu)
+{
+    searchButton_ = search;
+    actions_->addWidget(search);
+    actions_->addWidget(menu);
+}
+
+void WorkspaceHeader::setChangesButton(QWidget* button)
+{
+    changesButton_ = button;
+    actions_->insertWidget(0, button);
+}
+
+void WorkspaceHeader::setHandbookMode(bool enabled)
+{
+    if (handbook_ == enabled) return;
+    handbook_ = enabled;
+    update();
+    tools_->setVisible(enabled);
+    document_->setAlignment((enabled ? Qt::AlignLeft : Qt::AlignHCenter) | Qt::AlignVCenter);
+    document_->setFont(enabled ? WorkbenchTheme::monospaceFont() : font());
+    setSearchExpanded(false);
+}
+
+void WorkspaceHeader::setSearchExpanded(bool expanded)
+{
+    search_->setVisible(!handbook_ || expanded);
+    arrange();
 }
 
 QSize WorkspaceHeader::sizeHint() const
@@ -146,15 +183,58 @@ bool WorkspaceHeader::event(QEvent* event)
     return handled;
 }
 
+bool WorkspaceHeader::eventFilter(QObject* watched, QEvent* event)
+{
+    if (watched == tools_ && event->type() == QEvent::LayoutRequest && handbook_) arrange();
+    return QWidget::eventFilter(watched, event);
+}
+
+void WorkspaceHeader::paintEvent(QPaintEvent* event)
+{
+    if (!handbook_) return QWidget::paintEvent(event);
+    const auto& colors = HandbookPalette::current();
+    QPainter painter(this);
+    painter.fillRect(rect(), colors.bar);
+    painter.setPen(colors.rule);
+    painter.drawLine(rect().bottomLeft(), rect().bottomRight());
+}
+
 void WorkspaceHeader::arrange()
 {
-    constexpr int margin = 10;
+    const int margin = handbook_ ? HandbookPalette::gutter(window()->width()) : 10;
     const int leftWidth = leading_->sizeHint().width();
+    const bool searching = handbook_ && !search_->isHidden();
+    const bool compact = handbook_ && width() < (searching ? 450 : 300);
+    leading_->setVisible(!compact);
+    theme_->setVisible(!compact);
+    matches_->setVisible(!compact || width() >= 300);
     leading_->setGeometry(margin, 0, leftWidth, height());
     const int start = margin + leftWidth + margin;
     const QSize themeSize = theme_->sizeHint();
-    const int themeLeft = width() - margin - themeSize.width();
+    const int themeLeft = width() - 10 - themeSize.width();
     theme_->setGeometry(themeLeft, (height() - themeSize.height()) / 2, themeSize.width(), themeSize.height());
+    if (handbook_) {
+        if (searchButton_) searchButton_->setVisible(!compact || searching);
+        if (changesButton_) changesButton_->setVisible(!compact || !searching);
+        const int toolsLeft = (compact ? width() : themeLeft) - 4 - tools_->sizeHint().width();
+        tools_->setGeometry(toolsLeft, 0, tools_->sizeHint().width(), height());
+        const int left = compact ? margin : leading_->geometry().right() + 10;
+        const int space = std::max(0, toolsLeft - left - 8);
+        const int searchWidth = searching ? std::min(space, std::clamp(width() / 3, 180, 460)) : 0;
+        if (searchWidth) {
+            const int h = std::min(height(), search_->sizeHint().height());
+            search_->setGeometry(toolsLeft - searchWidth - 4, (height() - h) / 2, searchWidth, h);
+        }
+        const int documentWidth = std::max(0, space - searchWidth);
+        document_->setGeometry(left, 0, documentWidth, height());
+        const auto suffix = modified_ ? QStringLiteral(" *") : QString{};
+        const auto fm = document_->fontMetrics();
+        const auto prefix = compact ? QString{} : QStringLiteral("/  ");
+        document_->setText(prefix + fm.elidedText(filename_, Qt::ElideMiddle,
+            std::max(0, documentWidth - fm.horizontalAdvance(prefix + suffix))) + suffix);
+        document_->setVisible(!filename_.isEmpty() && documentWidth >= fm.horizontalAdvance(prefix + "…" + suffix));
+        return;
+    }
     const int available = qMax(0, themeLeft - start - margin);
     const int fullWidth = window()->width();
     const int minimumSearch = qMax(150, search_->minimumSizeHint().width());

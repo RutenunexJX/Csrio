@@ -1,15 +1,17 @@
 # Csrio
 
-Open a saved project to read its register handbook. Choose a Page and Block, expand a register,
+Csrio starts in the register handbook by default. Choose **Open project** or drop a project
+onto the window. Choose a Page and Block, expand a register,
 then select a field in the bit diagram or the table. **Edit** changes its reset value and
 description. **Changes** compares the current model with the revision read when the project
 was opened, including edits adopted from disk during the session. **Done** restores the
 previous reading position.
 
-Choose **Workbench** at the bottom for structural editing or to open another project.
-The window remembers your choice of view for subsequent opens. New unsaved projects start in
-Workbench. Both views share project search, `Ctrl+S`, and **Results > Generated** for opening
-the exported workbook.
+Use the magnifying glass in the title bar to search. In narrow windows, search and theme
+controls move into **…**, and register descriptions appear below their names. The **…** menu
+also opens another project, shows **Results**, or switches to **Workbench** for structural editing. Choose **Handbook**
+in Workbench to return. The window remembers your explicit view choice for subsequent opens.
+In either view, press `Ctrl+S` to save and go to **Results > Generated** to open the workbook.
 
 Workbench and `regmapc` edit the same YAML project and export a read-only XLSX workbook.
 Older schema-v2 projects open directly, and their XLSX settings are retained.
@@ -86,8 +88,8 @@ Workspace -> Page -> Register Block -> Register -> Field -> Enum Value
 
 ## Quick start
 
-1. Start Workbench to edit an untitled register map, or use **Open Project** at the bottom of the Workspace pane.
-2. For a new map, click the register table's **+** row or press `Insert` in the table. To control names and layout explicitly,
+1. For a new map, choose **Add first register** on the empty handbook to create a default Page, Block and Register in Workbench.
+2. In Workbench, click the register table's **+** row or press `Insert` in the table. To control names and layout explicitly,
    right-click the Workspace/Page/Block tree and create the required Page, Block, and Register.
 3. Select a Block. Single-click a cell to select it; double-click or press `F2` to edit it.
    Registers occupy fixed four-byte address slots.

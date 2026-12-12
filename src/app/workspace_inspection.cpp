@@ -1,7 +1,9 @@
 #include "workspace_inspection.hpp"
 #include "regmap/core/model_inspection.hpp"
+#include <QHash>
 #include <QSet>
 #include <algorithm>
+#include <optional>
 
 namespace regmap::ui {
 namespace {
@@ -36,6 +38,28 @@ QStringList propertyKeys(const ObjectInspection& before, const ObjectInspection&
     keys.removeDuplicates();
     keys.sort();
     return keys;
+}
+
+// Inserting or deleting a field renumbers its siblings. The handbook reviews
+// actual order changes among fields that remain under the same parent.
+QSet<QString> reorderedFieldParents(const WorkspaceInspection& before, const WorkspaceInspection& after)
+{
+    QHash<QString, std::vector<std::pair<int, int>>> positions;
+    for (const auto& field : after) {
+        if (field.kind != "field") continue;
+        const auto old = before.constFind(field.id);
+        const auto parent = field.properties.value("parent").toString();
+        if (old == before.cend() || old->kind != "field" || old->properties.value("parent").toString() != parent)
+            continue;
+        positions[parent].emplace_back(old->properties.value("order").toString().toInt(),
+                                       field.properties.value("order").toString().toInt());
+    }
+    QSet<QString> result;
+    for (auto it = positions.begin(); it != positions.end(); ++it) {
+        std::ranges::sort(it.value());
+        if (!std::ranges::is_sorted(it.value(), {}, &std::pair<int, int>::second)) result.insert(it.key());
+    }
+    return result;
 }
 }
 
@@ -116,6 +140,7 @@ std::vector<HandbookChange> inspectHandbookChanges(const WorkspaceInspection& be
 {
     struct LocatedChange { std::vector<int> order; HandbookChange change; };
     std::vector<LocatedChange> located;
+    std::optional<QSet<QString>> reordered;
     const auto append = [&](const ObjectInspection& object, bool removed) {
         const auto prior = before.constFind(object.id);
         if (prior != before.cend() && !removed && prior->kind == object.kind &&
@@ -126,12 +151,20 @@ std::vector<HandbookChange> inspectHandbookChanges(const WorkspaceInspection& be
         change.objectId = object.id;
         change.path = object.path;
         if (removed || added) {
-            change.differences << QStringLiteral("%1 %2 · %3")
+            QString summary = QStringLiteral("%1 %2 · %3")
                 .arg(removed ? QStringLiteral("Removed") : QStringLiteral("Added"), object.kind,
                      object.properties.value("name").toString());
-            if (!object.fieldReset.isEmpty()) change.differences << QStringLiteral("Reset %1").arg(object.fieldReset);
-            const auto description = object.properties.value("description").toString();
-            if (!description.isEmpty()) change.differences << description;
+            if (object.kind == "field") {
+                const auto high = object.properties.value("msb").toString();
+                const auto low = object.properties.value("lsb").toString();
+                summary += QStringLiteral(" [%1]").arg(high == low ? low : high + ":" + low);
+            }
+            change.differences << summary;
+            if (removed || object.kind != "field") {
+                if (!object.fieldReset.isEmpty()) change.differences << QStringLiteral("Reset %1").arg(object.fieldReset);
+                const auto description = object.properties.value("description").toString();
+                if (!description.isEmpty()) change.differences << description;
+            }
         } else {
             const auto difference = [&](QString property, const QString& oldValue, const QString& newValue) {
                 property.replace('_', ' ');
@@ -141,6 +174,11 @@ std::vector<HandbookChange> inspectHandbookChanges(const WorkspaceInspection& be
             if (prior->kind != object.kind) difference("Object type", prior->kind, object.kind);
             for (const auto& key : propertyKeys(*prior, object)) {
                 if (prior->properties.value(key) == object.properties.value(key)) continue;
+                if (key == "order" && object.kind == "field" && prior->kind == "field"
+                    && prior->properties.value("parent") == object.properties.value("parent")) {
+                    if (!reordered) reordered = reorderedFieldParents(before, after);
+                    if (!reordered->contains(object.properties.value("parent").toString())) continue;
+                }
                 if (key == "reset" && !object.uncoveredRegisterReset.isEmpty() &&
                     object.uncoveredRegisterReset == prior->uncoveredRegisterReset) continue;
                 difference(key, displayValue(*prior, key, before), displayValue(object, key, after));

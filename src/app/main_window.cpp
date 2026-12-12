@@ -1,6 +1,7 @@
 #include "phase_timer.hpp"
 #include "main_window.hpp"
 #include "register_handbook.hpp"
+#include "handbook_palette.hpp"
 #include <QStackedWidget>
 
 #include "bitfield_view.hpp"
@@ -4380,11 +4381,30 @@ MainWindow::MainWindow(QWidget* parent, bool deskGridManaged)
     ensureSafeSplitterSizes();
     refreshProject();
     statusBar()->setSizeGripEnabled(false);
+    const auto updateStatusVisibility = [this] {
+        const auto text = statusBar()->currentMessage();
+        const bool idle = text.isEmpty() || text == QStringLiteral("Project loaded from disk") ||
+            text == QStringLiteral("Click + in the register table or press Insert to add the first register") ||
+            text == QStringLiteral("Model edited; save to update the XLSX workbook") ||
+            text.startsWith(QStringLiteral("Recovery draft saved at")) ||
+            (text.startsWith(QStringLiteral("Generated ")) && text.endsWith(QStringLiteral(" read-only artifact(s)")));
+        const bool recoveryWarning = controller_.recoveryDraftDeferred() ||
+            (controller_.isDirty() && recoveryStateLabel_->property("state") == QStringLiteral("failed"));
+        statusBar()->setVisible(!handbookActive() || !idle || recoveryWarning);
+    };
+    connect(statusBar(), &QStatusBar::messageChanged, this, updateStatusVisibility);
+    connect(&controller_, &ProjectController::editStateChanged, this, updateStatusVisibility);
+    connect(&controller_, &ProjectController::recoveryDraftStatusChanged, this, updateStatusVisibility);
+    connect(workspaceViews_, &QStackedWidget::currentChanged, this, updateStatusVisibility);
     if (controller_.isUntitled()) {
-        QTimer::singleShot(0, this, [this] {
-            if (controller_.isUntitled() && !QApplication::activeModalWidget()) registerView_->setFocus();
-        });
-        statusBar()->showMessage(QStringLiteral("Click + in the register table or press Insert to add the first register"));
+        if (QSettings{}.value("ui/openProjectsInHandbook", true).toBool()) {
+            showHandbook(true);
+        } else {
+            QTimer::singleShot(0, this, [this] {
+                if (controller_.isUntitled() && !handbookActive() && !QApplication::activeModalWidget()) registerView_->setFocus();
+            });
+            statusBar()->showMessage(QStringLiteral("Click + in the register table or press Insert to add the first register"));
+        }
     }
     setAcceptDrops(!deskGridManaged_);
     if (deskGridManaged_) {
@@ -5654,12 +5674,28 @@ void MainWindow::showHandbook(bool enabled)
     if (enabled && !handbook_) {
         handbook_ = new RegisterHandbook(&controller_, workspaceViews_);
         workspaceViews_->addWidget(handbook_);
+        workspaceHeader_->setChangesButton(handbook_->changesButton());
+        connect(handbook_, &RegisterHandbook::openRequested, openProjectAction_, &QAction::trigger);
+        connect(handbook_, &RegisterHandbook::firstRegisterRequested, this, [this] {
+            showHandbook(false);
+            addFirstRegister();
+        });
+        connect(handbook_, &RegisterHandbook::workbenchRequested, switchViewButton_, &QToolButton::click);
         connect(handbook_, &RegisterHandbook::editorStateChanged, this, [this] {
             if (controller_.hasExternalProjectChange())
                 QTimer::singleShot(0, this, &MainWindow::adoptExternalRevisionIfClean);
         });
     }
+    if (enabled && !handbook_->hasActiveEditor()) handbook_->refresh();
     workspaceViews_->setCurrentWidget(enabled ? static_cast<QWidget*>(handbook_) : workspaceSplitter_);
+    const int margin = enabled ? 0 : WorkbenchTheme::metrics().baseSpacing * 2;
+    centralWidget()->layout()->setContentsMargins(margin, margin, margin, margin);
+    centralWidget()->layout()->setSpacing(margin);
+    workspaceHeader_->setHandbookMode(enabled);
+    resultsToggleButton_->setVisible(!enabled);
+    switchViewButton_->setVisible(!enabled && !deskGridManaged_);
+    activeContextLabel_->setVisible(!enabled);
+    updateDocumentTitle();
     for (auto* action : {deleteAction_, copyAction_, pasteAction_, openSourceAction_,
                          navigateBackAction_, navigateForwardAction_, toggleFavoriteAction_}) {
         if (enabled) removeAction(action);
@@ -5671,10 +5707,65 @@ void MainWindow::showHandbook(bool enabled)
 
 void MainWindow::installWorkspaceHeader()
 {
-    if (!workspaceHeader_)
-        workspaceHeader_ = new WorkspaceHeader(windowSearch_, themeButton_, this);
+    if (!workspaceHeader_) {
+        workspaceHeader_ = new WorkspaceHeader(windowSearch_, searchResultLabel_, themeButton_, this);
+        using HandbookPalette::TextButton;
+        auto* tools = workspaceHeader_->handbookTools();
+        auto* search = new TextButton({}, TextButton::Icon, tools);
+        search->setObjectName(QStringLiteral("handbookSearch"));
+        search->setAccessibleName(tr("Search"));
+        search->setToolTip(tr("Search registers and fields"));
+        search->setIcon(workspaceIcon(WorkspaceGlyph::search));
+        connect(search, &QPushButton::clicked, this, [this] {
+            if (windowSearch_->isVisible()) {
+                clearSearch();
+                return;
+            }
+            workspaceHeader_->setSearchExpanded(true);
+            globalSearchEdit_->setFocus();
+            globalSearchEdit_->selectAll();
+        });
+        auto* more = new TextButton(QStringLiteral("…"), TextButton::Icon, tools);
+        more->setObjectName(QStringLiteral("handbookMenu"));
+        more->setAccessibleName(tr("Project and view options"));
+        more->setToolTip(tr("Project, Results and Workbench"));
+        workspaceHeader_->setHandbookActions(search, more);
+        auto* menu = WorkbenchControls::menu(more);
+        auto* separator = menu->addSeparator();
+        connect(workspaceViews_, &QStackedWidget::currentChanged, menu, [this, menu, separator] {
+            // Workbench already exposes these actions next to its project tree.
+            for (auto* action : {openProjectAction_, newProjectAction_, recentProjectsMenu_->menuAction()}) {
+                if (handbookActive()) menu->insertAction(separator, action);
+                else menu->removeAction(action);
+            }
+        });
+        auto* find = menu->addAction(tr("Search"));
+        find->setObjectName(QStringLiteral("handbookMenuSearch"));
+        // The popup restores focus to its owner as it closes. Enter the
+        // search box only after that restoration has finished.
+        connect(find, &QAction::triggered, search, &QPushButton::click, Qt::QueuedConnection);
+        auto* theme = menu->addAction(themeButton_->toolTip(), themeButton_, &QToolButton::click);
+        theme->setObjectName(QStringLiteral("handbookMenuTheme"));
+        auto* results = menu->addAction(tr("Results"), resultsToggleButton_, &QToolButton::click);
+        results->setObjectName(QStringLiteral("handbookResults"));
+        results->setCheckable(true);
+        connect(menu, &QMenu::aboutToShow, this, [this, results, search, find, theme] {
+            find->setVisible(search->isHidden());
+            theme->setVisible(themeButton_->isHidden());
+            theme->setText(themeButton_->toolTip());
+            results->setText(resultsToggleButton_->text());
+            results->setEnabled(resultsToggleButton_->isEnabled());
+            results->setChecked(resultsToggleButton_->isChecked());
+        });
+        auto* workbench = menu->addAction(tr("Workbench"), switchViewButton_, &QToolButton::click);
+        workbench->setObjectName(QStringLiteral("openWorkbench"));
+        connect(more, &QPushButton::clicked, this, [more, menu] {
+            menu->popup(more->mapToGlobal(QPoint(more->width() - menu->sizeHint().width(), more->height())));
+        });
+    }
     if (!deskGridManaged_ && !windowChrome_)
-        windowChrome_ = WorkbenchControls::installWindowChrome(this, workspaceHeader_, {windowSearch_, themeButton_});
+        windowChrome_ = WorkbenchControls::installWindowChrome(this, workspaceHeader_,
+            {windowSearch_, themeButton_, workspaceHeader_->handbookTools()});
     if (windowChrome_) {
         // On DeskGrid release the header has been reparented into the native caption.
         if (menuWidget()) setMenuWidget(nullptr);
@@ -5700,8 +5791,8 @@ void MainWindow::buildActions()
         } else if (confirmProjectReplacement()) {
             untitledDirectory_ = projectChooserDirectory(controller_.manifestPath(), untitledDirectory_);
             finalizeProjectReplacement(controller_.beginUntitled(discardRecoveryAfterReplacement_));
-            if (controller_.isUntitled()) showHandbook(false);
-            registerView_->setFocus();
+            if (controller_.isUntitled()) showHandbook(QSettings{}.value("ui/openProjectsInHandbook", true).toBool());
+            if (!handbookActive()) registerView_->setFocus();
         }
     });
 
@@ -9722,7 +9813,7 @@ void MainWindow::updateDocumentTitle()
         const QString manifestPath =
             fromPath(controller_.manifestPath());
         const QString name = fromUtf8(workspace->name);
-        workspaceHeader_->setDocument(controller_.isUntitled() ? name : QFileInfo(manifestPath).fileName(),
+        workspaceHeader_->setDocument(controller_.isUntitled() || handbookActive() ? name : QFileInfo(manifestPath).fileName(),
                                       manifestPath, controller_.isDirty());
         setWindowFilePath(manifestPath);
         setWindowTitle(controller_.isUntitled() ? name + QStringLiteral("[*] — Csrio")
@@ -23687,10 +23778,8 @@ void MainWindow::refreshSearchCompletion()
         globalSearchEdit_->hasFocus()) {
         QRect popupRect =
             globalSearchEdit_->rect();
-        popupRect.setWidth(
-            std::max(
-                460,
-                globalSearchEdit_->width()));
+        const int preferred = std::max(460, globalSearchEdit_->width());
+        popupRect.setWidth(handbookActive() ? std::min(preferred, width() - 24) : preferred);
         searchCompleter_->complete(
             popupRect);
     }
@@ -23768,7 +23857,11 @@ void MainWindow::clearSearch()
     if (searchCompleter_->popup() != nullptr) {
         searchCompleter_->popup()->hide();
     }
-    if (registerView_->currentIndex().isValid()) {
+    if (handbookActive()) {
+        workspaceHeader_->setSearchExpanded(false);
+        handbook_->setFocus(Qt::ShortcutFocusReason);
+        return;
+    } else if (registerView_->currentIndex().isValid()) {
         registerView_->setFocus(Qt::ShortcutFocusReason);
     } else {
         hierarchyView_->setFocus(Qt::ShortcutFocusReason);

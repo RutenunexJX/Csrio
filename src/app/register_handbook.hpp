@@ -8,6 +8,7 @@
 class HandbookFields;
 class ProjectController;
 class QComboBox;
+class QBoxLayout;
 class QHBoxLayout;
 class QLabel;
 class QPushButton;
@@ -24,10 +25,14 @@ public:
     void requestNavigation(std::function<void()> continuation);
     bool commitEditor();
     bool hasActiveEditor() const;
+    QPushButton* changesButton() const { return changes_; }
 
 signals:
     void selectionChanged(const QString& id);
     void editorStateChanged();
+    void openRequested();
+    void firstRegisterRequested();
+    void workbenchRequested();
 
 protected:
     void resizeEvent(QResizeEvent* event) override;
@@ -51,14 +56,19 @@ private:
     QString reviewId_, workspaceId_, projectPath_;
     std::size_t reviewOrdinal_{};
     int detailRow_{-1};
+    int measuredWidth_{-1};
     bool refreshPending_{}, refreshQueued_{};
     std::optional<bool> darkPaper_;
     void updatePaper();
-    QLabel *title_, *sources_, *empty_;
+    QLabel *sources_, *empty_;
+    QWidget *emptyActions_, *scope_;
+    QPushButton *first_, *open_;
     QPushButton *changes_, *base_;
     QComboBox *pages_, *blocks_;
     QWidget *blockStrip_, *detail_{}, *reviewHost_;
-    QHBoxLayout* blockButtons_;
+    QHBoxLayout *blockButtons_, *selectors_;
+    QBoxLayout* scopeLayout_;
+    QBoxLayout* reviewLayout_{};
     QVBoxLayout* body_;
     QTableWidget* table_;
     HandbookFields* fields_{};

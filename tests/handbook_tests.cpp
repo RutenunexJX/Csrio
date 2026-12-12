@@ -3,6 +3,7 @@
 #include "register_handbook.hpp"
 #include "regmap/core/serialization.hpp"
 #include "workbench_controls.hpp"
+#include "workspace_inspection.hpp"
 
 #include <QAbstractButton>
 #include <QComboBox>
@@ -10,13 +11,17 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QScrollBar>
 #include <QSettings>
+#include <QStatusBar>
 #include <QStyleOptionComboBox>
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTest>
+#include <cstdint>
 
 namespace {
 QString createProject(const QString& directory)
@@ -99,8 +104,16 @@ void capture(QWidget& window, const QString& file)
     const QString dir = qEnvironmentVariable("CSRIO_HANDBOOK_SCREENSHOTS");
     if (dir.isEmpty()) return;
     QVERIFY(QDir().mkpath(dir));
-    QCoreApplication::processEvents();
-    QVERIFY(window.grab().save(QDir(dir).filePath(file), "PNG"));
+    QTest::qWait(80);
+    const auto image = window.grab();
+    qInfo().noquote() << file << window.size() << "DPR" << image.devicePixelRatio()
+                      << window.fontInfo().family() << window.fontInfo().pixelSize();
+    QVERIFY(image.save(QDir(dir).filePath(file), "PNG"));
+}
+
+bool containedIn(const QWidget& widget, const QWidget& owner)
+{
+    return owner.rect().contains(QRect(widget.mapTo(&owner, QPoint{}), widget.size()));
 }
 
 void verifyReadingLayout(RegisterHandbook& book)
@@ -136,6 +149,23 @@ void click(QWidget& window, const char* name, const char* property = nullptr, co
     QTest::mouseClick(button, Qt::LeftButton);
 }
 
+void chooseHandbookAction(QWidget& window, const char* name)
+{
+    click(window, "handbookMenu");
+    auto* menu = window.findChild<QAbstractButton*>("handbookMenu")->findChild<QMenu*>();
+    QTRY_VERIFY(menu && menu->isVisible());
+    auto* action = menu->findChild<QAction*>(name);
+    QVERIFY(action && action->isEnabled());
+    QTest::mouseClick(menu, Qt::LeftButton, {}, menu->actionGeometry(action).center());
+    QTRY_VERIFY(!menu->isVisible());
+    // The offscreen platform can leave the now hidden popup as the active
+    // window. Reactivate its owner without choosing a focus widget for it.
+    if (QGuiApplication::platformName() == "offscreen") {
+        QCoreApplication::processEvents();
+        if (QApplication::activeWindow() == menu) window.activateWindow();
+    }
+}
+
 void toggleRegister(QTableWidget* table, const QString& id)
 {
     for (int row=0; row<table->rowCount(); ++row) {
@@ -150,6 +180,7 @@ void toggleRegister(QTableWidget* table, const QString& id)
 
 void verifyStatusFields(QTableWidget& table)
 {
+    QTRY_VERIFY(table.viewport()->width() >= 490 && !table.isColumnHidden(2));
     QCOMPARE(table.rowCount(), 4);
     const QStringList names{"CTRL", "STATUS", "DIVIDER"};
     const int registerRows[] = {0, 1, 3};
@@ -165,9 +196,14 @@ void verifyStatusFields(QTableWidget& table)
     QVERIFY(detail);
     QCOMPARE(detail->accessibleName(), QStringLiteral("Fields of STATUS"));
     auto* group = visible<QWidget>(*detail, "handbookFieldGroup");
-    auto* title = visible<QLabel>(*detail, "handbookFieldsTitle");
-    QVERIFY(group && title);
-    QCOMPARE(title->text(), QStringLiteral("Fields"));
+    auto* address = visible<QLabel>(*detail, "handbookRegisterAddress");
+    QVERIFY(group && address);
+    QCOMPARE(group->accessibleName(), detail->accessibleName());
+    QVERIFY(!visible<QLabel>(*detail, "handbookFieldsTitle"));
+    QCOMPARE(address->text(), QStringLiteral("Address 0x40000104    Reset 0x00000000"));
+    QVERIFY(!(address->alignment() & Qt::AlignRight));
+    auto* column = visible<QLabel>(*group, "handbookFieldHeading");
+    QVERIFY(column && column->text() == "Field");
     auto* name = visible<QAbstractButton>(*group, "handbookFieldPick", "fieldId", "uart-stat-mode");
     QVERIFY(name);
     QVERIFY(name->accessibleName().endsWith("STATUS / FAULT"));
@@ -183,7 +219,12 @@ void verifyStatusFields(QTableWidget& table)
     QVERIFY(groupTop.y() > owner.bottom());
     QVERIFY(groupBottom.y() < nextRegister.top());
     QVERIFY(groupTop.x() > owner.left());
-    QVERIFY(fieldOrigin.x() >= owner.left() + 2 * name->fontMetrics().height());
+    QVERIFY(groupTop.x() - owner.left() <= 30);
+    QVERIFY(fieldOrigin.x() > groupTop.x() && fieldOrigin.x() - groupTop.x() <= 10);
+    QVERIFY(table.rowHeight(1) <= 40);
+    auto* edit = visible<QPushButton>(*group, "handbookEdit");
+    QVERIFY(edit);
+    QVERIFY(edit->mapTo(group, QPoint()).x() - name->mapTo(group, QPoint()).x() < name->fontMetrics().horizontalAdvance("FAULT") + 16);
 }
 }
 
@@ -200,6 +241,26 @@ private slots:
         QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,settings_.path());
         WorkbenchControls::initialize(*qApp);
         WorkbenchTheme::apply(*qApp,WorkbenchTheme::Mode::light);
+    }
+
+    void startsOnTheHandbookAndCanAuthorTheFirstRegister()
+    {
+        MainWindow window;
+        window.resize(1024, 720);
+        window.show();
+        window.activateWindow();
+        QTRY_VERIFY(visible<RegisterHandbook>(window, "registerHandbook"));
+        QVERIFY(visible<QPushButton>(window, "handbookOpen"));
+        QVERIFY(!visible<QWidget>(window, "hierarchyView"));
+        QVERIFY(!window.statusBar()->isVisible());
+        capture(window, "handbook-start.png");
+        click(window, "handbookCreate");
+        QVERIFY(!visible<RegisterHandbook>(window, "registerHandbook"));
+        const auto* ws = window.findChild<ProjectController*>()->workspace();
+        QVERIFY(ws && ws->addressSpaces.size() == 1);
+        QCOMPARE(ws->addressSpaces.front().blocks.front().registers.size(), size_t(1));
+        click(window, "switchProjectView");
+        QTRY_VERIFY(visible<QTableWidget>(window, "handbookRegisterList"));
     }
 
     void navigationReviewAndSave()
@@ -256,12 +317,13 @@ private slots:
         QVERIFY(regmap::saveProjectFile(*controller->manifest(),external).empty());
         // MainWindow's file watcher adopts the on-disk edit while the editor is clean.
         QTRY_VERIFY_WITH_TIMEOUT(controller->adoptedRevision()!=baseline,10000);
-        QTRY_COMPARE(visible<QPushButton>(*book,"handbookChanges")->text(),QString("2 changes"));
-        click(*book,"handbookChanges");
+        QTRY_COMPARE(visible<QPushButton>(window,"handbookChanges")->text(),QString("2 changes"));
+        click(window,"handbookChanges");
         QCOMPARE(book->selectedObjectId(),QString("uart-ctrl-enable"));
         auto* delta=visible<QLabel>(*book,"handbookDifference");
         QVERIFY(delta && delta->text().contains("Enable this channel.") && delta->text().contains("Enable serial transmission."));
-        QVERIFY(visible<QLabel>(*book,"handbookBaseline")->toolTip().contains(baseline));
+        QVERIFY(delta->toolTip().contains(baseline));
+        QVERIFY(!visible<QLabel>(*book,"handbookBaseline"));
         click(*book,"handbookNext");
         QCOMPARE(book->selectedObjectId(),QString("dma-ctrl-enable"));
         delta=visible<QLabel>(*book,"handbookDifference");
@@ -269,6 +331,7 @@ private slots:
         QTRY_VERIFY(!window.findChild<QWidget*>("resultsPanel")->isVisible());
         QCoreApplication::processEvents();
         verifyReviewNumber(*book);
+        QTRY_VERIFY(delta->height() <= delta->fontMetrics().lineSpacing() * 2 + 4);
         const int lightDetailHeight = table->rowHeight(1);
         capture(window,"handbook-wide.png");
         click(window,"themeButton");
@@ -337,9 +400,9 @@ private slots:
         verifyReadingLayout(*book);
         QVERIFY(!controller->artifacts().empty());
         QVERIFY(controller->generatedArtifactIsCurrent(0));
-        click(window,"resultsToggleButton");
+        chooseHandbookAction(window, "handbookResults");
         QTRY_VERIFY(window.findChild<QWidget*>("generatedView")->isVisible());
-        click(window,"resultsToggleButton");
+        chooseHandbookAction(window, "handbookResults");
         QVERIFY(window.openProjectPath(path));
         QTRY_COMPARE(controller->handbookChanges().size(),size_t(0));
         const auto* reopened = controller->workspace();
@@ -373,10 +436,10 @@ private slots:
         QCOMPARE(window.guiSession(locate).value("error_code").toString(), QString("active_editor"));
         QString reason;
         QVERIFY(!window.openProjectForSuite(path, "uart-ctrl-mode", &reason));
-        click(window, "switchProjectView");
+        chooseHandbookAction(window, "openWorkbench");
         click(*book, "handbookKeepEditing");
         QCOMPARE(editor->toPlainText(), QString("Pending handbook edit"));
-        click(window, "switchProjectView");
+        chooseHandbookAction(window, "openWorkbench");
         click(*book, "handbookCancel");
         QVERIFY(!book->isVisible() && !controller->isDirty());
         click(window, "switchProjectView");
@@ -384,6 +447,325 @@ private slots:
         const auto result = window.guiSession(locate);
         QVERIFY2(result.value("ok").toBool(), qPrintable(result.value("error").toString()));
         QCOMPARE(result.value("selected_id").toString(), QString("uart-ctrl-mode"));
+    }
+
+    void uartReferenceLayoutAndReturnFromReview()
+    {
+        QTemporaryDir temp;
+        ProjectController fixture;
+        const auto path = QDir(temp.path()).filePath("uart_bridge.regmap.yaml");
+        QVERIFY(fixture.createProject(path));
+        QVERIFY(fixture.editWorkspace("UART reference", [](regmap::Workspace& ws) {
+            using enum regmap::AccessMode;
+            ws.name = "uart_bridge";
+            ws.addressSpaces.clear();
+            auto& page = ws.addressSpaces.emplace_back();
+            page.id = "peripherals";
+            page.name = "Peripherals";
+            page.baseAddress = 0x40000000;
+            for (auto name : {"UART", "GPIO", "Timer"}) {
+                auto& block = page.blocks.emplace_back();
+                block.id = name;
+                block.name = name;
+                block.size = 256;
+                block.baseAddress = (page.blocks.size() - 1) * 256;
+            }
+            auto& regs = page.blocks.front().registers;
+            auto add = [](auto& regs, const char* name, const char* purpose, regmap::AccessMode access, std::uint64_t reset) -> regmap::Register& {
+                auto& reg = regs.emplace_back();
+                reg.id = reg.name = name;
+                reg.description = purpose;
+                reg.offset = (regs.size() - 1) * 4;
+                reg.access = access;
+                reg.resetValue = regmap::UnsignedValue(reset);
+                return reg;
+            };
+            auto field = [](regmap::Register& reg, const char* name, std::uint32_t high, std::uint32_t low,
+                            regmap::AccessMode access, const char* description) {
+                reg.type = regmap::FieldType::structure;
+                auto& field = reg.fields.emplace_back();
+                field.id = field.name = name;
+                field.msb = high;
+                field.lsb = low;
+                field.softwareAccess = access;
+                if (access == readOnly) {
+                    field.hardwareAccess = writeOnly;
+                    field.writeSideEffect = regmap::WriteSideEffect::none;
+                }
+                field.description = description;
+            };
+            auto& ctrl = add(regs, "CTRL", "Configure and start the controller", readWrite, 0);
+            field(ctrl, "mode", 2, 1, readWrite, "Select normal, loopback, or listen-only operation.");
+            field(ctrl, "start", 0, 0, writeOnly, "Write 1 to start a transmit operation.");
+            auto& status = add(regs, "STATUS", "Read transmitter and receiver state", readOnly, 2);
+            field(status, "rx_valid", 2, 2, readOnly, "A received byte is available.");
+            field(status, "tx_ready", 1, 1, readOnly, "The transmitter can accept a byte.");
+            field(status, "busy", 0, 0, readOnly, "A transmission is in progress.");
+            field(add(regs, "BAUD_DIV", "Set the baud-rate divider", readWrite, 26),
+                  "divisor", 15, 0, readWrite, "Divide the input clock to set the baud rate.");
+            field(add(regs, "TXDATA", "Write the next transmit byte", writeOnly, 0),
+                  "txdata_byte", 7, 0, writeOnly, "Byte to enqueue for transmission.");
+            field(add(regs, "RXDATA", "Read the next received byte", readOnly, 0),
+                  "rxdata_byte", 7, 0, readOnly, "Oldest byte in the receive FIFO.");
+            auto& transfer = ws.addressSpaces.emplace_back();
+            transfer.id = "transfer";
+            transfer.name = "Data transfer";
+            transfer.baseAddress = 0x40010000;
+            for (const auto* name : {"DMA", "FIFO"}) {
+                auto& block = transfer.blocks.emplace_back();
+                block.id = block.name = name;
+                block.size = 256;
+                block.baseAddress = transfer.blocks.size() * 256;
+            }
+            auto& dma = transfer.blocks.front().registers;
+            auto& dmaCtrl = add(dma, "CTRL", "Enable the transfer engine", readWrite, 0);
+            dmaCtrl.id = "dma-ctrl";
+            field(dmaCtrl, "enable", 0, 0, readWrite, "Allow the DMA engine to service transfer requests.");
+            dmaCtrl.fields.front().id = "dma-enable";
+            field(dmaCtrl, "burst", 2, 1, readWrite, "Select the maximum burst length.");
+            field(add(dma, "LENGTH", "Set the transfer size in bytes", readWrite, 0),
+                  "bytes", 15, 0, readWrite, "Number of bytes in the next transfer.");
+            auto& dmaStatus = add(dma, "STATUS", "Read transfer completion", readOnly, 0);
+            dmaStatus.id = "dma-status";
+            field(dmaStatus, "done", 0, 0, readOnly, "The programmed transfer has completed.");
+        }));
+        QVERIFY2(!fixture.hasProjectErrors(), fixture.diagnostics().empty() ? "" : fixture.diagnostics().front().message.c_str());
+        fixture.save();
+        fixture.finishPendingWorkbookSave();
+        QVERIFY(!fixture.isDirty());
+
+        MainWindow window;
+        window.resize(1024, 720);
+        window.show();
+        window.activateWindow();
+        QVERIFY(window.openStartupProjectPath(path, "tx_ready"));
+        auto* book = visible<RegisterHandbook>(window, "registerHandbook");
+        auto* controller = window.findChild<ProjectController*>();
+        QVERIFY(book && controller);
+        auto external = *controller->workspace();
+        auto& ctrl = *regmap::findRegister(external, "CTRL");
+        regmap::Field enable;
+        enable.name = "enable";
+        enable.id = "uart-enable";
+        enable.msb = enable.lsb = 3;
+        enable.description = "Enable the UART controller.";
+        ctrl.fields.insert(ctrl.fields.begin(), enable);
+        const auto original = regmap::ui::inspectWorkspace(*controller->workspace());
+        const auto inserted = regmap::ui::inspectWorkspace(external);
+        QCOMPARE(regmap::ui::inspectHandbookChanges(original, inserted).size(), std::size_t{1});
+        const auto removed = regmap::ui::inspectHandbookChanges(inserted, original);
+        QCOMPARE(removed.size(), std::size_t{1});
+        QVERIFY(removed.front().differences.first().contains("Removed field"));
+        std::swap(ctrl.fields[1], ctrl.fields[2]);
+        const auto reordered = regmap::ui::inspectHandbookChanges(inserted, regmap::ui::inspectWorkspace(external));
+        QCOMPARE(reordered.size(), std::size_t{2});
+        QVERIFY(reordered.front().differences.first().contains("Order"));
+        std::swap(ctrl.fields[1], ctrl.fields[2]);
+        regmap::findRegister(external, "dma-ctrl")->resetValue = regmap::UnsignedValue(1);
+        QVERIFY(regmap::saveProjectFile(*controller->manifest(),external).empty());
+        auto* changes = visible<QPushButton>(window, "handbookChanges");
+        QVERIFY(changes);
+        QTRY_VERIFY_WITH_TIMEOUT(changes->isEnabled(), 10000);
+        QCOMPARE(changes->text(), QString("2 changes"));
+        QCOMPARE(book->selectedObjectId(), QString("tx_ready"));
+        auto* address = visible<QLabel>(*book, "handbookRegisterAddress");
+        QVERIFY(address && address->text() == "Address 0x40000004    Reset 0x00000002");
+        auto* bit = visible<QAbstractButton>(*book, "handbookBit", "fieldId", "tx_ready");
+        QVERIFY(bit && bit->isChecked());
+        capture(window, "uart-reference.png");
+        click(window, "themeButton");
+        capture(window, "uart-dark.png");
+        click(window, "themeButton");
+        window.resize(320, 860);
+        auto* table = visible<QTableWidget>(*book,"handbookRegisterList");
+        QVERIFY(table);
+        QTRY_VERIFY(table->isColumnHidden(2) && table->rowHeight(1) > 50);
+        verifyReadingLayout(*book);
+        auto* base = visible<QPushButton>(*book, "handbookBlockBase");
+        auto* pages = visible<QComboBox>(*book, "handbookPage");
+        auto* blocks = visible<QComboBox>(*book, "handbookBlock");
+        QVERIFY(base && pages && blocks);
+        QTRY_VERIFY(containedIn(*base, *book) && base->mapTo(book, QPoint{}).y() > pages->mapTo(book, QPoint(0,pages->height())).y());
+        QVERIFY(containedIn(*blocks, *book));
+        QVERIFY(!pages->geometry().intersects(blocks->geometry()));
+        QVERIFY(!visible<QPushButton>(window, "handbookSearch"));
+        capture(window, "uart-narrow.png");
+        chooseHandbookAction(window, "handbookMenuSearch");
+        QTRY_VERIFY(visible<QLineEdit>(window, "globalSearchEdit"));
+        auto* input = visible<QLineEdit>(window, "globalSearchEdit");
+        QVERIFY(input);
+        QCOMPARE(window.focusWidget(), input);
+        QTRY_VERIFY_WITH_TIMEOUT(input->hasFocus(), 1200);
+        QTRY_VERIFY(containedIn(*input, *input->parentWidget()));
+        capture(window, "uart-narrow-search.png");
+        QCoreApplication::processEvents();
+        QVERIFY2(input->hasFocus(), qPrintable(QApplication::focusWidget() ? QApplication::focusWidget()->objectName() : "No focus"));
+        QTest::keyClick(input, Qt::Key_Escape);
+        QTRY_VERIFY_WITH_TIMEOUT(!visible<QWidget>(window, "windowSearch"), 1500);
+        click(window, "handbookChanges");
+        QCOMPARE(book->selectedObjectId(), QString("uart-enable"));
+        verifyReviewNumber(*book);
+        auto* added = visible<QLabel>(*book, "handbookDifference");
+        QVERIFY(added && added->text().contains("enable [3]"));
+        auto* done = visible<QPushButton>(*book, "handbookDone");
+        QVERIFY(done);
+        QTRY_VERIFY(containedIn(*done, *done->parentWidget()) && done->y() >= added->geometry().bottom());
+        capture(window, "uart-narrow-review.png");
+        chooseHandbookAction(window, "handbookMenuTheme");
+        capture(window, "uart-narrow-dark-review.png");
+        chooseHandbookAction(window, "handbookMenuTheme");
+        window.resize(1024, 720);
+        QTRY_VERIFY(!table->isColumnHidden(2));
+        QTRY_VERIFY(done->geometry().intersects(QRect(done->x(), added->y(), done->width(), added->height())));
+        capture(window, "uart-review.png");
+        click(*book, "handbookNext");
+        QCOMPARE(book->selectedObjectId(), QString("dma-enable"));
+        auto* delta = visible<QLabel>(*book, "handbookDifference");
+        QVERIFY(delta && delta->text().contains("0x0 → 0x1"));
+        window.resize(736, 720);
+        capture(window, "uart-736-review.png");
+        click(*book, "handbookPrevious");
+        QCOMPARE(book->selectedObjectId(), QString("uart-enable"));
+        window.resize(1024, 720);
+        click(window, "handbookDone");
+        QCOMPARE(book->selectedObjectId(), QString("tx_ready"));
+        click(*book, "handbookBlockButton", "blockId", "Timer");
+        QCOMPARE(book->selectedObjectId(), QString("Timer"));
+        click(*book, "handbookBlockButton", "blockId", "UART");
+        QCOMPARE(book->selectedObjectId(), QString("tx_ready"));
+
+        window.resize(1024, 330);
+        click(*book, "handbookBlockBase");
+        auto* scroll = table->verticalScrollBar();
+        QTRY_VERIFY(scroll->maximum() > 80);
+        const int offset = table->rowHeight(0);
+        scroll->setValue(offset);
+        QCoreApplication::processEvents();
+        QCOMPARE(scroll->value(), offset);
+        capture(window, "uart-scroll-before.png");
+        click(window, "handbookChanges");
+        click(*book, "handbookNext");
+        QCOMPARE(book->selectedObjectId(), QString("dma-enable"));
+        click(*book, "handbookDone");
+        QTRY_COMPARE(book->selectedObjectId(), QString("tx_ready"));
+        QCOMPARE(pages->currentData().toString(), QString("peripherals"));
+        QCOMPARE(blocks->currentData().toString(), QString("UART"));
+        QVERIFY(visible<QLabel>(*book, "handbookAddressSources"));
+        QCoreApplication::processEvents();
+        QTRY_COMPARE(scroll->value(), offset);
+        capture(window, "uart-scroll-done.png");
+        QCOMPARE(scroll->value(), offset);
+
+        window.resize(320, 860);
+        QTRY_VERIFY(table->isColumnHidden(2));
+        chooseHandbookAction(window, "handbookMenuSearch");
+        QTRY_VERIFY(input->hasFocus());
+        QTest::keyClicks(input, "BAUD_DIV");
+        QTRY_VERIFY(containedIn(*input->parentWidget(), *input->parentWidget()->parentWidget()));
+        QVERIFY(!input->parentWidget()->geometry().intersects(window.findChild<QPushButton*>("handbookSearch")->parentWidget()->geometry()));
+        QTest::keyClick(input, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(book->selectedObjectId(), QString("BAUD_DIV"), 2000);
+    }
+
+    void narrowLongNamesAndPendingNavigation()
+    {
+        QTemporaryDir temp;
+        auto path = createProject(temp.path());
+        ProjectController fixture;
+        QVERIFY(fixture.openProject(path));
+        QVERIFY(fixture.editWorkspace("Long names", [](regmap::Workspace& ws) {
+            ws.name = "Input capture and peripheral control";
+            ws.addressSpaces[0].name = "Configurable peripheral inputs";
+            ws.addressSpaces[0].blocks[0].name = "UART_RECEIVER_WITH_MULTIPLE_CHANNELS";
+            auto* reg = regmap::findRegister(ws,"uart-ctrl");
+            reg->name = "RX_CHANNEL_INTERRUPT_ENABLE_MASK";
+            reg->description = "Enable receiver interrupts for all active channels.\n"
+                               "A long register description with an explicit line break.";
+            reg->fields[0].name = "enable_rx_channel_interrupt";
+            reg->fields[0].description = "Read RX_INTERRUPT_ENABLE_FOR_CHANNELS_0_TO_31 before updating this value.";
+            auto* divider = regmap::findRegister(ws, "uart-div");
+            divider->fields.resize(1);
+            divider->fields.front().msb = 31;
+            divider->resetValue = regmap::UnsignedValue(0xFFFFFFFFu);
+        }));
+        QVERIFY(!fixture.hasProjectErrors());
+        fixture.save();
+        fixture.finishPendingWorkbookSave();
+        MainWindow window;
+        window.resize(320, 900);
+        window.show();
+        window.activateWindow();
+        QVERIFY(window.openStartupProjectPath(path, "uart-ctrl-enable"));
+        auto* book = visible<RegisterHandbook>(window, "registerHandbook");
+        QVERIFY(book);
+        auto* table = visible<QTableWidget>(*book, "handbookRegisterList");
+        auto* field = visible<QAbstractButton>(*book, "handbookFieldPick", "fieldId", "uart-ctrl-enable");
+        auto* pages = visible<QComboBox>(*book, "handbookPage");
+        auto* blocks = visible<QComboBox>(*book, "handbookBlock");
+        QVERIFY(table && field && pages && blocks);
+        QTRY_VERIFY(table->isColumnHidden(2));
+        QTRY_VERIFY(table->rowHeight(0) >= 100);
+        QTRY_VERIFY(containedIn(*blocks, *book) && containedIn(*pages, *book));
+        QCOMPARE(blocks->toolTip(), blocks->currentText());
+        QCOMPARE(pages->toolTip(), pages->currentText());
+        capture(window, "long-narrow.png");
+        QTRY_VERIFY(field->width() > 60 && field->height() >= field->heightForWidth(field->width()));
+        click(*book, "handbookEdit");
+        auto* editor = visible<QPlainTextEdit>(*book, "handbookDescription");
+        QVERIFY(editor);
+        editor->setPlainText("Unsaved text");
+        choose(pages, "transfer");
+        auto* stay = visible<QPushButton>(*book, "handbookKeepEditing");
+        auto* apply = visible<QPushButton>(*book, "handbookApply");
+        auto* discard = visible<QPushButton>(*book, "handbookCancel");
+        QVERIFY(stay && apply && discard);
+        QTRY_VERIFY(apply->hasFocus());
+        capture(window, "long-narrow-guard.png");
+        QVERIFY(containedIn(*blocks, *book) && !pages->geometry().intersects(blocks->geometry()));
+        for (auto* button : {stay, apply, discard}) {
+            QTRY_VERIFY(containedIn(*button, *button->parentWidget()));
+            QVERIFY(button->width() >= button->sizeHint().width());
+            QVERIFY(button->height() >= button->sizeHint().height());
+        }
+        QVERIFY(containedIn(*stay, *table->cellWidget(1, 0)));
+        click(*book, "handbookKeepEditing");
+        QCOMPARE(editor->toPlainText(), QString("Unsaved text"));
+        QCOMPARE(book->selectedObjectId(), QString("uart-ctrl-enable"));
+        window.resize(1024, 720);
+        QTRY_VERIFY(!table->isColumnHidden(2));
+        QCOMPARE(editor->toPlainText(), QString("Unsaved text"));
+        choose(pages, "transfer");
+        click(*book, "handbookCancel");
+        QCOMPARE(book->selectedObjectId(), QString("dma-ctrl-enable"));
+        choose(pages, "peripherals");
+        QCOMPARE(book->selectedObjectId(), QString("uart-ctrl-enable"));
+        capture(window, "long-wide.png");
+        click(*book, "handbookEdit");
+        auto* reset = visible<QLineEdit>(*book, "handbookReset");
+        QVERIFY(reset);
+        reset->setText("2");
+        choose(pages, "transfer");
+        click(*book, "handbookApply");
+        QVERIFY(visible<QLabel>(*book, "handbookFieldError"));
+        QCOMPARE(book->selectedObjectId(), QString("uart-ctrl-enable"));
+        reset->setText("1");
+        click(*book, "handbookApply");
+        QTRY_COMPARE(book->selectedObjectId(), QString("dma-ctrl-enable"));
+        QVERIFY(window.findChild<ProjectController*>()->isDirty());
+        book->locateObject("uart-div-enable");
+        window.resize(320, 840);
+        QTRY_VERIFY(table->isColumnHidden(2));
+        // A queued refresh after applying the edit can replace the detail widget.
+        const auto fullResetVisible = [&] {
+            auto* row = visible<QWidget>(*book, "handbookFieldRow", "fieldId", "uart-div-enable");
+            if (!row) return false;
+            for (auto* label : row->findChildren<QLabel*>())
+                if (label->text().toUpper() == "0XFFFFFFFF")
+                    return label->width() >= label->fontMetrics().horizontalAdvance(label->text());
+            return false;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(fullResetVisible(), 2000);
+        capture(window, "long-reset.png");
     }
 
     void visuallyGroupsFieldsUnderTheirRegister()
@@ -406,18 +788,34 @@ private slots:
         QCoreApplication::processEvents();
         verifyStatusFields(*table);
         capture(window, "handbook-hierarchy.png");
+        QVERIFY(!window.statusBar()->isVisible());
+        QVERIFY(!visible<QLabel>(window, "handbookProject"));
+        QVERIFY(!visible<QWidget>(window, "windowSearch"));
+        QVERIFY(visible<QLabel>(window, "workspaceDocument")->text().contains("Serial bridge"));
+        window.resize(1024, 760);
+        QTRY_VERIFY(table->width() >= 940 && table->width() <= 960);
+        QVERIFY(table->mapTo(&window, QPoint()).y() < 90);
+        auto* base = visible<QPushButton>(window, "handbookBlockBase");
+        QVERIFY(base && base->mapTo(&window, QPoint()).x() < window.width() / 2);
+        capture(window, "handbook-1024.png");
+        click(window, "handbookSearch");
+        auto* search = visible<QLineEdit>(window, "globalSearchEdit");
+        QTRY_VERIFY(search && search->hasFocus());
+        QTest::keyClick(search, Qt::Key_Escape);
+        QTRY_VERIFY(!visible<QWidget>(window, "windowSearch"));
+        QCOMPARE(book->selectedObjectId(), QString("uart-stat-mode"));
 
         auto* controller = window.findChild<ProjectController*>();
         QVERIFY(controller);
         auto external = *controller->workspace();
         regmap::findField(external, "dma-ctrl-enable")->description = "Enable DMA requests.";
         QVERIFY(regmap::saveProjectFile(*controller->manifest(), external).empty());
-        QTRY_VERIFY_WITH_TIMEOUT(visible<QPushButton>(*book, "handbookChanges")->isEnabled(), 10000);
-        click(*book, "handbookChanges");
+        QTRY_VERIFY_WITH_TIMEOUT(visible<QPushButton>(window, "handbookChanges")->isEnabled(), 10000);
+        click(window, "handbookChanges");
         QCOMPARE(book->selectedObjectId(), QString("dma-ctrl-enable"));
         click(*book, "handbookDone");
         QCOMPARE(book->selectedObjectId(), QString("uart-stat-mode"));
-        QTRY_COMPARE(QApplication::focusWidget(), visible<QPushButton>(*book, "handbookChanges"));
+        QTRY_COMPARE(QApplication::focusWidget(), visible<QPushButton>(window, "handbookChanges"));
         window.resize(550, 720);
         QTRY_VERIFY(visible<QComboBox>(*book, "handbookBlock"));
         verifyStatusFields(*table);

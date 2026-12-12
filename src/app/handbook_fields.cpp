@@ -22,6 +22,7 @@
 #include <QVBoxLayout>
 #include <algorithm>
 #include <array>
+#include <climits>
 
 namespace {
 QString rangeText(quint64 high, quint64 low)
@@ -44,18 +45,31 @@ public:
     {
         setFocusPolicy(Qt::StrongFocus);
         setCursor(Qt::PointingHandCursor);
-        setFont(WorkbenchTheme::monospaceFont());
-        setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        auto nameFont = WorkbenchTheme::monospaceFont();
+        nameFont.setWeight(QFont::DemiBold);
+        nameFont.setPixelSize(13);
+        setFont(nameFont);
+        QSizePolicy policy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        policy.setHeightForWidth(true);
+        setSizePolicy(policy);
     }
     QSize sizeHint() const override { return {fontMetrics().horizontalAdvance(text()) + 4, fontMetrics().height() + 8}; }
+    int heightForWidth(int width) const override
+    {
+        return fontMetrics().boundingRect(0, 0, std::max(1, width - 2), INT_MAX,
+                                         Qt::TextWrapAnywhere, text()).height() + 8;
+    }
     void paintEvent(QPaintEvent*) override
     {
         QPainter p(this);
         const auto& t = HandbookPalette::current();
-        if (hasFocus()) { p.setPen(t.focus); p.drawRect(rect().adjusted(0, 0, -1, -1)); }
+        if (hasFocus() && testAttribute(Qt::WA_KeyboardFocusChange)) {
+            p.setPen(t.focus);
+            p.drawRect(rect().adjusted(0, 0, -1, -1));
+        }
         p.setPen(t.text);
-        const QRect area = rect().adjusted(3, 0, -2, 0);
-        p.drawText(area, Qt::AlignLeft | Qt::AlignVCenter, fontMetrics().elidedText(text(), Qt::ElideRight, area.width()));
+        const QRect area = rect().adjusted(0, 0, -2, 0);
+        p.drawText(area, Qt::AlignLeft | Qt::AlignVCenter | Qt::TextWrapAnywhere, text());
     }
 };
 
@@ -79,11 +93,15 @@ public:
         const QRect area = rect().adjusted(0, 0, width() > 2 ? -1 : 0, 0);
         if (id.isEmpty()) {
             p.fillRect(area, t.bar);
+            p.setClipRect(area);
+            p.setPen(t.rule);
+            for (int x = -height(); x < width(); x += 5)
+                p.drawLine(x, height(), x + height() / 2, 0);
         } else {
             p.fillRect(area, isChecked() ? t.active : underMouse() ? t.hoverBit : t.bit);
             if (isChecked()) p.fillRect(area.adjusted(0, height()-3, 0, 0), t.text);
         }
-        if (hasFocus()) {
+        if (hasFocus() && testAttribute(Qt::WA_KeyboardFocusChange)) {
             p.setPen(QPen(isChecked() ? t.onActive : t.focus, 2));
             p.drawRect(area.adjusted(2, 2, -3, -3));
         }
@@ -95,7 +113,7 @@ class BitRuler final : public QWidget {
 public:
     BitRuler(const regmap::Register& reg, HandbookFields* owner) : QWidget(owner), widthBits_(reg.width)
     {
-        setFixedHeight(23);
+        setFixedHeight(22);
         setMinimumWidth(0);
         std::array<const regmap::Field*, 32> owners{};
         if (!widthBits_ || widthBits_ > owners.size()) return;
@@ -155,20 +173,36 @@ public:
         grid->setContentsMargins(7, 3, 7, 3);
         grid->setHorizontalSpacing(8);
         grid->setVerticalSpacing(4);
+        setAttribute(Qt::WA_Hover);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
     }
     void position(int width)
     {
         const bool compact = width < 620;
-        grid->setColumnMinimumWidth(0, compact ? 70 : std::clamp(width / 4, 120, 280));
+        const bool tight = width < 400;
+        grid->setContentsMargins(tight ? 5 : 7, 3, tight ? 5 : 7, 3);
+        grid->setHorizontalSpacing(tight ? 4 : 8);
+        grid->setColumnMinimumWidth(0, compact ? 70 : width * 24 / 100 - 8);
         grid->setColumnStretch(0, compact ? 1 : 0);
-        grid->setColumnMinimumWidth(1, compact ? 41 : 54);
-        grid->setColumnMinimumWidth(2, compact ? 45 : 58);
-        grid->setColumnMinimumWidth(3, compact ? 55 : 75);
+        grid->setColumnMinimumWidth(1, std::max(bitsWidth, tight ? 32 : 38));
+        grid->setColumnMinimumWidth(2, tight ? 44 : 50);
+        grid->setColumnMinimumWidth(3, std::max(resetWidth, tight ? 43 : 57));
         grid->setColumnStretch(4, compact ? 0 : 1);
+        if (pick) {
+            int available = grid->columnMinimumWidth(0);
+            if (compact) {
+                available = width - grid->contentsMargins().left() - grid->contentsMargins().right();
+                for (int i = 1; i <= 3; ++i)
+                    available -= grid->columnMinimumWidth(i) + grid->horizontalSpacing();
+            }
+            const int need = pick->sizeHint().width() + identity->contentsMargins().left()
+                           + tools->sizeHint().width() + identity->spacing();
+            identity->setDirection(need > available ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+        }
+        if (inlineEditor) positionActions(width);
         if (compact != compact_ || !positioned_) {
             grid->removeWidget(meaning);
-            if (compact && pick) grid->addWidget(meaning, 1, 0, 1, 5);
+            if (compact && pick) grid->addWidget(meaning, 1, 0, 1, 4);
             else grid->addWidget(meaning, 0, 4);
             meaning->setVisible((pick || !compact) && !inlineEditor);
             if (inlineEditor) placeEditor(compact);
@@ -176,27 +210,38 @@ public:
             positioned_ = true;
         }
     }
+    void positionActions(int width)
+    {
+        const auto outer = grid->contentsMargins();
+        const auto inner = inlineEditor->layout()->contentsMargins();
+        int available = width - outer.left() - outer.right() - inner.left() - inner.right();
+        if (width >= 620)
+            for (int i = 0; i < 3; ++i)
+                available -= grid->columnMinimumWidth(i) + grid->horizontalSpacing();
+        int needed = 0;
+        for (int i = 0; i < actions->count(); ++i)
+            needed += actions->itemAt(i)->sizeHint().width() + actions->spacing();
+        actions->setDirection(needed > available ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+    }
     void placeEditor(bool compact)
     {
         grid->removeWidget(inlineEditor);
         resetCaption->setVisible(compact);
         descriptionCaption->setVisible(compact);
-        if (compact) grid->addWidget(inlineEditor, 1, 0, 1, 5);
+        if (compact) grid->addWidget(inlineEditor, 1, 0, 1, 4);
         else grid->addWidget(inlineEditor, 0, 3, 1, 2);
     }
     void paintEvent(QPaintEvent*) override
     {
         QPainter p(this);
         const auto& t = HandbookPalette::current();
-        p.fillRect(rect(), t.paper);
+        p.fillRect(rect(), pick && underMouse() ? t.bar : t.paper);
         if (selected) {
             p.fillRect(rect(), t.fieldSelection);
             p.fillRect(0, 0, 2, height(), t.active);
         }
-        if (!pick) {
-            p.setPen(t.rule);
-            p.drawLine(0, height()-1, width(), height()-1);
-        }
+        p.setPen(t.rule);
+        p.drawLine(0, height()-1, width(), height()-1);
     }
     void mouseReleaseEvent(QMouseEvent* event) override
     {
@@ -205,6 +250,9 @@ public:
         QWidget::mouseReleaseEvent(event);
     }
     QGridLayout* grid;
+    int bitsWidth{}, resetWidth{};
+    QBoxLayout *identity{}, *actions{};
+    QHBoxLayout* tools{};
     FieldPick* pick{};
     QPushButton* edit{};
     QLabel* mark{};
@@ -224,15 +272,16 @@ HandbookFields::HandbookFields(ProjectController& controller, const QString& reg
     : QWidget(parent), controller_(controller), registerId_(registerId), layout_(new QVBoxLayout(this))
 {
     setObjectName(QStringLiteral("handbookFields"));
-    layout_->setContentsMargins(12, 6, 8, 9);
-    layout_->setSpacing(1);
+    layout_->setContentsMargins(0, 0, 0, 0);
+    layout_->setSpacing(0);
     layout_->setAlignment(Qt::AlignTop);
     const auto* workspace = controller_.workspace();
     const auto* reg = workspace ? regmap::findRegister(*workspace, registerId.toStdString()) : nullptr;
     if (!reg) return;
 
     auto* bitLine = new QHBoxLayout;
-    bitLine->setContentsMargins(4, 3, 4, 6);
+    bitLine->setContentsMargins(0, 0, 0, 5);
+    bitLine->setSpacing(5);
     bitLine->addWidget(new QLabel(QString::number(reg->width ? reg->width - 1 : 0), this));
     ruler_ = new BitRuler(*reg, this);
     bitLine->addWidget(ruler_, 1);
@@ -244,7 +293,8 @@ HandbookFields::HandbookFields(ProjectController& controller, const QString& reg
         return;
     }
     heading_ = new Row(this);
-    const QStringList titles{tr("Name"), tr("Bits"), tr("Access"), tr("Reset"), tr("Description")};
+    heading_->setMinimumHeight(28);
+    const QStringList titles{tr("Field"), tr("Bits"), tr("Access"), tr("Reset"), tr("Description")};
     for (int i = 0; i < titles.size(); ++i) {
         auto* title = label(titles[i], heading_);
         title->setObjectName(QStringLiteral("handbookFieldHeading"));
@@ -256,35 +306,38 @@ HandbookFields::HandbookFields(ProjectController& controller, const QString& reg
                          const QString& parentName, int depth) -> void {
         for (const auto& field : fields) {
             auto* row = new Row(this);
+            row->setMinimumHeight(30);
             row->lsb = parentLsb + field.lsb;
             row->msb = parentLsb + field.msb;
             row->id = QString::fromStdString(field.id);
             row->setProperty("fieldId", row->id);
             row->setObjectName(QStringLiteral("handbookFieldRow"));
-            auto* identity = new QHBoxLayout;
+            auto* identity = row->identity = new QBoxLayout(QBoxLayout::LeftToRight);
             identity->setContentsMargins(std::min(depth, 4)*9, 0, 0, 0);
             identity->setSpacing(3);
             row->pick = new FieldPick(row);
             const QString name = QString::fromStdString(field.name);
             const QString path = parentName + QStringLiteral(" / ") + name;
             row->pick->setText(name);
+            row->pick->setMaximumWidth(row->pick->sizeHint().width());
             row->pick->setObjectName(QStringLiteral("handbookFieldPick"));
             row->pick->setProperty("fieldId", row->id);
             row->pick->setToolTip(path);
             row->pick->setAccessibleName(path);
             identity->addWidget(row->pick, 1);
+            auto* tools = row->tools = new QHBoxLayout;
+            tools->setSpacing(3);
             row->mark = new QLabel(row);
             row->mark->setObjectName(QStringLiteral("handbookFieldMark"));
             row->mark->hide();
-            identity->addWidget(row->mark);
-            row->edit = WorkbenchControls::pushButton(tr("Edit"), row);
-            HandbookPalette::button(row->edit, &HandbookPalette::Colors::fieldSelection, &HandbookPalette::Colors::focus);
+            tools->addWidget(row->mark);
+            row->edit = new HandbookPalette::TextButton(tr("Edit"), HandbookPalette::TextButton::Link, row);
             row->edit->setObjectName(QStringLiteral("handbookEdit"));
             row->edit->setAccessibleName(tr("Edit %1").arg(path));
-            row->edit->setFixedWidth(46);
-            row->edit->setFixedHeight(std::max(25, row->edit->fontMetrics().height()+6));
             row->edit->hide();
-            identity->addWidget(row->edit);
+            tools->addWidget(row->edit);
+            tools->addStretch();
+            identity->addLayout(tools);
             row->grid->addLayout(identity, 0, 0);
             auto* bits = label(rangeText(row->msb, row->lsb), row);
             auto* access = label(QString::fromStdString(std::string(regmap::toString(field.softwareAccess))).toUpper(), row);
@@ -295,6 +348,8 @@ HandbookFields::HandbookFields(ProjectController& controller, const QString& reg
                 row->reset->setText(QString::fromStdString(reg->resetValue->slice(row->lsb, field.width()).toHexString()));
             row->reset->setToolTip(row->reset->text());
             row->reset->setWordWrap(true);
+            heading_->bitsWidth = std::max(heading_->bitsWidth, bits->fontMetrics().horizontalAdvance(bits->text()) + 1);
+            heading_->resetWidth = std::max(heading_->resetWidth, row->reset->fontMetrics().horizontalAdvance(row->reset->text()) + 1);
             row->grid->addWidget(bits, 0, 1);
             row->grid->addWidget(access, 0, 2);
             row->grid->addWidget(row->reset, 0, 3);
@@ -310,6 +365,10 @@ HandbookFields::HandbookFields(ProjectController& controller, const QString& reg
     const auto& inspection = controller_.currentInspection();
     const auto location = inspection.constFind(registerId);
     add(add, reg->fields, 0, location == inspection.cend() ? QString::fromStdString(reg->name) : location->path, 0);
+    for (auto* row : rows_) {
+        row->bitsWidth = heading_->bitsWidth;
+        row->resetWidth = heading_->resetWidth;
+    }
     prepareLayoutWidth(width());
 }
 
@@ -319,6 +378,7 @@ void HandbookFields::selectField(const QString& fieldId)
     for (auto* row : rows_) {
         row->selected = row->id == fieldId;
         row->edit->setVisible(row->selected && !editing());
+        if (preparedWidth_ > 0) row->position(preparedWidth_);
         row->update();
     }
     selected_ = rows_.contains(fieldId) ? fieldId : QString{};
@@ -333,6 +393,7 @@ void HandbookFields::setChangeMarks(const QHash<QString, QString>& marks)
         const auto mark = marks.value(row->id);
         row->mark->setText(mark);
         row->mark->setVisible(!mark.isEmpty());
+        if (preparedWidth_ > 0) row->position(preparedWidth_);
     }
 }
 
@@ -423,7 +484,7 @@ void HandbookFields::beginEdit()
     error_->setStyleSheet(QStringLiteral("color:%1").arg(WorkbenchTheme::currentTokens().error.name()));
     error_->hide();
     box->addWidget(error_, 3, 0, 1, 2);
-    auto* actions = new QHBoxLayout;
+    auto* actions = row->actions = new QBoxLayout(QBoxLayout::LeftToRight);
     apply_ = WorkbenchControls::pushButton(tr("Apply"), editor_);
     cancel_ = WorkbenchControls::pushButton(tr("Cancel"), editor_);
     stay_ = WorkbenchControls::pushButton(tr("Keep editing"), editor_);
@@ -444,6 +505,7 @@ void HandbookFields::beginEdit()
     row->edit->hide();
     row->placeEditor(preparedWidth_ < 620);
     editor_->show();
+    row->position(preparedWidth_);
     connect(apply_, &QPushButton::clicked, this, [this] { resolveNavigation(true); });
     connect(cancel_, &QPushButton::clicked, this, [this] { resolveNavigation(false); });
     connect(stay_, &QPushButton::clicked, this, [this] {
@@ -451,7 +513,6 @@ void HandbookFields::beginEdit()
         (reset_->isEnabled() ? static_cast<QWidget*>(reset_) : static_cast<QWidget*>(description_))->setFocus();
     });
     const auto changed = [this] {
-        clearPending();
         error_->hide();
         if (initializeReset_) initializeReset_->setVisible(!reset_->text().trimmed().isEmpty());
     };
@@ -469,6 +530,7 @@ void HandbookFields::clearPending()
     apply_->setText(tr("Apply"));
     cancel_->setText(tr("Cancel"));
     stay_->hide();
+    rows_.value(selected_)->positionActions(preparedWidth_);
 }
 
 void HandbookFields::requestNavigation(std::function<void()> continuation)
@@ -480,6 +542,7 @@ void HandbookFields::requestNavigation(std::function<void()> continuation)
         apply_->setText(tr("Apply && continue"));
         cancel_->setText(tr("Discard && continue"));
         stay_->show();
+        rows_.value(selected_)->positionActions(preparedWidth_);
         apply_->setFocus();
         return;
     }

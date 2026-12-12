@@ -8,6 +8,7 @@
 #include "workbench_theme.hpp"
 #include "ElaComboBox.h"
 
+#include <QApplication>
 #include <QComboBox>
 #include <QEvent>
 #include <QHeaderView>
@@ -17,34 +18,91 @@
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QScrollBar>
+#include <QShortcut>
 #include <QSignalBlocker>
 #include <QStyleOptionComboBox>
 #include <QStyledItemDelegate>
 #include <QTableWidget>
 #include <QTimer>
 #include <algorithm>
+#include <climits>
 #include <limits>
 
 namespace {
+using HandbookPalette::TextButton;
 constexpr int disclosureX = 14;
+constexpr int nameInset = 28;
 
-class RegisterDetail final : public QWidget {
+int wrapping(const QFontMetrics& metrics, const QString& text, int width)
+{
+    if (!text.contains(' ')) return Qt::TextWrapAnywhere;
+    if (!text.contains('\n') && metrics.horizontalAdvance(text) <= width) return Qt::TextWordWrap;
+    const auto bounds = metrics.boundingRect(0, 0, std::max(1, width), INT_MAX, Qt::TextWordWrap, text);
+    return bounds.width() <= width ? Qt::TextWordWrap : Qt::TextWrapAnywhere;
+}
+
+int textHeight(const QFont& font, const QString& text, int width)
+{
+    const QFontMetrics metrics(font);
+    if (!text.contains('\n') && metrics.horizontalAdvance(text) <= width) return metrics.height();
+    return metrics.boundingRect(0, 0, std::max(1, width), INT_MAX, wrapping(metrics, text, width), text).height();
+}
+
+// Keep short diffs and navigation together. Let longer descriptions wrap
+// only after using the available row, instead of QLabel's default line length.
+class DifferenceLabel final : public QLabel {
 public:
-    using QWidget::QWidget;
-protected:
-    void paintEvent(QPaintEvent* event) override
+    using QLabel::QLabel;
+    QSize sizeHint() const override
     {
-        QWidget::paintEvent(event);
-        QPainter painter(this);
-        painter.setPen(QPen(HandbookPalette::current().muted, 1));
-        const int y = 7 + fontMetrics().height() / 2;
-        painter.drawPolyline(QPolygon{{disclosureX, 0}, {disclosureX, y}, {layout()->contentsMargins().left(), y}});
+        int naturalWidth = 0;
+        for (const auto& line : text().split('\n'))
+            naturalWidth = std::max(naturalWidth, fontMetrics().horizontalAdvance(line));
+        return {naturalWidth + 2, heightForWidth(naturalWidth + 2)};
     }
 };
 
 class RegisterRowDelegate final : public QStyledItemDelegate {
 public:
-    using QStyledItemDelegate::QStyledItemDelegate;
+    explicit RegisterRowDelegate(QTableWidget* table) : QStyledItemDelegate(table), table_(table) {}
+
+    static QFont markerFont(const QTableWidget* table)
+    {
+        auto font = table->font();
+        font.setPixelSize(11);
+        return font;
+    }
+
+    static int markerSpace(const QTableWidget* table)
+    {
+        return QFontMetrics(markerFont(table)).horizontalAdvance(QObject::tr("Changed")) + 8;
+    }
+
+    // In the narrow layout the purpose runs across the row below the three
+    // remaining columns. Each cell paints just its slice of that same line.
+    static int purposeHeight(const QTableWidget* table, int row)
+    {
+        if (!table->isColumnHidden(2)) return 0;
+        const auto* purpose = table->item(row, 2);
+        if (!purpose || purpose->text().isEmpty()) return 0;
+        return textHeight(table->font(), purpose->text(), table->viewport()->width() - nameInset - 6) + 5;
+    }
+
+    static int rowHeight(const QTableWidget* table, int row)
+    {
+        int height = 38;
+        for (int col = 0; col < 4; ++col) {
+            if (table->isColumnHidden(col)) continue;
+            const auto* cell = table->item(row, col);
+            if (!cell) continue;
+            int width = table->columnWidth(col) - (col == 0 ? nameInset + 6 : 12);
+            if (col == 0 && cell->data(Qt::UserRole + 2).toBool()) width -= markerSpace(table);
+            const auto font = col == 2 ? table->font() : cell->font().resolve(table->font());
+            height = std::max(height, textHeight(font, cell->text(), width) + 16);
+        }
+        return height + purposeHeight(table, row);
+    }
+
     void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override
     {
         QStyleOptionViewItem item(option);
@@ -56,52 +114,93 @@ public:
         }
         const bool expanded = index.data(Qt::UserRole + 1).toBool();
         painter->save();
-        const bool context = expanded || item.state.testFlag(QStyle::State_Selected) || item.state.testFlag(QStyle::State_MouseOver);
-        painter->fillRect(item.rect, context ? color.registerActive : color.registerBand);
-        painter->setPen(color.rule);
-        painter->drawLine(item.rect.bottomLeft(), item.rect.bottomRight());
-        QRect textRect = item.rect.adjusted(6, 0, -6, 0);
+        const bool hover = item.state.testFlag(QStyle::State_MouseOver);
+        painter->fillRect(item.rect, expanded ? color.tint : hover ? color.bar : color.paper);
+        if (!expanded) {
+            painter->setPen(color.rule);
+            painter->drawLine(item.rect.bottomLeft(), item.rect.bottomRight());
+        } else if (index.column() == 0) {
+            painter->fillRect(item.rect.left(), item.rect.top(), 3, item.rect.height(), color.active);
+        }
+        const int extra = purposeHeight(table_, index.row());
+        if (extra) {
+            painter->setClipRect(item.rect, Qt::IntersectClip);
+            painter->setFont(table_->font());
+            painter->setPen(color.text);
+            const QRect purpose(nameInset, item.rect.bottom() - extra - 2,
+                                table_->viewport()->width() - nameInset - 6, extra);
+            const auto text = index.siblingAtColumn(2).data().toString();
+            const int flags = static_cast<int>(Qt::AlignLeft | Qt::AlignTop)
+                            | wrapping(table_->fontMetrics(), text, purpose.width());
+            painter->drawText(purpose, flags, text);
+        }
+        QRect textRect = item.rect.adjusted(6, 0, -6, -extra);
         if (index.column() == 0) {
-            const auto center = item.rect.topLeft() + QPoint(disclosureX, item.rect.height() / 2);
+            const auto center = item.rect.topLeft() + QPoint(disclosureX, textRect.height() / 2);
             painter->setRenderHint(QPainter::Antialiasing);
-            painter->setPen(QPen(color.text, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            painter->setPen(QPen(color.muted, 1.2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
             const QPolygon chevron = expanded ? QPolygon{{-4,-2}, {0,2}, {4,-2}}
                                               : QPolygon{{-2,-4}, {2,0}, {-2,4}};
             painter->drawPolyline(chevron.translated(center));
 
-            auto typeFont = option.font;
-            typeFont.setWeight(QFont::DemiBold);
-            painter->setFont(typeFont);
-            const QString type = QStringLiteral("REG");
-            const QFontMetrics metrics(typeFont);
-            const QRect badge(center.x() + 12, center.y() - (metrics.height() + 2) / 2,
-                              metrics.horizontalAdvance(type) + 10, metrics.height() + 2);
-            painter->setPen(color.muted);
-            painter->setBrush(color.paper);
-            painter->drawRoundedRect(badge, 2, 2);
-            painter->setPen(color.text);
-            painter->drawText(badge, Qt::AlignCenter, type);
-            textRect.setLeft(badge.right() + 9);
+            textRect.setLeft(item.rect.left() + nameInset);
             if (index.data(Qt::UserRole + 2).toBool()) {
-                const QString changed = QObject::tr("Changed");
-                const int width = metrics.horizontalAdvance(changed);
-                if (textRect.width() > width + 45) {
-                    painter->setPen(color.warm);
-                    painter->drawText(textRect, Qt::AlignRight | Qt::AlignVCenter, changed);
-                    textRect.setRight(textRect.right() - width - 8);
-                }
+                painter->setFont(markerFont(table_));
+                painter->setPen(color.warm);
+                const int width = textRect.width() - markerSpace(table_);
+                const int offset = std::min(width, QFontMetrics(item.font).horizontalAdvance(item.text)) + 8;
+                painter->drawText(textRect.adjusted(offset,0,0,0), Qt::AlignLeft | Qt::AlignVCenter, QObject::tr("Changed"));
+                textRect.setWidth(width);
             }
         }
         painter->setPen(index.column() == 1 || index.column() == 3 ? color.muted : color.text);
         painter->setFont(item.font);
-        painter->drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter,
-                          QFontMetrics(item.font).elidedText(item.text, Qt::ElideRight, textRect.width()));
-        if (item.state.testFlag(QStyle::State_HasFocus)) {
+        const int flags = static_cast<int>(Qt::AlignLeft | Qt::AlignVCenter)
+                        | wrapping(item.fontMetrics, item.text, textRect.width());
+        painter->drawText(textRect, flags, item.text);
+        if (item.state.testFlag(QStyle::State_HasFocus) && item.state.testFlag(QStyle::State_KeyboardFocusChange)) {
             painter->setPen(color.focus);
             painter->setBrush(Qt::NoBrush);
             painter->drawRect(item.rect.adjusted(1, 1, -2, -2));
         }
         painter->restore();
+    }
+private:
+    QTableWidget* table_;
+};
+
+// Keep the closed selector inside the navigation row even when the popup
+// contains very long names. The item text and object IDs stay intact.
+class ScopeChooser final : public ElaComboBox {
+public:
+    explicit ScopeChooser(QWidget* parent) : ElaComboBox(parent)
+    {
+        setFont(qApp->font());
+        setFocusPolicy(Qt::StrongFocus);
+        setFixedHeight(WorkbenchTheme::metrics().compactControlHeight);
+        setMinimumWidth(62);
+        setMaximumWidth(220);
+        WorkbenchControls::installToolTip(this);
+    }
+    QSize sizeHint() const override
+    {
+        return {std::clamp(fontMetrics().horizontalAdvance(currentText()) + 56, 62, 220), height()};
+    }
+protected:
+    void initStyleOption(QStyleOptionComboBox* option) const override
+    {
+        ElaComboBox::initStyleOption(option);
+        option->currentText = fontMetrics().elidedText(option->currentText, Qt::ElideMiddle,
+                                                       std::max(1, width() - 48));
+    }
+    void paintEvent(QPaintEvent* event) override
+    {
+        ElaComboBox::paintEvent(event);
+        if (hasFocus() && testAttribute(Qt::WA_KeyboardFocusChange)) {
+            QPainter painter(this);
+            painter.setPen(HandbookPalette::current().focus);
+            painter.drawRoundedRect(rect().adjusted(1, 1, -2, -2), 4, 4);
+        }
     }
 };
 
@@ -131,6 +230,20 @@ public:
     }
     QSize minimumSizeHint() const override { return sizeHint(); }
 protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        const auto& t = HandbookPalette::current();
+        QPainter p(this);
+        p.setPen(t.warm);
+        if (underMouse() || (hasFocus() && testAttribute(Qt::WA_KeyboardFocusChange)))
+            p.drawRect(rect().adjusted(0,0,-1,-1));
+        const QString number = QStringLiteral("%1 / %2").arg(currentIndex()+1).arg(count());
+        p.drawText(rect().adjusted(0, 0, -12, 0), Qt::AlignCenter, number);
+        const QPoint arrow((width() + fontMetrics().horizontalAdvance(number)) / 2 + 3, height() / 2);
+        p.setBrush(t.warm);
+        p.setPen(Qt::NoPen);
+        p.drawPolygon(QPolygon{{-3,-2},{3,-2},{0,2}}.translated(arrow));
+    }
     void initStyleOption(QStyleOptionComboBox* option) const override
     {
         ElaComboBox::initStyleOption(option);
@@ -181,55 +294,43 @@ RegisterHandbook::RegisterHandbook(ProjectController* controller, QWidget* paren
     setObjectName(QStringLiteral("registerHandbook"));
     setAttribute(Qt::WA_StyledBackground);
     setMinimumWidth(0);
-    body_->setContentsMargins(10, 6, 10, 6);
-    body_->setSpacing(5);
-    auto* heading = new QHBoxLayout;
-    title_ = plainLabel(this);
-    title_->setObjectName(QStringLiteral("handbookProject"));
-    QFont headingFont = title_->font();
-    headingFont.setBold(true);
-    headingFont.setPointSizeF(headingFont.pointSizeF() + 1);
-    title_->setFont(headingFont);
-    title_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    heading->addWidget(title_, 1);
-    changes_ = WorkbenchControls::pushButton({}, this);
-    HandbookPalette::button(changes_, &HandbookPalette::Colors::paper, &HandbookPalette::Colors::warm);
+    body_->setContentsMargins(12, 0, 12, 0);
+    body_->setSpacing(0);
+    changes_ = new TextButton({}, TextButton::Changes, this);
     changes_->setObjectName(QStringLiteral("handbookChanges"));
-    heading->addWidget(changes_);
-    body_->addLayout(heading);
-
-    auto* scope = new QHBoxLayout;
-    pages_ = WorkbenchControls::comboBox(this);
-    blocks_ = WorkbenchControls::comboBox(this);
+    scope_ = new QWidget(this);
+    scopeLayout_ = new QBoxLayout(QBoxLayout::LeftToRight, scope_);
+    scopeLayout_->setContentsMargins(0,3,0,3);
+    selectors_ = new QHBoxLayout;
+    scopeLayout_->addLayout(selectors_);
+    scope_->setMinimumHeight(42);
+    scope_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
+    pages_ = new ScopeChooser(this);
+    blocks_ = new ScopeChooser(this);
     pages_->setObjectName(QStringLiteral("handbookPage"));
     blocks_->setObjectName(QStringLiteral("handbookBlock"));
     pages_->setAccessibleName(tr("Page"));
     blocks_->setAccessibleName(tr("Block"));
-    for (auto* box : {pages_, blocks_}) {
-        box->setSizeAdjustPolicy(QComboBox::AdjustToContents);
-        box->setMinimumWidth(62);
-        box->setMaximumWidth(220);
-    }
-    scope->addWidget(new QLabel(tr("Page"), this));
-    scope->addWidget(pages_);
-    scope->addSpacing(4);
-    scope->addWidget(new QLabel(tr("Block"), this));
+    selectors_->addWidget(new QLabel(tr("Page"), this));
+    selectors_->addWidget(pages_);
+    selectors_->addSpacing(10);
+    selectors_->addWidget(new QLabel(tr("Block"), this));
     blockStrip_ = new QWidget(this);
     blockButtons_ = new QHBoxLayout(blockStrip_);
     blockButtons_->setContentsMargins(0, 0, 0, 0);
     blockButtons_->setSpacing(3);
-    scope->addWidget(blockStrip_);
-    scope->addWidget(blocks_);
-    scope->addStretch();
-    base_ = WorkbenchControls::pushButton({}, this);
-    HandbookPalette::button(base_);
+    selectors_->addWidget(blockStrip_);
+    selectors_->addWidget(blocks_);
+    scopeLayout_->setAlignment(selectors_, Qt::AlignLeft);
+    base_ = new TextButton({}, TextButton::Disclosure, this);
     base_->setObjectName(QStringLiteral("handbookBlockBase"));
     base_->setCheckable(true);
-    scope->addWidget(base_);
-    body_->addLayout(scope);
+    scopeLayout_->addWidget(base_, 0, Qt::AlignLeft);
+    scopeLayout_->addStretch();
+    body_->addWidget(scope_);
     sources_ = plainLabel(this);
     sources_->setObjectName(QStringLiteral("handbookAddressSources"));
-    sources_->setAlignment(Qt::AlignRight);
+    sources_->setContentsMargins(0,0,0,6);
     sources_->setWordWrap(true);
     body_->addWidget(sources_);
     reviewHost_ = new QWidget(this);
@@ -244,12 +345,15 @@ RegisterHandbook::RegisterHandbook(ProjectController* controller, QWidget* paren
     table_->setColumnCount(4);
     table_->setHorizontalHeaderLabels({tr("Register"), tr("Offset"), tr("Purpose"), tr("Access")});
     table_->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    table_->horizontalHeader()->setHighlightSections(false);
+    table_->horizontalHeader()->setFixedHeight(31);
     table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);
     table_->horizontalHeader()->setStretchLastSection(false);
     table_->horizontalHeader()->setMinimumSectionSize(38);
     table_->verticalHeader()->hide();
     table_->setSelectionMode(QAbstractItemView::SingleSelection);
     table_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table_->setMouseTracking(true);
     table_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     table_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     table_->setShowGrid(false);
@@ -257,8 +361,30 @@ RegisterHandbook::RegisterHandbook(ProjectController* controller, QWidget* paren
     table_->setFrameShape(QFrame::NoFrame);
     table_->setAlternatingRowColors(false);
     body_->addWidget(table_, 1);
-    empty_ = plainLabel(this);
-    body_->insertWidget(body_->indexOf(table_), empty_);
+    emptyActions_ = new QWidget(this);
+    auto* actions = new QHBoxLayout(emptyActions_);
+    actions->setContentsMargins(0, 18, 0, 18);
+    actions->setSpacing(14);
+    empty_ = plainLabel(emptyActions_);
+    open_ = new TextButton(tr("Open project…"), TextButton::Link, emptyActions_);
+    open_->setObjectName(QStringLiteral("handbookOpen"));
+    first_ = new TextButton({}, TextButton::Link, emptyActions_);
+    first_->setObjectName(QStringLiteral("handbookCreate"));
+    actions->addWidget(empty_);
+    actions->addWidget(open_);
+    actions->addWidget(first_);
+    actions->addStretch();
+    body_->insertWidget(body_->indexOf(table_), emptyActions_);
+    connect(open_, &QPushButton::clicked, this, &RegisterHandbook::openRequested);
+    auto* insert = new QShortcut(QKeySequence(Qt::Key_Insert), emptyActions_);
+    insert->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(insert, &QShortcut::activated, this, [this] {
+        if (pages_->count() == 0) emit firstRegisterRequested();
+    });
+    connect(first_, &QPushButton::clicked, this, [this] {
+        if (pages_->count() == 0) emit firstRegisterRequested();
+        else emit workbenchRequested();
+    });
 
     connect(pages_, &QComboBox::activated, this, [this](int index) {
         const QString page = pages_->itemData(index).toString();
@@ -333,14 +459,16 @@ void RegisterHandbook::updatePaper()
     const auto& t = HandbookPalette::current();
     setStyleSheet(QStringLiteral(
         "QWidget#registerHandbook,QWidget#handbookRegisterDetail {background-color:%1;}"
-        "QWidget#handbookFieldGroup {background:%1; border:1px solid %5; border-left:2px solid %4;}"
+        "QWidget#handbookRegisterDetail {border-bottom:1px solid %5;border-left:1px solid %5;}"
+        "QWidget#handbookFieldGroup {background:%1;}"
         "QTableWidget#handbookRegisterList {background:%1; color:%2; border:0;}"
         "QTableWidget#handbookRegisterList QHeaderView::section {background:%3; color:%4;"
-        "border:0; border-bottom:1px solid %5; padding:4px 6px; font-weight:500;}"
+        "border:0; border-top:1px solid %5; border-bottom:1px solid %5; padding:4px 6px; font-size:12px; font-weight:400;}"
+        "QTableWidget#handbookRegisterList QHeaderView::section:first {padding-left:28px;}"
         "QLabel {color:%2; background:transparent;}"
-        "QLabel#handbookFieldHeading,QLabel#handbookAddressSources,QLabel#handbookRegisterAddress {color:%4;}"
+        "QLabel#handbookFieldHeading,QLabel#handbookAddressSources,QLabel#handbookRegisterAddress {color:%4;font-size:12px;}"
         "QWidget#handbookReview {background:%6;border:0;border-left:2px solid %7;}"
-        "QLabel#handbookBaseline,QLabel#handbookFieldMark {color:%7;}"
+        "QLabel#handbookFieldMark {color:%7;font-size:11px;}"
         "QPlainTextEdit#handbookDescription {background:%1; color:%2; border:1px solid %5; padding:3px;}"
         "QPlainTextEdit#handbookDescription:focus {border:1px solid %8;}")
         .arg(t.paper.name(), t.text.name(), t.bar.name(), t.muted.name(),
@@ -513,12 +641,11 @@ void RegisterHandbook::render()
         const QString id = str(b.id);
         blocks_->addItem(str(b.name), id);
         if (page->blocks.size() > 6) continue;
-        auto* button = WorkbenchControls::pushButton(str(b.name), blockStrip_);
+        auto* button = new TextButton(str(b.name), TextButton::Tab, blockStrip_);
         button->setObjectName(QStringLiteral("handbookBlockButton"));
         button->setProperty("blockId", id);
         button->setCheckable(true);
         button->setChecked(id == blockId());
-        HandbookPalette::button(button, id == blockId() ? &HandbookPalette::Colors::bar : &HandbookPalette::Colors::paper);
         button->setToolTip(str(b.description));
         blockButtons_->addWidget(button);
         connect(button, &QPushButton::clicked, this, [this, id, button] {
@@ -532,26 +659,38 @@ void RegisterHandbook::render()
         });
     }
     blocks_->setCurrentIndex(blocks_->findData(blockId()));
+    for (auto* combo : {pages_, blocks_}) {
+        combo->setToolTip(combo->currentText());
+        combo->updateGeometry();
+        for (int i = 0; i < combo->count(); ++i)
+            combo->setItemData(i, combo->itemText(i), Qt::ToolTipRole);
+    }
     pages_->setEnabled(page);
     blocks_->setEnabled(block);
     base_->setVisible(block);
     base_->setChecked(pos.addressExpanded);
     if (block) {
-        base_->setText(tr("Block base  %1  ▾").arg(address(page->baseAddress, block->baseAddress)));
+        base_->setText(tr("Block base  %1").arg(address(page->baseAddress, block->baseAddress)));
         sources_->setText(tr("Page base  %1     Block offset  %2").arg(hex(page->baseAddress,8), hex(block->baseAddress,4)));
         sources_->setToolTip(str(block->description));
     }
     sources_->setVisible(block && pos.addressExpanded);
-    title_->setText(ws ? str(ws->name) : tr("Register handbook"));
     const auto& changes = controller_->handbookChanges();
     changes_->setText(changes.size() == 1 ? tr("1 change") : tr("%1 changes").arg(changes.size()));
     changes_->setEnabled(!changes.empty());
+    changes_->setProperty("reviewing", beforeReview_.has_value());
+    changes_->update();
     changes_->setToolTip(controller_->handbookBaselineLabel());
-    const QString empty = !ws ? tr("Open or create a project") : !page ? tr("No pages") :
-                          !block ? tr("No blocks on this page") : block->registers.empty() ? tr("No registers in this block") : QString{};
-    empty_->setText(empty);
-    empty_->setVisible(!empty.isEmpty());
+    scope_->setVisible(page);
+    emptyActions_->setVisible(!block || block->registers.empty());
+    empty_->setVisible(page);
+    empty_->setText(block ? tr("No registers in this block") : tr("No blocks on this page"));
+    open_->setVisible(!page);
+    first_->setVisible(ws);
+    first_->setText(page ? tr("Open Workbench") : tr("Add first register"));
+    setFocusProxy(page ? static_cast<QWidget*>(table_) : open_);
 
+    reviewLayout_ = nullptr;
     clearButtons(reviewHost_->layout());
     reviewHost_->hide();
     const auto anchor = std::ranges::find(changes, reviewId_, &HandbookChange::objectId);
@@ -574,9 +713,9 @@ void RegisterHandbook::render()
     table_->setRowCount(0);
     table_->setRowCount(count + int(reg != nullptr));
     auto registerFont = WorkbenchTheme::monospaceFont();
-    registerFont.setPointSizeF(registerFont.pointSizeF() + 2);
+    registerFont.setPixelSize(14);
     registerFont.setWeight(QFont::Bold);
-    const int registerHeight = std::max(42, QFontMetrics(registerFont).height() + 18);
+    measuredWidth_ = -1;
     int row = 0;
     for (std::size_t index = 0; block && index < block->registers.size(); ++index) {
         const auto& r = block->registers[index];
@@ -604,45 +743,35 @@ void RegisterHandbook::render()
             cell->setData(Qt::UserRole + 1, open);
             table_->setItem(row, col, cell);
         }
-        table_->setRowHeight(row, registerHeight);
         ++row;
         if (!open) continue;
         detailRow_ = row++;
         table_->setSpan(detailRow_, 0, 1, 4);
-        detail_ = new RegisterDetail(table_);
+        detail_ = new QWidget(table_);
         detail_->setObjectName(QStringLiteral("handbookRegisterDetail"));
         detail_->setAttribute(Qt::WA_StyledBackground);
         const QString groupName = tr("Fields of %1").arg(name);
         detail_->setAccessibleName(groupName);
         auto* detailLayout = new QVBoxLayout(detail_);
-        detailLayout->setContentsMargins(52, 0, 8, 9);
+        detailLayout->setSizeConstraint(QLayout::SetNoConstraint);
         auto* group = new QWidget(detail_);
         group->setObjectName(QStringLiteral("handbookFieldGroup"));
         group->setAccessibleName(groupName);
         group->setAttribute(Qt::WA_StyledBackground);
         detailLayout->addWidget(group);
         auto* box = new QVBoxLayout(group);
-        box->setContentsMargins(13, 7, 10, 5);
-        box->setSpacing(4);
+        box->setContentsMargins(0, 0, 0, 0);
+        box->setSpacing(6);
         box->setAlignment(Qt::AlignTop);
-        auto* heading = new QHBoxLayout;
-        heading->setSpacing(12);
-        auto* fieldsTitle = plainLabel(group);
-        fieldsTitle->setObjectName(QStringLiteral("handbookFieldsTitle"));
-        fieldsTitle->setText(tr("Fields"));
-        auto titleFont = fieldsTitle->font();
-        titleFont.setWeight(QFont::Bold);
-        fieldsTitle->setFont(titleFont);
-        heading->addWidget(fieldsTitle);
         auto* valuesLabel = plainLabel(group);
         valuesLabel->setObjectName(QStringLiteral("handbookRegisterAddress"));
         valuesLabel->setWordWrap(true);
-        valuesLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        const auto reset = r.resetValue ? str(r.resetValue->toHexString()) : QStringLiteral("—");
-        valuesLabel->setText(tr("Address  %1       Reset  %2").arg(address(page->baseAddress, block->baseAddress, r.offset), reset));
+        QString reset = r.resetValue ? str(r.resetValue->toHexString()) : QStringLiteral("—");
+        if (r.resetValue && r.width <= 32 && reset.startsWith("0x"))
+            reset = "0x" + reset.mid(2).rightJustified((r.width + 3) / 4, '0');
+        valuesLabel->setText(tr("Address %1    Reset %2").arg(address(page->baseAddress, block->baseAddress, r.offset), reset));
         valuesLabel->setFont(WorkbenchTheme::monospaceFont());
-        heading->addWidget(valuesLabel, 1);
-        box->addLayout(heading);
+        box->addWidget(valuesLabel);
         fields_ = new HandbookFields(*controller_, id, group);
         box->addWidget(fields_);
         fields_->selectField(pos.field);
@@ -691,23 +820,25 @@ void RegisterHandbook::renderReview(QWidget* bar, std::size_t index)
 {
     const auto& changes = controller_->handbookChanges();
     const auto& change = changes.at(index);
-    auto* box = new QGridLayout(bar);
-    box->setContentsMargins(8, 5, 8, 6);
+    auto* box = new QBoxLayout(QBoxLayout::LeftToRight, bar);
+    reviewLayout_ = box;
+    box->setContentsMargins(8, 4, 8, 4);
     box->setSpacing(4);
     bar->setAttribute(Qt::WA_StyledBackground);
-    auto* delta = plainLabel(bar);
+    auto* delta = new DifferenceLabel(bar);
+    delta->setTextFormat(Qt::PlainText);
     delta->setObjectName(QStringLiteral("handbookDifference"));
     delta->setWordWrap(true);
     delta->setTextInteractionFlags(Qt::TextSelectableByMouse);
     delta->setText(change.differences.join('\n'));
-    delta->setToolTip(change.path);
-    box->addWidget(delta,0,0);
-    box->setColumnStretch(0,1);
+    delta->setToolTip(change.path + '\n' + controller_->handbookBaselineLabel());
+    delta->setMinimumWidth(1);
+    box->addWidget(delta);
 
     auto* controls = new QHBoxLayout;
+    controls->setSpacing(2);
     const auto addAction = [&](const QString& text, const QString& name, const QString& accessible){
-        auto* button = WorkbenchControls::pushButton(text, bar);
-        HandbookPalette::button(button, &HandbookPalette::Colors::warmBackground, &HandbookPalette::Colors::warm);
+        auto* button = new TextButton(text, name == "handbookDone" ? TextButton::Done : TextButton::Review, bar);
         button->setObjectName(name);
         button->setAccessibleName(accessible);
         button->setToolTip(accessible);
@@ -716,6 +847,7 @@ void RegisterHandbook::renderReview(QWidget* bar, std::size_t index)
     };
     auto* prev = addAction(QStringLiteral("‹"), QStringLiteral("handbookPrevious"), tr("Previous change"));
     auto* picker = new ReviewChooser(bar);
+    picker->setFixedHeight(std::max(28, picker->fontMetrics().height() + 6));
     picker->setObjectName(QStringLiteral("handbookChangePicker"));
     picker->setAccessibleName(tr("Jump to a change"));
     picker->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
@@ -745,14 +877,9 @@ void RegisterHandbook::renderReview(QWidget* bar, std::size_t index)
         requestNavigation([this,key] { selectReview(key,QStringLiteral("handbookChangePicker")); });
     });
     connect(done, &QPushButton::clicked, this, [this] { requestNavigation([this]{ finishReview(); }); });
-    box->addLayout(controls,0,1,2,1);
-    auto* baseline = plainLabel(bar);
-    baseline->setObjectName(QStringLiteral("handbookBaseline"));
-    const QString full = controller_->handbookBaselineLabel();
-    const auto split = full.lastIndexOf(QStringLiteral(" · "));
-    baseline->setText(tr("Compared with %1").arg(split >= 0 ? full.left(split + 3 + 19) : full));
-    baseline->setToolTip(full);
-    box->addWidget(baseline,1,0);
+    controls->addStretch();
+    box->addLayout(controls);
+    box->addStretch();
 }
 
 void RegisterHandbook::focusInReview(const QString& focus)
@@ -768,9 +895,10 @@ void RegisterHandbook::focusInReview(const QString& focus)
         const auto region = table_->visualRect(table_->model()->index(detailRow_,0));
         const int offset = bar->mapTo(detail_, QPoint{}).y();
         const int top = region.top() + offset;
-        const int bottom = top + bar->sizeHint().height();
+        const int barHeight = std::max(bar->height(), bar->heightForWidth(bar->width()));
+        const int bottom = top + barHeight;
         auto* scrollbar = table_->verticalScrollBar();
-        if (offset + bar->sizeHint().height() + table_->rowHeight(detailRow_-1) < table_->viewport()->height())
+        if (offset + barHeight + table_->rowHeight(detailRow_-1) < table_->viewport()->height())
             table_->scrollToItem(table_->item(detailRow_-1,0),QAbstractItemView::PositionAtTop);
         else if (bottom > table_->viewport()->height()) scrollbar->setValue(scrollbar->value() + bottom - table_->viewport()->height() + 6);
         else if (top < 0) scrollbar->setValue(scrollbar->value() + top - 4);
@@ -781,17 +909,43 @@ void RegisterHandbook::resizeContent()
 {
     const int width = table_->viewport()->width();
     const bool strip = this->width() > 560 && blocks_->count() > 0 && blocks_->count() <= 6 &&
-        this->width() >= blockStrip_->sizeHint().width() + pages_->sizeHint().width() + base_->sizeHint().width() + 145;
+        width >= blockStrip_->sizeHint().width() + pages_->sizeHint().width() + base_->sizeHint().width() + 160;
     blockStrip_->setVisible(strip);
     blocks_->setVisible(!strip);
+    selectors_->setSpacing(width < 410 ? 5 : 8);
+    const bool stack = selectors_->sizeHint().width() + base_->sizeHint().width() + 18 > width;
+    scopeLayout_->setDirection(stack ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+    scopeLayout_->setSpacing(stack ? 3 : 18);
+    scope_->setFixedHeight(stack ? scopeLayout_->sizeHint().height() : std::max(42, scopeLayout_->sizeHint().height()));
+    if (!base_->isHidden()) {
+        const int inset = stack ? 14 : selectors_->sizeHint().width() + 32;
+        sources_->setContentsMargins(std::clamp(inset, 0, std::max(0, width - 320)), 0, 0, 6);
+    }
     const bool compact = width < 490;
-    auto* header = table_->horizontalHeader();
-    table_->setColumnHidden(2, compact);
-    header->setSectionResizeMode(0,compact ? QHeaderView::Stretch : QHeaderView::Fixed);
-    header->setSectionResizeMode(2,compact ? QHeaderView::Fixed : QHeaderView::Stretch);
-    if (!compact) table_->setColumnWidth(0,std::clamp(width/3,130,340));
-    table_->setColumnWidth(1,80);
-    table_->setColumnWidth(3,64);
+    if (width > 0 && measuredWidth_ != width) {
+        measuredWidth_ = width;
+        const int offset = compact ? 63 : std::max(72, (width - 60) * 11 / 100 + 8);
+        const int access = compact ? 58 : 66;
+        const int name = compact ? width - offset - access : std::max(160, (width - 60) * 27 / 100 + 4);
+        table_->setColumnHidden(2, compact);
+        table_->setColumnWidth(0, name);
+        table_->setColumnWidth(1, offset);
+        if (!compact) table_->setColumnWidth(2, width - offset - access - name);
+        table_->setColumnWidth(3, access);
+        for (int row = 0; row < table_->rowCount(); ++row) {
+            if (row == detailRow_) continue;
+            const int height = RegisterRowDelegate::rowHeight(table_, row);
+            if (table_->rowHeight(row) != height) table_->setRowHeight(row, height);
+        }
+    }
+    if (detail_)
+        detail_->layout()->setContentsMargins(compact ? 8 : nameInset, 11, compact ? 3 : 10, 10);
+    if (reviewLayout_) {
+        const int need = reviewLayout_->itemAt(0)->widget()->sizeHint().width()
+                       + reviewLayout_->itemAt(1)->sizeHint().width() + 20;
+        const int available = reviewHost_->isHidden() ? width - (compact ? 12 : 39) : width;
+        reviewLayout_->setDirection(need > available ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+    }
     resizeDetail();
 }
 
@@ -829,5 +983,7 @@ bool RegisterHandbook::eventFilter(QObject* watched, QEvent* event)
 void RegisterHandbook::resizeEvent(QResizeEvent* event)
 {
     QWidget::resizeEvent(event);
+    const int margin = HandbookPalette::gutter(event->size().width());
+    body_->setContentsMargins(margin, 0, margin, 0);
     resizeContent();
 }
