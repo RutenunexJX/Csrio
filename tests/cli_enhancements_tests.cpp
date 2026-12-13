@@ -5,8 +5,10 @@
 #include "regmap/core/three_way_merge.hpp"
 #include "regmap/core/workspace_store.hpp"
 #include "regmap/core/document_layout.hpp"
+#include <QCryptographicHash>
 #include <QDirIterator>
 #include <algorithm>
+#include <limits>
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonArray>
@@ -95,6 +97,22 @@ private slots:
     void findsScopedReferencesAndKeepsTextAdvisory();
     void resolvesQualifiedReferencesAfterSentences();
     void distinguishesDuplicateKeysAndOverlappingRegisters();
+    void refusesAmbiguousGenerationAndMultipleDocuments();
+    void rejectsWhitespaceIdsBeforeWriting();
+    void rejectsInconsistentReservedRegisters();
+    void checksPartiallyRenamedQualifiedPaths();
+    void checksMovedAndRenamedReferences();
+    void reordersFromWorkbookOrder();
+    void movesOnlyAffectedPhysicalSlots();
+    void autoPlacementKeepsDocumentOrder();
+    void unchangedAutomaticBlockAndFieldKeepSiblingOrder();
+    void comparesSignedLimitsNumerically();
+    void diffsDerivedFieldResets();
+    void filtersTypeChangesByEitherKind();
+    void preflightsStaticShapes();
+    void evaluatesPublicFieldProperties();
+    void allocatesAroundReservedAndFinalSlots();
+    void emptyBlocksDoNotReserveAddresses();
     void reportsContentAndPermissionOperations();
     void previewsRenameAndReferenceFixTogether();
     void deletesWithExplicitReferenceFixWithoutMovingOtherObjects();
@@ -129,6 +147,213 @@ void CliEnhancementsTests::findsScopedReferencesAndKeepsTextAdvisory()
         const auto item = value.toObject();
         return item.value("object_id") == "page-c" && item.value("ambiguous").toBool() && item.value("candidate_ids").toArray().size() == 2;
     }));
+}
+
+void CliEnhancementsTests::rejectsInconsistentReservedRegisters()
+{
+    Fixture f;
+    QCOMPARE(f.apply({set("status-a","reset","0x4")}).code, 0);
+    const auto project = read(f.path);
+    const auto book = read(f.xlsx);
+    QVERIFY(!book.isEmpty());
+    const auto type = set("status-a","type","reserved");
+    for (const auto& ops : {QJsonArray{type}, QJsonArray{type,set("status-a","reserved",true)}}) {
+        const auto rejected = f.apply(ops);
+        QVERIFY(rejected.code != 0);
+        QVERIFY(rejected.bytes.contains("RM3050"));
+        QCOMPARE(read(f.path),project);
+        QCOMPARE(read(f.xlsx),book);
+    }
+    const auto accepted = f.apply({type, set("status-a","reserved",true),
+        set("status-a","access","none"), set("status-a","reset","0x0")});
+    QVERIFY2(accepted.code == 0, accepted.bytes.constData());
+    QCOMPARE(call({"validate",f.path}).code,0);
+    QVERIFY(f.get("status-a").value("reserved").toBool());
+    auto yaml = read(f.path);
+    QVERIFY(yaml.contains("reserved: true"));
+    yaml.replace("reserved: true", "reserved: false");
+    QVERIFY(write(f.path,yaml));
+    QVERIFY(call({"validate", f.path}).bytes.contains("RM3050"));
+}
+
+void CliEnhancementsTests::rejectsWhitespaceIdsBeforeWriting()
+{
+    QTemporaryDir project;
+    const auto path = project.filePath("init.regmap.yaml");
+    for (const auto& id : {QString("my work"), QStringLiteral("my\u00a0work"), QString("bad\tid")}) {
+        QVERIFY(call({"init", path, "--workspace-id", id}).code != 0);
+        QVERIFY(!QFileInfo::exists(path));
+        QVERIFY(!QFileInfo::exists(project.filePath("generated")));
+    }
+    QCOMPARE(call({"init", path, "--workspace-id", "my-work", "--no-generate"}).code, 0);
+    QCOMPARE(call({"validate", path}).code, 0);
+    Fixture f;
+    const auto original = read(f.path);
+    for (const auto& operation : {QJsonObject{{"op","add"},{"kind","register"},{"parent_id","block-a"},
+            {"id","bad id"},{"value",QJsonObject{{"name","ADD"},{"offset","auto"}}}},
+            QJsonObject{{"op","copy"},{"id","status-a"},{"new_id","bad id"},{"parent_id","block-a"},
+            {"value",QJsonObject{{"name","COPY"},{"offset","auto"}}}}}) {
+        const auto rejected = f.apply({operation}, {"--defer-generation"});
+        QVERIFY(rejected.code != 0);
+        QVERIFY(rejected.bytes.contains("whitespace"));
+        QCOMPARE(read(f.path), original);
+        auto valid = operation;
+        valid[valid.contains("new_id") ? "new_id" : "id"] = "valid-id";
+        QCOMPARE(f.apply({valid}, {"--dry-run", "--defer-generation"}).code, 0);
+    }
+}
+
+void CliEnhancementsTests::checksPartiallyRenamedQualifiedPaths()
+{
+    for (const auto& separator : {QString("."), QString(" / ")}) {
+        Fixture f;
+        const auto prefix = "Page_a" + separator;
+        QCOMPARE(f.apply({set("status-a","description",prefix + "Common" + separator + "VERSION"),
+                          set("status-b","description","Page_b.Common.VERSION")}, {"--defer-generation"}).code, 0);
+        const QJsonArray partial{set("block-a","name","NewBlock"), set("version-a","name","REVISION"),
+            set("status-a","description",prefix + "NewBlock" + separator + "VERSION")};
+        for (const auto& options : {QStringList{"--dry-run","--defer-generation"}, QStringList{"--defer-generation"}}) {
+            const auto reply = f.apply(partial,options);
+            QCOMPARE(reply.code, 0);
+            const auto checks = reply.result().value("reference_checks").toArray();
+            QVERIFY(std::ranges::any_of(checks, [](const auto& value) {
+                auto finding = value.toObject();
+                return finding.value("target_id") == "version-a" && finding.value("object_id") == "status-a" &&
+                       finding.value("status") == "remaining";
+            }));
+            QVERIFY(!std::ranges::any_of(checks, [](const auto& value) {
+                return value.toObject().value("object_id") == "status-b";
+            }));
+        }
+    }
+}
+
+void CliEnhancementsTests::checksMovedAndRenamedReferences()
+{
+    for (const auto& reference : {QString("Common.VERSION"), QString("NewBlock.VERSION"), QString("NewBlock.NEW")}) {
+        Fixture f;
+        const QJsonObject add{{"op","add"},{"kind","block"},{"id","other"},{"parent_id","page-a"},
+            {"value",QJsonObject{{"name","NewBlock"},{"base","0x100"},{"size","0x100"}}}};
+        const auto initial = f.apply({add,set("version-a","fixed",false),
+            set("status-a","description","Read Page_a.Common.VERSION")}, {"--defer-generation"});
+        QVERIFY2(initial.code == 0, initial.bytes.constData());
+        const QJsonArray patch{QJsonObject{{"op","move"},{"id","version-a"},{"parent_id","other"}},
+            set("version-a","name","NEW"), set("status-a","description","Read Page_a." + reference)};
+        for (const auto& options : {QStringList{"--dry-run","--defer-generation"}, QStringList{"--defer-generation"}}) {
+            const auto result = f.apply(patch,options);
+            QVERIFY2(result.code == 0, result.bytes.constData());
+            const auto checks = result.result().value("reference_checks").toArray();
+            const auto unresolved = std::ranges::count_if(checks, [](const auto& value) {
+                const auto item = value.toObject();
+                return item.value("target_id") == "version-a" && item.value("object_id") == "status-a" &&
+                       item.value("status") == "remaining";
+            });
+            QCOMPARE(unresolved, reference.endsWith(".NEW") ? 0 : 1);
+        }
+    }
+}
+
+void CliEnhancementsTests::emptyBlocksDoNotReserveAddresses()
+{
+    for (int base : {0, 0x4000}) {
+        for (int size : {4, 65536}) {
+            for (const auto* placement : {"auto", "0"}) {
+                Fixture f;
+                const auto yaml = QStringLiteral(
+                    "schema_version: 2\nworkspace:\n  id: w\n  name: Test\n  address_spaces:\n"
+                    "    - id: p\n      name: Main\n      base: 0\n      address_width: 16\n      blocks:\n"
+                    "        - {id: a, name: Future, base: %1, registers: []}\n"
+                    "generation:\n  output_directory: out\n  targets:\n    - {kind: xlsx, path: map.xlsx}\n").arg(base);
+                QVERIFY(write(f.path, yaml.toUtf8()));
+                const auto reply = f.apply({
+                    QJsonObject{{"op","add"},{"kind","block"},{"parent_id","p"},{"id","used"},
+                        {"value",QJsonObject{{"name","Used"},{"base",placement},{"size",size}}}},
+                    QJsonObject{{"op","add"},{"kind","register"},{"parent_id","used"},{"id","reg"},
+                        {"value",QJsonObject{{"name","REG"},{"offset","auto"},{"width",32}}}}
+                }, {"--defer-generation"});
+                QVERIFY2(reply.code == 0,reply.bytes.constData());
+                QCOMPARE(f.get("used").value("absolute_base").toString(),QString("0x0"));
+                QCOMPARE(f.get("reg").value("offset").toString(),QString("0x0"));
+            }
+        }
+    }
+}
+
+void CliEnhancementsTests::allocatesAroundReservedAndFinalSlots()
+{
+    for (const auto& offset : {QString("0x0"), QString("0xFFFFFFFFFFFFFFF8"), QString("0xFFFFFFFFFFFFFFFC")}) {
+        Fixture f;
+        const bool reserved = offset == "0x0";
+        const auto yaml = QStringLiteral(
+            "schema_version: 2\nworkspace:\n  id: w\n  name: Test\n  address_spaces:\n"
+            "    - id: p\n      name: Main\n      base: 0\n      address_width: 64\n      blocks:\n"
+            "        - id: a\n          name: A\n          base: 0\n          registers:\n"
+            "            - {id: reg, name: REG, offset: %1, width: 32, access: rw, fields: []}\n%2"
+            "generation:\n  output_directory: out\n  targets:\n    - {kind: xlsx, path: map.xlsx}\n")
+            .arg(offset, reserved ? QStringLiteral(
+                "        - id: b\n          name: B\n          base: 4\n          size: 16\n          registers:\n"
+                "            - {id: end, name: END, offset: 8, width: 32, access: rw, fields: []}\n") : QString{});
+        QVERIFY(write(f.path, yaml.toUtf8()));
+        const auto validate = call({"validate",f.path});
+        QVERIFY2(validate.code == 0,validate.bytes.constData());
+        const auto add = [](QString value) {
+            return QJsonObject{{"op","add"},{"kind","register"},{"id","newreg"},{"parent_id","a"},
+                {"value",QJsonObject{{"name","EXTRA"},{"offset",value}}}};
+        };
+        if (reserved) {
+            const auto blocked = f.apply({add("0x4")},{"--dry-run","--defer-generation"});
+            QVERIFY(blocked.code != 0);
+            QVERIFY(blocked.bytes.contains("RM3025"));
+        }
+        const auto reply = f.apply({add("auto")});
+        QVERIFY2(reply.code == 0,reply.bytes.constData());
+        const auto wanted = reserved ? "0x14" : offset.endsWith("F8") ? "0xFFFFFFFFFFFFFFFC" : "0x0";
+        QCOMPARE(f.get("newreg").value("offset").toString().toUpper(), QString(wanted).toUpper());
+        if (!reserved) {
+            QXlsx::Document book(f.xlsx);
+            QVERIFY(book.load());
+            QVERIFY(book.selectSheet("Overview"));
+            QCOMPARE(book.read(5,10).toString(), QString("0xFFFFFFFFFFFFFFFF"));
+            QCOMPARE(book.read(5,4).toString(), QString("0x10000000000000000"));
+            QCOMPARE(book.read(5,8).toString(), QString("Auto (0x10000000000000000)"));
+        }
+    }
+}
+
+void CliEnhancementsTests::refusesAmbiguousGenerationAndMultipleDocuments()
+{
+    Fixture f;
+    const auto source = read(f.path);
+    QVERIFY(QDir().mkpath(f.directory.filePath("out")));
+    QVERIFY(write(f.xlsx, "original workbook"));
+    const auto check = [&](const QByteArray& input, const QString& code) {
+        QVERIFY(write(f.path, input));
+        const auto validation = call({"validate", f.path});
+        QVERIFY(validation.code != 0);
+        QVERIFY2(validation.bytes.contains(code.toUtf8()), validation.bytes.constData());
+        const QString hash = "sha256:" + QString::fromLatin1(
+            QCryptographicHash::hash(input, QCryptographicHash::Sha256).toHex());
+        const auto change = call({"apply", f.path, "-", "--expect", hash},
+            {{"api_version", 1}, {"operations", QJsonArray{set("status-a","description","change")}}});
+        QVERIFY(change.code != 0);
+        QCOMPARE(read(f.path), input);
+        QCOMPARE(read(f.xlsx), QByteArray("original workbook"));
+        QVERIFY(!QFileInfo::exists(f.directory.filePath("out/other.xlsx")));
+        QVERIFY(loadWorkspaceFromProjectText(input.toStdString(), f.path.toStdWString()).hasErrors());
+    };
+    for (const auto& line : {QByteArray("  output_directory: out"), QByteArray("  targets:"),
+                             QByteArray("      path: map.xlsx")}) {
+        QVERIFY(source.contains(line));
+        auto duplicated = source;
+        duplicated.replace(line, line + '\n' + QByteArray(line).replace("map.xlsx", "other.xlsx"));
+        check(duplicated, "RM1106");
+    }
+    auto options = source;
+    options.replace("path: map.xlsx", "path: map.xlsx\n      options:\n        enum_tables: full\n        enum_tables: consecutive");
+    check(options, "RM1106");
+    check(source + "\n---\n" + source, "RM1000");
+    QVERIFY(write(f.path, "---\n" + source + "\n...\n"));
+    QCOMPARE(call({"validate", f.path}).code, 0);
 }
 
 void CliEnhancementsTests::distinguishesDuplicateKeysAndOverlappingRegisters()
@@ -546,6 +771,347 @@ void CliEnhancementsTests::defersAndSelectsOutputsWithRevisionGuards()
     QCOMPARE(call({"status",f.path,"--require-current"}).code,0);
     QCOMPARE(f.apply({}, {"--defer-generation","--target","xlsx"}).code,2);
 }
+void CliEnhancementsTests::diffsDerivedFieldResets()
+{
+    Fixture f;
+    auto project = openProject(std::filesystem::path(f.path.toStdWString()));
+    QVERIFY(project.workspace && project.manifest);
+    auto& reg = project.workspace->addressSpaces[0].blocks[0].registers[0];
+    auto& group = reg.fields[1];
+    group.type = FieldType::structure;
+    group.enumValues.clear();
+    Field member;
+    member.id = member.name = "nested";
+    member.msb = 1;
+    group.members = {member};
+    QVERIFY(saveProjectFile(*project.manifest, *project.workspace).empty());
+    const auto original = f.directory.filePath("original.regmap.yaml");
+    QVERIFY(QFile::copy(f.path, original));
+    reg.resetValue = UnsignedValue(5);
+    QVERIFY(saveProjectFile(*project.manifest, *project.workspace).empty());
+    const QStringList args{"diff",original,f.path,"--kind","field","--require-equal"};
+    const auto strict = call(args);
+    QVERIFY2(strict.code == 6, strict.bytes.constData());
+    QCOMPARE(strict.result()["change_count"].toInt(), 3);
+    QStringList ids;
+    for (const auto& change : strict.result()["changes"].toArray()) {
+        const auto item = change.toObject();
+        ids << item["id"].toString();
+        const auto delta = item["property_changes"].toArray();
+        QCOMPARE(delta.size(), 1);
+        QCOMPARE(delta.at(0).toObject()["property"].toString(), "reset");
+        QCOMPARE(delta.at(0).toObject()["before"].toString(), "0x0");
+        QCOMPARE(delta.at(0).toObject()["after"].toString(), "0x1");
+    }
+    QCOMPARE(ids, (QStringList{"field-a-0","field-a-1","nested"}));
+    const auto paged = call(args + QStringList{"--offset","3","--limit","1"});
+    QCOMPARE(paged.code, 6);
+    QVERIFY(paged.result()["changes"].toArray().isEmpty());
+    reg.resetValue = UnsignedValue(1u << 20);
+    QVERIFY(saveProjectFile(*project.manifest, *project.workspace).empty());
+    QCOMPARE(call(args).code, 0);
+    QCOMPARE(call({"diff",original,f.path,"--require-equal"}).code, 6);
+}
+
+void CliEnhancementsTests::filtersTypeChangesByEitherKind()
+{
+    Fixture f;
+    const auto original = f.directory.filePath("original.regmap.yaml");
+    QVERIFY(QFile::copy(f.path, original));
+    auto project = openProject(std::filesystem::path(f.path.toStdWString()));
+    QVERIFY(project.workspace && project.manifest);
+    auto& regs = project.workspace->addressSpaces[0].blocks[0].registers;
+    Field field;
+    field.id = regs.back().id;
+    field.name = regs.back().name;
+    field.lsb = field.msb = 14;
+    regs.pop_back();
+    regs[0].fields.push_back(field);
+    QVERIFY(saveProjectFile(*project.manifest, *project.workspace).empty());
+    for (bool reverse : {false,true}) {
+        const QStringList args{"diff",reverse ? f.path : original,reverse ? original : f.path,"--require-equal"};
+        for (const auto* kind : {"field","register","all"}) {
+            const auto result = call(args + QStringList{"--kind",kind});
+            QVERIFY2(result.code == 6,result.bytes.constData());
+            QCOMPARE(result.result()["change_count"].toInt(), 1);
+            const auto delta = result.result()["changes"].toArray().at(0).toObject();
+            QCOMPARE(delta["id"].toString(), "status-a");
+            QCOMPARE(delta["change"].toString(), "modified");
+            QCOMPARE(delta["before"].toObject()["kind"].toString(), reverse ? "field" : "register");
+            QCOMPARE(delta["after"].toObject()["kind"].toString(), reverse ? "register" : "field");
+        }
+        QCOMPARE(call(args + QStringList{"--kind","block"}).code, 0);
+    }
+}
+
+void CliEnhancementsTests::autoPlacementKeepsDocumentOrder()
+{
+    Fixture f;
+    const auto path = std::filesystem::path(f.path.toStdWString());
+    auto project = openProject(path);
+    QVERIFY(project.workspace && project.manifest);
+    auto& block = project.workspace->addressSpaces[0].blocks[0];
+    block.registers.clear();
+    for (const auto id : std::string("ABC")) {
+        Register reg;
+        reg.name = reg.id = std::string(1, id);
+        reg.offset = id == 'A' ? 4 : id == 'B' ? 0 : 8;
+        block.registers.push_back(reg);
+    }
+    QVERIFY(saveProjectFile(*project.manifest, *project.workspace).empty());
+    QCOMPARE(call({"generate", f.path}).code, 0);
+    const auto yaml = read(f.path);
+    const auto xlsx = read(f.xlsx);
+    QVERIFY(!xlsx.isEmpty());
+    const auto move = [](QString id, QString target) {
+        return QJsonObject{{"op","move"},{"id",id},{"parent_id",target},{"placement","auto"}};
+    };
+    for (const auto& args : {QStringList{"--dry-run"}, QStringList{}}) {
+        const auto reply = f.apply({move("C","block-a")}, args);
+        QVERIFY2(reply.code == 0, reply.bytes.constData());
+        const auto change = reply.result()["changes"].toArray().at(0).toObject();
+        QVERIFY(!change["changed"].toBool(true));
+        QVERIFY(!reply.result()["saved"].toBool());
+        QCOMPARE(read(f.path), yaml);
+        QCOMPARE(read(f.xlsx), xlsx);
+    }
+    const auto shift = f.apply({move("B","block-a")});
+    QVERIFY2(shift.code == 0, shift.bytes.constData());
+    const auto after = openProject(path);
+    QVERIFY(after.workspace);
+    const auto& rows = after.workspace->addressSpaces[0].blocks[0].registers;
+    QCOMPARE(rows.size(), size_t(3));
+    QCOMPARE(rows[0].id, std::string("A"));
+    QCOMPARE(rows[1].id, std::string("B"));
+    QCOMPARE(rows[1].offset, 12u);
+    QCOMPARE(rows[2].id, std::string("C"));
+    const auto transfer = f.apply({move("C","block-b")});
+    QVERIFY2(transfer.code == 0, transfer.bytes.constData());
+    QCOMPARE(f.get("C")["offset"].toString(), "0x8");
+}
+
+void CliEnhancementsTests::unchangedAutomaticBlockAndFieldKeepSiblingOrder()
+{
+    Fixture f;
+    const auto path = std::filesystem::path(f.path.toStdWString());
+    auto project = openProject(path);
+    QVERIFY(project.workspace && project.manifest);
+    auto& blocks = project.workspace->addressSpaces.front().blocks;
+    blocks.clear();
+    for (const char letter : std::string("CBA")) {
+        RegisterBlock block;
+        block.name = block.id = std::string(1, letter);
+        block.size = 4;
+        block.baseAddress = static_cast<std::uint64_t>(letter - 'A') * 4;
+        blocks.push_back(block);
+    }
+    Register reg;
+    reg.name = reg.id = "CTRL";
+    reg.type = FieldType::structure;
+    const auto bits = [](const std::string& prefix) {
+        std::vector<Field> result;
+        for (const char letter : std::string("BAC")) {
+            Field field;
+            field.name = std::string(1, letter);
+            field.id = prefix + letter;
+            field.lsb = field.msb = static_cast<std::uint32_t>(letter - 'A');
+            result.push_back(field);
+        }
+        return result;
+    };
+    reg.fields = bits("bit");
+    Field group;
+    group.name = group.id = "GROUP";
+    group.type = FieldType::structure;
+    group.lsb = 8;
+    group.msb = 15;
+    group.members = bits("member");
+    reg.fields.push_back(group);
+    blocks.front().registers.push_back(reg);
+    QVERIFY(saveProjectFile(*project.manifest, *project.workspace).empty());
+    const auto generated = call({"generate", f.path});
+    QVERIFY2(generated.code == 0, generated.bytes.constData());
+    const auto yaml = read(f.path);
+    const auto xlsx = read(f.xlsx);
+    QVERIFY(!yaml.isEmpty() && !xlsx.isEmpty());
+    const auto move = [](QString id, QString parent) {
+        return QJsonObject{{"op","move"},{"id",id},{"parent_id",parent},{"placement","auto"}};
+    };
+    for (const auto& operation : {move("C","page-a"), move("bitC","CTRL"), move("memberC","GROUP")}) {
+        for (const auto& args : {QStringList{"--dry-run"}, QStringList{}}) {
+            const auto reply = f.apply({operation}, args);
+            QVERIFY2(reply.code == 0, reply.bytes.constData());
+            const auto change = reply.result()["changes"].toArray().at(0).toObject();
+            QVERIFY(!change["changed"].toBool(true));
+            QVERIFY(!reply.result()["saved"].toBool());
+            QCOMPARE(read(f.path), yaml);
+            QCOMPARE(read(f.xlsx), xlsx);
+        }
+    }
+    auto reorder = move("C","page-a");
+    reorder["before_id"] = "A";
+    const auto reply = f.apply({reorder, move("GROUP","CTRL")});
+    QVERIFY2(reply.code == 0, reply.bytes.constData());
+    QVERIFY(reply.result()["saved"].toBool());
+    const auto after = openProject(path);
+    QVERIFY(after.workspace);
+    const auto& rows = after.workspace->addressSpaces.front().blocks;
+    QCOMPARE(rows[0].id, std::string("B"));
+    QCOMPARE(rows[1].id, std::string("C"));
+    QCOMPARE(rows[1].baseAddress, 8u);
+    QCOMPARE(rows[2].id, std::string("A"));
+    const auto* shifted = findField(*after.workspace, "GROUP");
+    QVERIFY(shifted);
+    QCOMPARE(shifted->lsb, 3u);
+    QCOMPARE(shifted->msb, 10u);
+}
+
+void CliEnhancementsTests::movesOnlyAffectedPhysicalSlots()
+{
+    Fixture f;
+    auto project = openProject(std::filesystem::path(f.path.toStdWString()));
+    QVERIFY(project.workspace && project.manifest);
+    auto& regs = project.workspace->addressSpaces[0].blocks[0].registers;
+    regs.clear();
+    for (const char id : std::string("BADCE")) {
+        Register reg;
+        reg.id = reg.name = std::string(1, id);
+        reg.offset = static_cast<unsigned>(id - 'A') * 4U;
+        reg.addressFixed = id == 'C';
+        reg.displayOrder = static_cast<unsigned>('E' - id);
+        regs.push_back(reg);
+    }
+    QVERIFY(saveProjectFile(*project.manifest, *project.workspace).empty());
+    QCOMPARE(call({"generate", f.path}).code, 0);
+    const auto yaml = read(f.path);
+    const auto workbook = read(f.xlsx);
+    QVERIFY(!workbook.isEmpty());
+    const auto move = [](QString id, QJsonValue before) {
+        return QJsonObject{{"op","move"},{"id",id},{"parent_id","block-a"},{"before_id",before}};
+    };
+    for (const auto& op : {move("E", QJsonValue::Null), move("A","B"), move("B","C")}) {
+        for (const auto& args : {QStringList{"--dry-run"}, QStringList{}}) {
+            const auto reply = f.apply({op}, args);
+            QVERIFY2(reply.code == 0, reply.bytes.constData());
+            const auto change = reply.result()["changes"].toArray().at(0).toObject();
+            QCOMPARE(change["changed"].toBool(true), false);
+            QVERIFY(change["offset_changes"].toArray().isEmpty());
+            QCOMPARE(read(f.path), yaml);
+            QCOMPARE(read(f.xlsx), workbook);
+        }
+    }
+    for (const auto& op : {move("C","A"), move("B","status-b"), move("B","missing")}) {
+        QVERIFY(f.apply({op}).code != 0);
+        QCOMPARE(read(f.path), yaml);
+        QCOMPARE(read(f.xlsx), workbook);
+    }
+    const auto action = move("D","B");
+    const auto preview = f.apply({action}, {"--dry-run"});
+    QCOMPARE(preview.code, 0);
+    QCOMPARE(read(f.path), yaml);
+    const auto done = f.apply({action});
+    QVERIFY2(done.code == 0, done.bytes.constData());
+    QCOMPARE(done.result()["changes"], preview.result()["changes"]);
+    const auto offsets = done.result()["changes"].toArray().at(0).toObject()["offset_changes"].toArray();
+    QCOMPARE(offsets.size(), 2);
+    QCOMPARE(offsets.at(0).toObject(), (QJsonObject{{"id","D"},{"before","0xC"},{"after","0x4"}}));
+    QCOMPARE(offsets.at(1).toObject(), (QJsonObject{{"id","B"},{"before","0x4"},{"after","0xC"}}));
+    QCOMPARE(f.get("A")["offset"].toString(), "0x0");
+    QCOMPARE(f.get("C")["offset"].toString(), "0x8");
+    QCOMPARE(f.get("E")["offset"].toString(), "0x10");
+    QCOMPARE(f.get("D")["offset"].toString(), "0x4");
+    QCOMPARE(f.get("B")["offset"].toString(), "0xC");
+}
+
+void CliEnhancementsTests::comparesSignedLimitsNumerically()
+{
+    Fixture f;
+    auto project = openProject(std::filesystem::path(f.path.toStdWString()));
+    QVERIFY(project.workspace && project.manifest);
+    for (auto& page : project.workspace->addressSpaces) {
+        auto& reg = page.blocks[0].registers[1];
+        reg.type = FieldType::signedInteger;
+        reg.minimumValue = page.id == "page-a" ? "-8" : "-0x8";
+        reg.maximumValue = page.id == "page-a" ? "-2" : "-0x2";
+        reg.resetValue = UnsignedValue(0xfffffffe);
+        reg.description = "-0x8";
+    }
+    QVERIFY(saveProjectFile(*project.manifest, *project.workspace).empty());
+    const auto path = f.directory.filePath("limits.json");
+    const auto check = [&](QJsonObject properties) {
+        const QJsonObject rule{{"id","signed-limits"},{"scope", QJsonObject{{"kind","block"}}},
+            {"select",QJsonObject{{"kind","register"},{"names",QJsonArray{"STATUS"}}}},
+            {"assert", QJsonObject{{"same",QJsonArray{"minimum","maximum"}},{"properties",properties}}}};
+        if (!write(path,QJsonDocument(QJsonObject{{"version",1},{"rules",QJsonArray{rule}}}).toJson()))
+            return Reply{-1,{},{},"write failed"};
+        return call({"validate",f.path,"--rules",path});
+    };
+    const auto good = check({{"minimum",-8},{"maximum","-0b10"}});
+    QVERIFY2(good.code == 0,good.bytes.constData());
+    QCOMPARE(f.apply({set("block-a","description","updated")},{"--rules",path,"--defer-generation"}).code,0);
+    const auto saved = read(f.path);
+    const auto wrong = f.apply({set("status-b","minimum","-9")},{"--rules",path,"--defer-generation"});
+    QVERIFY(wrong.code != 0 && wrong.bytes.contains("RMC2100"));
+    QCOMPARE(read(f.path),saved);
+    for (const auto& bad : {QJsonObject{{"minimum",8}}, QJsonObject{{"minimum","-9"}},
+                            QJsonObject{{"description","-8"}}}) {
+        const auto mismatch = check(bad);
+        QVERIFY2(mismatch.code != 0 && mismatch.bytes.contains("RMC2100"), mismatch.bytes.constData());
+    }
+}
+
+void CliEnhancementsTests::reordersFromWorkbookOrder()
+{
+    for (const auto& mode : {QString("none"), QString("tie"), QString("maximum")}) {
+        Fixture f;
+        auto project = openProject(std::filesystem::path(f.path.toStdWString()));
+        QVERIFY(project.workspace && project.manifest);
+        auto& regs = project.workspace->addressSpaces[0].blocks[0].registers;
+        std::reverse(regs.begin(),regs.end());
+        auto tail = regs.front();
+        tail.id = "tail"; tail.name = "TAIL"; tail.offset = 8;
+        regs.insert(regs.begin()+1, tail);
+        if (mode == "tie") {
+            regs[0].displayOrder = 3;
+            regs[2].displayOrder = 3;
+        } else if (mode == "maximum") {
+            regs[0].displayOrder = std::numeric_limits<std::uint64_t>::max();
+        }
+        QVERIFY(saveProjectFile(*project.manifest,*project.workspace).empty());
+        const auto original = read(f.path);
+        const auto names = [&] {
+            QXlsx::Document book(f.xlsx);
+            QStringList result;
+            if (!book.selectSheet("Page_a")) return result;
+            for (int row=1; row<=book.dimension().lastRow(); ++row) {
+                const auto name = book.read(row,3).toString();
+                if (name == "STATUS" || name == "VERSION" || name == "TAIL") result << name;
+            }
+            return result;
+        };
+        QCOMPARE(call({"generate",f.path}).code,0);
+        const QStringList expected = mode == "none" ? QStringList{"STATUS","TAIL","VERSION"} :
+            mode == "tie" ? QStringList{"VERSION","STATUS","TAIL"} : QStringList{"STATUS","VERSION","TAIL"};
+        QCOMPARE(names(),expected);
+        const auto change = mode == "tie" ? QJsonObject{{"op","reorder"},{"id","status-a"},{"before_id","version-a"}}
+                                          : QJsonObject{{"op","reorder"},{"id","version-a"},{"before_id","status-a"}};
+        const auto preview = f.apply({change},{"--dry-run"});
+        QVERIFY2(preview.result().value("changed").toBool(),preview.bytes.constData());
+        QCOMPARE(read(f.path), original);
+        QCOMPARE(names(), expected);
+        const auto result = f.apply({change});
+        QVERIFY2(result.result().value("changed").toBool(),result.bytes.constData());
+        const QStringList after = mode == "tie" ? QStringList{"STATUS","VERSION","TAIL"} :
+                                                   QStringList{"VERSION","STATUS","TAIL"};
+        QCOMPARE(names(), after);
+        QCOMPARE(f.get("status-a").value("offset").toString(), "0x4");
+        QCOMPARE(f.get("version-a").value("offset").toString(), "0x0");
+        const auto repeated = f.apply({change});
+        QCOMPARE(repeated.code, 0);
+        QVERIFY(!repeated.result().value("changed").toBool());
+    }
+}
+
 void CliEnhancementsTests::reordersDocumentsAndPreservesHistory()
 {
     Fixture f;const auto base=openProject(std::filesystem::path(f.path.toStdWString()));QVERIFY(base.workspace);
@@ -620,6 +1186,79 @@ void CliEnhancementsTests::exposesCapabilitiesInSchemaAndHelp()
     QCOMPARE(schema.value("reference_check_contract").toObject().value("automatic_edits").toBool(),false);
     QVERIFY(schema.value("collaborative_commit_contract").toObject().value("result_members").toArray().contains("saved_revision"));
 }
+void CliEnhancementsTests::preflightsStaticShapes()
+{
+    Fixture f;
+    const auto original = read(f.path);
+    const auto first = set("status-a","description","not executed");
+    auto typo = first; typo.insert("typo",true);
+    auto badType = first; badType.insert("property",false);
+    auto badId = first; badId.insert("id",4);
+    const QJsonObject batch{{"op","set-many"},{"select",QJsonObject{{"kind","register"}}},{"expect_count",4},{"values","x"}};
+    for (const auto& invalid : {typo,badType,badId,batch,
+        QJsonObject{{"op","reorder"},{"id","status-a"},{"before_id",false}},
+        QJsonObject{{"op","add"},{"kind",42},{"id","bad"},{"parent_id","block-a"},{"value",QJsonObject{}}},
+        QJsonObject{{"op","remove"},{"id","status-a"},{"cascade","true"}},
+        QJsonObject{{"op","copy"},{"id","status-a"},{"new_id","copy"},{"parent_id","block-a"},{"unique_name",1}},
+        QJsonObject{{"op","move"},{"id","status-a"},{"parent_id","block-a"},{"placement","wrong"}}}) {
+        const auto reply = f.apply({first, invalid}, {"--preflight"});
+        QCOMPARE(reply.code,2);
+        const auto failure = reply.result().value("failure").toObject();
+        QCOMPARE(failure.value("stage").toString(),"preflight");
+        QCOMPARE(failure.value("completed_operation_count").toInt(-1),0);
+        QCOMPARE(failure.value("operation_index").toInt(),1);
+        QCOMPARE(read(f.path),original);
+        QVERIFY(!QFileInfo::exists(f.xlsx));
+    }
+    for (const bool preflight : {false,true}) {
+        const auto reply = f.apply({first,preflight ? set("unknown","description","state") : badType},
+                                   preflight ? QStringList{"--preflight"} : QStringList{});
+        const auto failure = reply.result().value("failure").toObject();
+        QCOMPARE(failure.value("stage").toString(),"operation");
+        QCOMPARE(failure.value("completed_operation_count").toInt(),1);
+        QCOMPARE(read(f.path),original);
+    }
+}
+
+void CliEnhancementsTests::evaluatesPublicFieldProperties()
+{
+    Fixture f;
+    const auto file = f.directory.filePath("field-rules.json");
+    const auto field = f.get("field-a-0");
+    QJsonObject properties;
+    QJsonArray same;
+    for (const auto* key : {"width","reset","software_access","hardware_access","msb","lsb"}) {
+        QVERIFY(field.contains(key));
+        properties.insert(key,field.value(key));
+        same.append(key);
+    }
+    const auto rules = [&](const QJsonObject& expected) {
+        QJsonObject assertions{{"same",same}};
+        if (!expected.isEmpty()) assertions.insert("properties",expected);
+        QJsonObject rule{{"id","field-rule"},{"select",QJsonObject{{"kind","field"},
+            {"ids",QJsonArray{"field-a-0","field-b-0"}}}},
+            {"assert",assertions}};
+        return write(file,QJsonDocument(QJsonObject{{"version",1},{"rules",QJsonArray{rule}}}).toJson());
+    };
+    QVERIFY(rules(properties));
+    const auto validation = call({"validate",f.path,"--rules",file});
+    QVERIFY2(validation.code == 0,validation.bytes.constData());
+    QCOMPARE(f.apply({set("field-a-0","description","updated")},{"--rules",file,"--defer-generation"}).code,0);
+    const auto saved = read(f.path);
+    QVERIFY(rules({}));
+    const auto unequal = f.apply({set("version-a","reset","0x1")},{"--rules",file});
+    QVERIFY2(unequal.code != 0 && unequal.bytes.contains("RMC2100"),unequal.bytes.constData());
+    QCOMPARE(read(f.path),saved);
+    for (const auto* key : {"width","reset","software_access","hardware_access"}) {
+        auto wrong = properties;
+        wrong.insert(key,"9");
+        QVERIFY(rules(wrong));
+        const auto reply = call({"validate",f.path,"--rules",file});
+        QVERIFY(reply.code != 0 && reply.bytes.contains("RMC2100"));
+        QVERIFY(!reply.bytes.contains("<missing>"));
+    }
+}
+
 void CliEnhancementsTests::preflightsWithoutRejectingEarlierStateChanges()
 {
     Fixture f;const auto original=read(f.path);

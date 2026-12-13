@@ -2,6 +2,7 @@
 
 #include <QHash>
 #include <QWidget>
+#include <QPointer>
 #include <functional>
 #include <optional>
 
@@ -11,6 +12,7 @@ class QComboBox;
 class QBoxLayout;
 class QHBoxLayout;
 class QLabel;
+class QLineEdit;
 class QPushButton;
 class QTableWidget;
 class QVBoxLayout;
@@ -26,13 +28,21 @@ public:
     bool commitEditor();
     bool hasActiveEditor() const;
     QPushButton* changesButton() const { return changes_; }
+    QString currentPage() const { return view_.page; }
+    QString currentBlock() const { return blockId(); }
+    int scrollPosition() const;
+    void restoreScroll(int position);
+    void renameObject(const QString& id);
+    bool renamingProject() const { return !renameId_.isEmpty() && renameId_ == workspaceId_; }
+    std::function<QString(const QString&, const QString&)> applyName;
+    std::function<bool()> leaveTools;
+    enum class Command { AddRegister, AddField, Properties, Menu };
 
 signals:
     void selectionChanged(const QString& id);
     void editorStateChanged();
     void openRequested();
-    void firstRegisterRequested();
-    void workbenchRequested();
+    void commandRequested(Command command, const QString& id, const QPoint& globalPosition);
 
 protected:
     void resizeEvent(QResizeEvent* event) override;
@@ -58,11 +68,18 @@ private:
     int detailRow_{-1};
     int measuredWidth_{-1};
     bool refreshPending_{}, refreshQueued_{};
+    QPointer<QLineEdit> nameEditor_;
+    QString renameId_;
+    quint64 renameGeneration_{};
+    void finishRename();
+    void request(Command command, const QString& id, const QPoint& point = {});
+    void bindMenu(QWidget* widget, const QString& id);
     std::optional<bool> darkPaper_;
     void updatePaper();
     QLabel *sources_, *empty_;
     QWidget *emptyActions_, *scope_;
-    QPushButton *first_, *open_;
+    QPushButton *first_, *open_, *addRegister_, *scopeMenu_;
+    QHBoxLayout* scopeActions_;
     QPushButton *changes_, *base_;
     QComboBox *pages_, *blocks_;
     QWidget *blockStrip_, *detail_{}, *reviewHost_;

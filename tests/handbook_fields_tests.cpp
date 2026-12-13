@@ -9,6 +9,7 @@
 #include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QTemporaryDir>
 #include <QTest>
 
 namespace {
@@ -52,6 +53,55 @@ class HandbookFieldsTests : public QObject {
     Q_OBJECT
 private slots:
     void initTestCase() { WorkbenchControls::initialize(*qApp); }
+
+    void preservesUntouchedDescription()
+    {
+        QTemporaryDir directory;
+        ProjectController controller;
+        QVERIFY(loadFixture(controller));
+        const auto original = QStringLiteral("10\u00a0MHz\r\nSecond\u2028line").toStdString();
+        QVERIFY(controller.editWorkspace("Set original description", [&](auto& w) {
+            regmap::findField(w, "mode-a")->description = original;
+        }));
+        const auto path = directory.filePath("spacing.regmap.yaml");
+        QVERIFY(controller.createProject(path));
+        controller.finishPendingWorkbookSave();
+        QVERIFY(!controller.isDirty());
+        const auto depth = controller.undoDepth();
+        HandbookFields fields(controller, QStringLiteral("reg-a"));
+        fields.selectField(QStringLiteral("mode-a"));
+        fields.show();
+        const auto edit = [&] {
+            auto* button = visible<QPushButton>(fields, "handbookEdit");
+            QVERIFY(button);
+            button->click();
+        };
+        edit();
+        QVERIFY(fields.applyEditor());
+        QCOMPARE(controller.undoDepth(), depth);
+        QVERIFY(!controller.isDirty());
+        edit();
+        bool navigated = false;
+        fields.requestNavigation([&]{navigated = true;});
+        QVERIFY(navigated);
+        edit();
+        auto* reset = visible<QLineEdit>(fields, "handbookReset");
+        QVERIFY(reset);
+        reset->setText("2");
+        QVERIFY(fields.applyEditor());
+        QCOMPARE(controller.undoDepth(), depth + 1);
+        QCOMPARE(regmap::findField(*controller.workspace(), "mode-a")->description, original);
+        QCOMPARE(regmap::findRegister(*controller.workspace(), "reg-a")->resetValue->toUInt64().value(), 0x52u);
+        controller.save();
+        controller.finishPendingWorkbookSave();
+        QVERIFY(!controller.isDirty());
+        ProjectController reopened;
+        QVERIFY(reopened.openProject(path));
+        const auto* field = regmap::findField(*reopened.workspace(), "mode-a");
+        QVERIFY(field && field->resetValue);
+        QCOMPARE(field->description, original);
+        QCOMPARE(field->resetValue->toUInt64().value(), 2u);
+    }
 
     void atomicFieldEditUsesRealValidation()
     {

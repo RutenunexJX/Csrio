@@ -10,6 +10,8 @@
 #include <QCryptographicHash>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QFile>
 #include <QFileInfo>
 #include <QLabel>
@@ -18,6 +20,7 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSettings>
@@ -30,7 +33,8 @@
 #include <QTimer>
 #include <QToolBar>
 #include <QToolButton>
-#include <QTreeView>
+#include "register_handbook.hpp"
+#include <QAbstractButton>
 #include <algorithm>
 #include <array>
 #ifdef Q_OS_WIN
@@ -107,7 +111,6 @@ private slots:
     }
     void init() {
         QSettings{}.clear();
-        QSettings{}.setValue("ui/openProjectsInHandbook", false);
     }
     void verifiesWorkspaceChrome()
     {
@@ -146,14 +149,12 @@ private slots:
         auto* theme = header ? header->findChild<QToolButton*>("themeButton") : nullptr;
         auto* search = window.findChild<QWidget*>("windowSearch");
         auto* doc = window.findChild<QLabel*>("workspaceDocument");
-        auto* tree = window.findChild<QTreeView*>("hierarchyView");
-        auto* add = window.findChild<QPushButton*>("hierarchyAddButton");
+        auto* book = window.findChild<RegisterHandbook*>();
         auto* controller = window.findChild<ProjectController*>();
-        QVERIFY(header && theme && search && doc && tree && add && controller);
-        QTRY_COMPARE(doc->text(), QString("Untitled"));
-        QVERIFY(add->isEnabled());
+        QVERIFY(header && theme && search && doc && book && controller);
+        QTRY_COMPARE(doc->accessibleName(), QString("Untitled"));
         QVERIFY(window.openProjectPath(path));
-        QTRY_COMPARE(doc->text(), QString("test.regmap.yaml"));
+        QTRY_COMPARE(doc->accessibleName(), QString("test"));
         QCOMPARE(QFileInfo(doc->toolTip()), QFileInfo(path));
         QVERIFY(window.findChildren<QMenuBar*>().isEmpty());
         auto* brand = header->findChild<QLabel*>("workspaceBrand");
@@ -185,82 +186,32 @@ private slots:
         };
         verifyCaptionHit(theme, theme->rect().center());
 #endif
-        auto* openButton = window.findChild<QToolButton*>("openProjectButton");
-        QVERIFY(openButton && openButton->menu() && openButton->menu()->title() == "Open Recent");
-        const auto firstPage = [&] { return tree->model()->index(0, 0, tree->model()->index(0, 0)); };
-        tree->expandAll();
-        tree->setCurrentIndex(firstPage());
-        tree->setFocus();
-        QTest::qWait(80);
-        QTRY_VERIFY(add->isVisible() && add->text() == "+ Block");
-        QCOMPARE(add->parentWidget(), tree->viewport());
-        QCOMPARE(firstPage().data(Qt::TextAlignmentRole).toInt(), int(Qt::AlignLeft | Qt::AlignVCenter));
-        QVERIFY(!firstPage().data(Qt::DecorationRole).value<QIcon>().isNull());
-        QTest::mouseClick(add, Qt::LeftButton);
-        QTRY_COMPARE(controller->workspace()->addressSpaces.front().blocks.size(), std::size_t(1));
-        QCOMPARE(controller->workspace()->addressSpaces.back().blocks.size(), std::size_t(2));
-        QTRY_VERIFY(doc->text().endsWith(" *"));
-        QTest::qWait(100);
-        QTRY_VERIFY(tree->findChild<QLineEdit*>() && tree->findChild<QLineEdit*>()->isVisible());
-        auto* editor = tree->findChild<QLineEdit*>();
-        QTRY_VERIFY(!add->isVisible());
-        QTest::keyClick(editor, Qt::Key_Escape);
-        controller->undo();
-        QTRY_COMPARE(doc->text(), QString("test.regmap.yaml"));
-        QVERIFY(controller->workspace()->addressSpaces.front().blocks.empty());
-        QVERIFY(controller->editWorkspace("Describe the third page", [](regmap::Workspace& workspace) {
-            workspace.addressSpaces.back().description = "Peripheral register banks";
-        }));
-        QTRY_VERIFY(undo->isEnabled());
-        tree->setFocus();
-        QTest::keyClick(tree, Qt::Key_Z, Qt::ControlModifier);
-        QTRY_VERIFY(controller->workspace()->addressSpaces.back().description.empty());
-        QTRY_VERIFY(redo->isEnabled());
-        QTest::keyClick(tree, Qt::Key_Y, Qt::ControlModifier);
-        QTRY_COMPARE(controller->workspace()->addressSpaces.back().description, std::string("Peripheral register banks"));
-        tree->expandAll();
-        tree->setCurrentIndex(firstPage());
-        for (const auto size : {QSize(1440, 900), QSize(960, 720)}) {
-            window.resize(size);
-            QTest::qWait(60);
-            QVERIFY(brand->mapTo(header, brand->rect().topRight()).x() < search->geometry().left());
-            QVERIFY(search->geometry().right() < doc->geometry().left());
-            QVERIFY(qAbs(search->mapTo(&window, search->rect().center()).x() - window.width() / 2) <= 2);
-            QVERIFY(doc->geometry().right() < theme->geometry().left());
-            QVERIFY(header->rect().contains(theme->geometry()));
-            QVERIFY(doc->isVisible() && doc->text().endsWith(" *"));
-            QVERIFY(tree->visualRect(firstPage()).contains(add->geometry().center()));
-            auto* create = window.findChild<QToolButton*>("newProjectButton");
-            auto* open = window.findChild<QToolButton*>("openProjectButton");
-            QVERIFY(create && open && !create->icon().isNull() && !open->icon().isNull());
-            QVERIFY(qAbs(create->width() - open->width()) <= 1);
-            const auto output = qEnvironmentVariable("REGMAP_UI_ARTIFACT_DIR");
-            if (!output.isEmpty()) {
-                QVERIFY(window.grab().save(output + QString("/workspace-%1.png").arg(size.width())));
-                if (size.width() == 1440) QVERIFY(header->grab().save(output + "/workbench-toolbar.png"));
-            }
-        }
-        QVERIFY(controller->editWorkspace("Add scrollable siblings", [](regmap::Workspace& workspace) {
-            for (int i = 3; i < 40; ++i) {
-                auto page = workspace.addressSpaces.front();
-                page.id = "page-" + std::to_string(i);
-                page.name = "LONG_PAGE_NAME_FOR_NAVIGATION_" + std::to_string(i);
-                page.baseAddress = static_cast<std::uint64_t>(i) * 0x10000;
-                workspace.addressSpaces.push_back(page);
-            }
-        }));
-        tree->expandAll();
-        tree->setCurrentIndex(firstPage());
-        tree->verticalScrollBar()->setValue(tree->verticalScrollBar()->maximum());
-        QTRY_VERIFY(!add->isVisible());
-        const auto last = tree->model()->index(39, 0, firstPage().parent());
-        tree->setCurrentIndex(last);
-        QTRY_VERIFY(add->isVisible() && tree->visualRect(last).contains(add->geometry().center()));
-        QTRY_COMPARE(tree->horizontalScrollBar()->maximum(), 0);
-        QCOMPARE(last.data(Qt::ToolTipRole), last.data(Qt::DisplayRole));
-        QTest::mouseClick(add, Qt::LeftButton);
-        QTRY_COMPARE(controller->workspace()->addressSpaces.back().blocks.size(), std::size_t(1));
-        QVERIFY(controller->workspace()->addressSpaces.front().blocks.empty());
+        auto* options = window.findChild<QAbstractButton*>("handbookMenu");
+        QVERIFY(options);
+        auto* menu = options->findChild<QMenu*>();
+        QVERIFY(menu && menu->actions().contains(window.findChild<QAction*>("openProjectAction")));
+        auto* pages = window.findChild<QComboBox*>("handbookPage");
+        QVERIFY(pages);
+        const auto index = pages->findData("page-1");
+        QVERIFY(index >= 0);
+        Q_EMIT pages->activated(index);
+        QCOMPARE(book->currentPage(), QString("page-1"));
+        auto* create = window.findChild<QAbstractButton*>("handbookCreate");
+        QVERIFY(create && create->isVisible());
+        create->click();
+        QTRY_VERIFY(book->hasActiveEditor());
+        const auto& spaces = controller->workspace()->addressSpaces;
+        QVERIFY(spaces[0].blocks.empty());
+        QCOMPARE(spaces[1].blocks.size(), size_t(1));
+        QCOMPARE(spaces[1].blocks.front().registers.size(), size_t(1));
+        QCOMPARE(spaces[2].blocks.size(), size_t(2));
+        QVERIFY(book->isVisible() && !window.findChild<QTableView*>("registerView")->isVisible());
+        QVERIFY(book->commitEditor());
+        QVERIFY(undo->isEnabled());
+        undo->trigger();
+        QTRY_VERIFY(controller->workspace()->addressSpaces[1].blocks.empty());
+        redo->trigger();
+        QTRY_COMPARE(controller->workspace()->addressSpaces[1].blocks.size(), size_t(1));
     }
     void checksSelectedAndPendingReferencesFromObjectMenu()
     {
@@ -277,6 +228,7 @@ private slots:
         }));
         window.resize(1440, 900);
         window.show();
+        window.findChild<QAction*>("editRegisterRangeAction")->trigger();
         auto* registers = window.findChild<QTableView*>("registerView");
         QVERIFY(registers);
         const auto index = registers->model()->index(0, 0);
@@ -324,34 +276,22 @@ private slots:
                                     "openXlsxButton", "navigateBackButton", "navigateForwardButton"}) {
             QVERIFY2(!window.findChild<QWidget*>(retired), retired);
         }
-        auto* context = window.findChild<QWidget*>("registerContextBar");
-        auto* panel = window.findChild<QWidget*>("hierarchyPanel");
-        auto* search = window.findChild<QWidget*>("windowSearch");
-        auto* caption = window.findChild<QWidget*>("workbenchAppBar");
-        QVERIFY(caption && caption->inherits("ElaAppBar"));
+        auto* book = window.findChild<RegisterHandbook*>();
         auto* drawer = window.findChild<QWidget*>("resultsPanel");
-        auto* results = window.findChild<QToolButton*>("resultsToggleButton");
-        QVERIFY(registers && context && panel && search && drawer && results);
-        for (const auto* name : {"newProjectButton", "openProjectButton"}) {
-            auto* button = panel->findChild<QToolButton*>(name);
-            QVERIFY2(button && button->isVisible(), name);
-        }
+        auto* results = window.findChild<QAction*>("toggleResultsAction");
+        QVERIFY(book && registers && fields && drawer && results);
+        for (const auto* retired : {"registerContextBar", "hierarchyPanel", "switchProjectView"})
+            QVERIFY(!window.findChild<QWidget*>(retired));
         for (const QSize size : {QSize(1440, 900), QSize(960, 720)}) {
             window.resize(size);
-            QTRY_VERIFY(context->isVisible() && registers->isVisible());
-            const int gap = registers->mapTo(&window, QPoint()).y() - context->mapTo(&window, context->rect().bottomLeft()).y() - 1;
-            QVERIFY(gap >= 0 && gap <= context->parentWidget()->layout()->spacing());
-            QVERIFY(caption->isAncestorOf(search));
-            QTRY_VERIFY(qAbs(search->mapTo(&window, search->rect().center()).x() - window.width() / 2) <= 2);
-            QVERIFY(results->isVisible() && results->isEnabled());
-            if (!results->isChecked()) results->click();
+            QVERIFY(book->isVisible() && !registers->isVisible());
+            if (!drawer->isVisible()) results->trigger();
             QTRY_VERIFY(drawer->isVisible());
-            QVERIFY(results->mapTo(&window, QPoint()).y() > drawer->mapTo(&window, drawer->rect().bottomLeft()).y());
-            QVERIFY(results->mapTo(&window, QPoint()).x() < 24);
-            results->click();
+            results->trigger();
             QTRY_VERIFY(!drawer->isVisible());
-            QVERIFY(results->isVisible());
         }
+        window.findChild<QAction*>("editRegisterRangeAction")->trigger();
+        QTRY_VERIFY(registers->isVisible());
         const auto open = registers->model()->index(0, 5);
         registers->setCurrentIndex(open);
         Q_EMIT registers->clicked(open);
@@ -364,13 +304,16 @@ private slots:
         values->click();
         QVERIFY(window.findChild<QTableView*>("enumView")->isVisible());
         auto* back = window.findChild<QPushButton*>("closeFieldsButton");
-        QCOMPARE(back->text(), QString("Back to Registers"));
+        QCOMPARE(back->text(), QString("Back to range"));
         back->click();
         QTRY_VERIFY(registers->isVisible());
         QCOMPARE(registers->currentIndex().row(), 0);
         Q_EMIT registers->clicked(registers->model()->index(0, 5));
         window.resize(1440, 900);
-        QTRY_VERIFY(registers->isVisible() && fields->isVisible());
+        QTRY_VERIFY(book->isVisible() && fields->isVisible() && !registers->isVisible());
+        back->click();
+        window.findChild<QPushButton*>("closeRegisterRange")->click();
+        QVERIFY(book->isVisible() && !registers->isVisible() && !fields->isVisible());
     }
     void omitsGlobalFindAndProblemNavigationCommands()
     {
@@ -413,8 +356,8 @@ private slots:
         QTRY_COMPARE(changes->geometry(), tabs->currentWidget()->contentsRect());
         changes->setFocus();
         QTest::keyClick(changes, Qt::Key_Return);
-        auto* registers = window.findChild<QTableView*>("registerView");
-        QTRY_COMPARE(registers->currentIndex().data(Qt::UserRole + 1).toString(), QString("reg-1"));
+        auto* book = window.findChild<RegisterHandbook*>();
+        QTRY_COMPARE(book->selectedObjectId(), QString("reg-1"));
         QVERIFY(controller->editWorkspace("Hardware access", [](regmap::Workspace& model) {
             regmap::findField(model, "field-0")->hardwareAccess = regmap::AccessMode::readOnly;
         }));
@@ -432,8 +375,7 @@ private slots:
         const auto output = qEnvironmentVariable("REGMAP_UI_ARTIFACT_DIR");
         if (!output.isEmpty()) QVERIFY(window.grab().save(output + "/diff.png"));
         QTest::mouseDClick(changes->viewport(), Qt::LeftButton, Qt::NoModifier, point);
-        auto* fields = window.findChild<QTableView*>("fieldView");
-        QTRY_COMPARE(fields->currentIndex().data(Qt::UserRole + 1).toString(), QString("field-0"));
+        QTRY_COMPARE(book->selectedObjectId(), QString("field-0"));
     }
     void navigatesBackWithCellAndScrollContext()
     {
@@ -442,12 +384,15 @@ private slots:
         QVERIFY(!path.isEmpty());
         MainWindow window; QVERIFY(window.openProjectPath(path));
         window.resize(1100, 760); window.show();
+        auto* book = window.findChild<RegisterHandbook*>();
+        window.findChild<QAction*>("editRegisterRangeAction")->trigger();
         auto* registers = window.findChild<QTableView*>("registerView");
         const auto original = registers->model()->index(20, column(registers, "Description"));
         registers->setCurrentIndex(original); registers->scrollTo(original); registers->setFocus();
         QTest::qWait(50);
         const int vertical = registers->verticalScrollBar()->value();
         const int horizontal = registers->horizontalScrollBar()->value();
+        window.findChild<QAbstractButton*>("handbookSearch")->click();
         auto* search = window.findChild<QLineEdit*>("globalSearchEdit");
         QVERIFY(search && search->isVisible());
 #ifdef Q_OS_WIN
@@ -468,7 +413,7 @@ private slots:
         QTest::keyClicks(search, "REG_50");
         QCOMPARE(search->text(), QString("REG_50"));
         QTest::keyClick(search, Qt::Key_Return);
-        QTRY_COMPARE(registers->currentIndex().data(Qt::UserRole + 1).toString(), QString("reg-50"));
+        QTRY_COMPARE(book->selectedObjectId(), QString("reg-50"));
         auto* back = window.findChild<QAction*>("navigateBackAction");
         QVERIFY(back->isEnabled()); back->trigger();
         QTRY_COMPARE(registers->currentIndex().data(Qt::UserRole + 1).toString(), QString("reg-20"));
@@ -477,7 +422,7 @@ private slots:
         QCOMPARE(registers->horizontalScrollBar()->value(), horizontal);
         auto* forward = window.findChild<QAction*>("navigateForwardAction");
         QVERIFY(forward->isEnabled()); forward->trigger();
-        QTRY_COMPARE(registers->currentIndex().data(Qt::UserRole + 1).toString(), QString("reg-50"));
+        QTRY_COMPARE(book->selectedObjectId(), QString("reg-50"));
         QTemporaryDir another;
         const auto secondPath = makeProject(another.path());
         QVERIFY(!secondPath.isEmpty()); QVERIFY(window.openProjectPath(secondPath));
@@ -489,6 +434,7 @@ private slots:
         const auto path = makeProject(directory.path());
         QVERIFY(!path.isEmpty());
         MainWindow window; QVERIFY(window.openProjectPath(path)); window.show();
+        window.findChild<QAbstractButton*>("handbookSearch")->click();
         auto* search = window.findChild<QLineEdit*>("globalSearchEdit");
         QVERIFY(search);
         window.activateWindow();
@@ -522,9 +468,432 @@ private slots:
         QCOMPARE(results->shortcut(), QKeySequence("Ctrl+Shift+F"));
         QTest::keyClick(search, Qt::Key_F, Qt::ControlModifier | Qt::ShiftModifier);
         QVERIFY(inspected);
-        QCOMPARE(window.findChild<QTableView*>("registerView")->currentIndex()
-                     .data(Qt::UserRole + 1).toString(), selected);
+        QCOMPARE(window.findChild<RegisterHandbook*>()->selectedObjectId(), selected);
     }
+    void requiresExplicitWholeDraftRecovery()
+    {
+        for (const bool missing : {true, false}) {
+            QTemporaryDir directory;
+            const auto path = makeProject(directory.path());
+            const auto draft = directory.filePath(".regmap-workbench/project.regmap.yaml.autosave.yaml");
+            const auto meta = directory.filePath(".regmap-workbench/project.regmap.yaml.autosave.meta.json");
+            {
+                ProjectController author;
+                QVERIFY(author.openProject(path));
+                QVERIFY(author.editWorkspace("Draft", [](auto& w) { w.name = "Draft"; }));
+                QVERIFY(QMetaObject::invokeMethod(&author, "writeRecoveryDraft", Qt::DirectConnection));
+            }
+            QVERIFY(!bytes(meta).isEmpty());
+            if (missing) QVERIFY(QFile::remove(meta));
+            else {
+                auto data = bytes(meta);
+                data.replace("draft_sha256", "wrong_sha256");
+                QFile file(meta);
+                QVERIFY(file.open(QIODevice::WriteOnly));
+                QCOMPARE(file.write(data), data.size());
+            }
+            const auto saved = bytes(path);
+            const auto original = bytes(draft);
+            MainWindow window;
+            bool safeDefault = false;
+            QTimer respond;
+            connect(&respond, &QTimer::timeout, &window, [&] {
+                auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+                if (!box) return;
+                auto* keep = box->findChild<QPushButton*>("keepRecoveryDraftButton");
+                safeDefault = keep && box->findChild<QPushButton*>("restoreLegacyRecoveryDraftButton") &&
+                    box->defaultButton() == keep;
+                if (keep) keep->click();
+                else box->reject();
+            });
+            respond.start(10);
+            QVERIFY(window.openProjectPath(path));
+            respond.stop();
+            QVERIFY(safeDefault);
+            auto* c = window.findChild<ProjectController*>();
+            QVERIFY(c && c->recoveryDraftDeferred());
+            QVERIFY(c->editWorkspace("Pending", [](auto& w){ w.name = "CurrentUnsaved"; }));
+            const auto info = c->recoveryDraftInfo(true);
+            QVERIFY(info && !info->mergeBaseAvailable);
+            QVERIFY(!c->restoreRecoveryDraft(regmap::MergePreference::disk, info->revision));
+            QVERIFY(!c->restoreRecoveryDraft(regmap::MergePreference::workbench, info->revision));
+            QCOMPARE(c->workspace()->name, std::string("CurrentUnsaved"));
+            QCOMPARE(bytes(draft), original);
+            QVERIFY(c->restoreRecoveryDraft(regmap::MergePreference::workbench, info->revision,
+                                            ProjectController::RecoveryMode::replaceEntireDraft));
+            QCOMPARE(c->workspace()->name, std::string("Draft"));
+            c->undo();
+            QCOMPARE(c->workspace()->name, std::string("CurrentUnsaved"));
+            QCOMPARE(bytes(path), saved);
+        }
+    }
+
+    void reviewsAfterCancelledExternalSave_data()
+    {
+        QTest::addColumn<bool>("race");
+        QTest::newRow("confirm-reviewed-version") << false;
+        QTest::newRow("disk-changes-during-confirmation") << true;
+    }
+    void reviewsAfterCancelledExternalSave()
+    {
+        QFETCH(bool, race);
+        QTemporaryDir directory;
+        const auto path = makeProject(directory.path());
+        MainWindow window;
+        window.show();
+        QVERIFY(window.openProjectPath(path));
+        auto* c = window.findChild<ProjectController*>();
+        auto* save = window.findChild<QAction*>("saveSyncAction");
+        auto* reject = window.findChild<QPushButton*>("rejectAllExternalButton");
+        auto* resolve = window.findChild<QPushButton*>("resolveExternalSaveButton");
+        QVERIFY(c && save && reject && resolve);
+        QTRY_VERIFY_WITH_TIMEOUT(!c->generationPending(), 30000);
+        auto disk = *c->workspace();
+        QVERIFY(c->editWorkspace("Local", [](auto& w) {
+            w.addressSpaces[0].blocks[0].registers[0].description = "Local change";
+        }));
+        disk.addressSpaces[0].blocks[0].registers[1].description = "Disk change";
+        QVERIFY(regmap::saveProjectFile(*c->manifest(), disk).empty());
+        const auto saved = bytes(path);
+        QTRY_VERIFY_WITH_TIMEOUT(c->hasExternalProjectChange() && !c->externalChanges().empty(), 10000);
+        QTimer respond;
+        int prompts = 0;
+        bool overwrite = false;
+        bool raced = false;
+        connect(&respond, &QTimer::timeout, &window, [&] {
+            auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            if (!box) return;
+            auto* button = box->findChild<QPushButton*>(
+                overwrite ? "overwriteExternalProjectButton" : "cancelExternalProjectButton");
+            if (!button || !button->isEnabled()) { box->reject(); return; }
+            ++prompts;
+            if (overwrite && race) {
+                disk.name = "Newer revision";
+                raced = regmap::saveProjectFile(*c->manifest(), disk).empty();
+            }
+            button->click();
+        });
+        respond.start(10);
+        save->trigger();
+        QCOMPARE(prompts, 1);
+        save->trigger();
+        QCOMPARE(prompts, 1);
+        QVERIFY(reject->isEnabled());
+        reject->click();
+        QTRY_VERIFY(c->externalChanges().empty());
+        QVERIFY(c->isDirty());
+        QCOMPARE(bytes(path), saved);
+        QTRY_VERIFY(resolve->isVisible());
+        save->trigger();
+        QCOMPARE(prompts, 2);
+        save->trigger();
+        QCOMPARE(prompts, 2);
+        QVERIFY(c->isDirty());
+        QCOMPARE(bytes(path), saved);
+        overwrite = true;
+        resolve->click();
+        QCOMPARE(prompts, 3);
+        if (race) {
+            QVERIFY(raced);
+            QVERIFY(c->isDirty());
+            QVERIFY(c->hasExternalProjectChange());
+            QCOMPARE(c->workspace()->addressSpaces[0].blocks[0].registers[0].description,
+                     std::string("Local change"));
+            QVERIFY(bytes(path).contains("Newer revision"));
+            QVERIFY(bytes(path).contains("Disk change"));
+            QVERIFY(!bytes(path).contains("Local change"));
+        } else {
+            QVERIFY(!c->isDirty());
+            QVERIFY(!c->hasExternalProjectChange());
+            QVERIFY(bytes(path).contains("Local change"));
+            QVERIFY(!bytes(path).contains("Disk change"));
+            c->finishPendingWorkbookSave();
+        }
+    }
+
+    void preservesDeferredRecoveryAcrossDiscard_data()
+    {
+        QTest::addColumn<QString>("action");
+        for (const char* action : {"close", "switch", "reload", "discard-draft"})
+            QTest::newRow(action) << QString::fromLatin1(action);
+    }
+
+    void preservesDeferredRecoveryAcrossDiscard()
+    {
+        QFETCH(QString, action);
+        QTemporaryDir directory, another;
+        const auto path = makeProject(directory.path());
+        const auto other = makeProject(another.path());
+        const auto stem = directory.filePath(".regmap-workbench/project.regmap.yaml.autosave");
+        const auto files = [&] {
+            return QList<QByteArray>{bytes(stem+".yaml"), bytes(stem+".base.json"), bytes(stem+".meta.json")};
+        };
+        {
+            ProjectController writer;
+            QVERIFY(writer.openProject(path));
+            QVERIFY(writer.editWorkspace("Earlier", [](auto& w) { w.name = "Earlier"; }));
+            QVERIFY(QMetaObject::invokeMethod(&writer, "writeRecoveryDraft", Qt::DirectConnection));
+        }
+        const auto original = files();
+        for (const auto& data : original) QVERIFY(!data.isEmpty());
+        {
+            MainWindow window;
+            QTimer respond;
+            QStringList pressed;
+            connect(&respond, &QTimer::timeout, &window, [&] {
+                auto* dialog = QApplication::activeModalWidget();
+                if (!dialog) return;
+                for (const auto* name : {action == "discard-draft" ? "discardRecoveryDraftButton" : "keepRecoveryDraftButton",
+                                         "discardUnsavedChangesButton", "reloadExternalProjectButton"}) {
+                    if (auto* button = dialog->findChild<QPushButton*>(name)) {
+                        pressed << name;
+                        button->click();
+                        return;
+                    }
+                }
+                dialog->close();
+            });
+            respond.start(10);
+            QVERIFY(window.openProjectPath(path));
+            auto* c = window.findChild<ProjectController*>();
+            QVERIFY(c);
+            if (action == "discard-draft") {
+                QVERIFY(pressed.contains("discardRecoveryDraftButton"));
+                for (const auto& data : files()) QVERIFY(data.isEmpty());
+                QVERIFY(!c->recoveryDraftInfo(true));
+                return;
+            }
+            QVERIFY(c->recoveryDraftDeferred());
+            QVERIFY(c->editWorkspace("Current", [](auto& w) { w.addressSpaces[0].description = "Current"; }));
+            if (action == "reload") {
+                auto disk = *c->workspace();
+                disk.addressSpaces[0].description = "Disk";
+                QVERIFY(regmap::saveProjectFile(*c->manifest(), disk).empty());
+                c->save();
+                QVERIFY(pressed.contains("reloadExternalProjectButton"));
+                QVERIFY(!c->isDirty());
+                QCOMPARE(c->workspace()->addressSpaces[0].description, std::string("Disk"));
+            } else {
+                if (action == "switch") {
+                    QMimeData data;
+                    data.setUrls({QUrl::fromLocalFile(other)});
+                    QDragEnterEvent enter(QPoint(12,12), Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+                    QApplication::sendEvent(&window, &enter);
+                    QVERIFY(enter.isAccepted());
+                    QDropEvent drop(QPointF(12,12), Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+                    QApplication::sendEvent(&window, &drop);
+                    QCOMPARE(QFileInfo(QString::fromStdWString(c->manifestPath().wstring())), QFileInfo(other));
+                } else QVERIFY(window.close());
+                QVERIFY(pressed.contains("discardUnsavedChangesButton"));
+            }
+            QCOMPARE(files(), original);
+        }
+        ProjectController reopened;
+        QVERIFY(reopened.openProject(path));
+        const auto info = reopened.recoveryDraftInfo(true);
+        QVERIFY(info && info->mergeBaseAvailable);
+        QCOMPARE(files(), original);
+    }
+
+    void protectsRecoverySubtreesAndStalePreviews()
+    {
+        for (const auto variant : {"edit", "add", "reverse", "stale"}) {
+            const bool reverse = QByteArray(variant) == "reverse";
+            const bool stale = QByteArray(variant) == "stale";
+            QTemporaryDir directory;
+            const auto path = makeProject(directory.path());
+            const auto original = bytes(path);
+            const auto draft = directory.filePath(".regmap-workbench/project.regmap.yaml.autosave.yaml");
+            {
+                ProjectController author;
+                QVERIFY(author.openProject(path));
+                auto disk = *author.workspace();
+                const auto change = [variant](auto& w) {
+                    auto& regs = w.addressSpaces.front().blocks.front().registers;
+                    if (QByteArray(variant) == "add") {
+                        auto reg = regs.back();
+                        reg.id = "added"; reg.name = "ADDED"; reg.offset = 128;
+                        regs.push_back(reg);
+                    } else regs.back().description = "Edited";
+                };
+                const auto removeParent = [](auto& w) {
+                    auto& blocks = w.addressSpaces.front().blocks;
+                    blocks.erase(blocks.begin());
+                };
+                QVERIFY(author.editWorkspace("Draft", [&](auto& w) {
+                    if (reverse) removeParent(w); else change(w);
+                }));
+                QVERIFY(QMetaObject::invokeMethod(&author, "writeRecoveryDraft", Qt::DirectConnection));
+                if (reverse) change(disk);
+                else if (stale) disk.addressSpaces.front().blocks.front().registers.back().description = "Disk";
+                else removeParent(disk);
+                QVERIFY(regmap::saveProjectFile(*author.manifest(), disk).empty());
+            }
+            ProjectController reader;
+            QVERIFY(reader.openProject(path));
+            const auto saved = bytes(path);
+            const auto earlier = bytes(draft);
+            QVERIFY(!earlier.isEmpty());
+            const auto preview = reader.recoveryDraftInfo(true);
+            QVERIFY(preview && preview->mergeBaseAvailable);
+            QCOMPARE(preview->conflictCount, std::size_t{1});
+            if (stale) {
+                QFile file(path);
+                QVERIFY(file.open(QIODevice::WriteOnly));
+                QCOMPARE(file.write(original), original.size());
+                file.close();
+                QVERIFY(!reader.restoreRecoveryDraft(regmap::MergePreference::disk, preview->revision));
+                QVERIFY(reader.recoveryDraftDeferred());
+                QVERIFY(!reader.isDirty() && !reader.canUndo());
+                QCOMPARE(bytes(draft), earlier);
+                QCOMPARE(bytes(path), original);
+                continue;
+            }
+            QVERIFY(reader.restoreRecoveryDraft(reverse ? regmap::MergePreference::disk
+                                                       : regmap::MergePreference::workbench, preview->revision));
+            QCOMPARE(reader.workspace()->addressSpaces.front().blocks.size(), std::size_t{2});
+            const auto& regs = reader.workspace()->addressSpaces.front().blocks.front().registers;
+            const bool added = QByteArray(variant) == "add";
+            QCOMPARE(regs.size(), added ? std::size_t{31} : std::size_t{30});
+            if (added) QCOMPARE(regs.back().id, std::string("added"));
+            else QCOMPARE(regs.back().description, std::string("Edited"));
+            QCOMPARE(reader.isDirty(), !reverse);
+            QCOMPARE(reader.canUndo(), !reverse);
+            QCOMPARE(bytes(path), saved);
+        }
+    }
+
+    void protectsWorkbookDuringFirstSave()
+    {
+        for (const auto variant : {"writable", "readonly", "during-render"}) {
+            QTemporaryDir directory;
+            const auto path = directory.filePath("Second.regmap.yaml");
+            const auto output = directory.filePath("generated/register-map.xlsx");
+            QVERIFY(QDir().mkpath(directory.filePath("generated")));
+            ProjectController editor;
+            QVERIFY(editor.beginUntitled());
+            QVERIFY(editor.editWorkspace("Draft", [](auto& w){w.name = "Pending";}));
+            const bool late = QByteArray(variant) == "during-render";
+            if (late) QVERIFY(editor.createProject(path));
+            QFile file(output);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QCOMPARE(file.write("sentinel"), 8);
+            file.close();
+            if (QByteArray(variant) == "readonly") QVERIFY(file.setPermissions(QFile::ReadOwner));
+            const auto permissions = file.permissions();
+            if (late) {
+                editor.finishPendingWorkbookSave();
+                QVERIFY(!editor.generatedArtifactIsCurrent(0));
+                QVERIFY(!editor.diagnostics().empty());
+                ProjectController reopened;
+                QVERIFY(reopened.openProject(path));
+                QTRY_VERIFY_WITH_TIMEOUT(!reopened.generationPending(), 30000);
+                QVERIFY(!reopened.generatedArtifactIsCurrent(0));
+                QVERIFY(!reopened.diagnostics().empty());
+            } else {
+                QVERIFY(!editor.createProject(path));
+                QVERIFY(editor.isUntitled() && editor.isDirty() && editor.canUndo());
+                QVERIFY(!QFileInfo::exists(path));
+            }
+            QCOMPARE(bytes(output), QByteArray("sentinel"));
+            QCOMPARE(file.permissions(), permissions);
+            QVERIFY(file.setPermissions(QFile::ReadOwner | QFile::WriteOwner));
+            QVERIFY(file.remove());
+            if (late) editor.generateNow();
+            else QVERIFY(editor.createProject(path));
+            editor.finishPendingWorkbookSave();
+            QVERIFY(editor.generatedArtifactIsCurrent(0));
+        }
+    }
+
+    void rechecksWorkbookAfterInterruptedSave()
+    {
+        for (const bool replaced : {false, true}) {
+            QTemporaryDir directory;
+            const auto path = directory.filePath("project.regmap.yaml");
+            const auto output = directory.filePath("generated/register-map.xlsx");
+            const auto pending = directory.filePath(".regmap-workbench/project.regmap.yaml.xlsx.pending");
+            QByteArray previous;
+            {
+                ProjectController writer;
+                QVERIFY(writer.beginUntitled());
+                QVERIFY(writer.createProject(path));
+                writer.finishPendingWorkbookSave();
+                QVERIFY(writer.generatedArtifactIsCurrent(0));
+                previous = bytes(output);
+                QVERIFY(writer.editWorkspace("Rename", [](auto& w) { w.name = "Updated"; }));
+                writer.save();
+                QVERIFY(writer.generationPending());
+            }
+            QCOMPARE(bytes(output),previous);
+            QVERIFY(!bytes(pending).isEmpty());
+            if (replaced) {
+                QFile other(output);
+                QVERIFY(other.setPermissions(QFile::ReadOwner | QFile::WriteOwner));
+                QVERIFY(other.open(QIODevice::WriteOnly));
+                QCOMPARE(other.write("replacement"),11);
+                other.close();
+            }
+            ProjectController reader;
+            QVERIFY(reader.openProject(path));
+            QTRY_VERIFY_WITH_TIMEOUT(!reader.generationPending(),30000);
+            QCOMPARE(reader.generatedArtifactIsCurrent(0), !replaced);
+            if (replaced) QCOMPARE(bytes(output),QByteArray("replacement"));
+            else {
+                QVERIFY(bytes(output) != previous);
+                QVERIFY(!QFileInfo::exists(pending));
+            }
+            QVERIFY(QFile::setPermissions(output, QFile::ReadOwner | QFile::WriteOwner));
+        }
+    }
+
+    void openingDeferredProjectDoesNotClaimSomeoneElsesWorkbook()
+    {
+        for (const bool shared : {false, true}) {
+            QTemporaryDir directory;
+            const auto path = makeProject(directory.path());
+            const auto output = directory.filePath("generated/register-map.xlsx");
+            const auto original = bytes(path);
+            QVERIFY(!original.isEmpty());
+            const auto other = directory.filePath("other.regmap.yaml");
+            QFile file(other);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            const auto contents = QByteArray(original).replace("Usability fixture", "Another project");
+            QVERIFY(contents != original);
+            QCOMPARE(file.write(contents), contents.size());
+            file.close();
+            if (shared) {
+                ProjectController owner;
+                QVERIFY(owner.openProject(path));
+                QTRY_VERIFY_WITH_TIMEOUT(!owner.generationPending(), 30000);
+                QVERIFY(owner.generatedArtifactIsCurrent(0));
+            } else {
+                QVERIFY(QDir().mkpath(directory.filePath("generated")));
+                QFile independent(output);
+                QVERIFY(independent.open(QIODevice::WriteOnly));
+                QCOMPARE(independent.write("not owned"), 9);
+            }
+            const auto first = bytes(output);
+            const auto permissions = QFile::permissions(output);
+            QVERIFY(!first.isEmpty());
+            for (int i = 0; i < 2; ++i) {
+                ProjectController reader;
+                QVERIFY(reader.openProject(other));
+                QTRY_VERIFY_WITH_TIMEOUT(!reader.generationPending(), 30000);
+                QVERIFY(!reader.generatedArtifactIsCurrent(0));
+                QVERIFY(!reader.diagnostics().empty());
+                QCOMPARE(bytes(output), first);
+                QVERIFY(reader.editWorkspace("Rename", [](auto& w){w.name += " edited";}));
+                reader.save();
+                reader.finishPendingWorkbookSave();
+                QVERIFY(!reader.isDirty());
+                QCOMPARE(bytes(output), first);
+                QCOMPARE(QFile::permissions(output), permissions);
+            }
+            QVERIFY(QFile::setPermissions(output, QFile::ReadOwner | QFile::WriteOwner));
+        }
+    }
+
     void reviewsDeferredRecoveryWithoutOverwritingIt()
     {
         QTemporaryDir directory;
@@ -570,11 +939,10 @@ private slots:
                 dialog->detailedText().contains("Draft description");
             dialog->findChild<QPushButton*>("restoreRecoveryKeepDraftButton")->click();
         });
-        auto* tree = window.findChild<QTreeView*>("hierarchyView");
-        QVERIFY(tree);
-        const auto root = tree->model()->index(0, 0);
-        Q_EMIT tree->customContextMenuRequested(tree->visualRect(root).center());
-        auto* menu = window.findChild<QMenu*>("hierarchyContextMenu");
+        auto* options = window.findChild<QAbstractButton*>("handbookMenu");
+        QVERIFY(options);
+        options->click();
+        auto* menu = options->findChild<QMenu*>();
         auto* recovery = window.findChild<QAction*>("recoveryDraftAction");
         QVERIFY(menu && recovery && menu->actions().contains(recovery));
         QTest::mouseClick(menu, Qt::LeftButton, Qt::NoModifier, menu->actionGeometry(recovery).center());

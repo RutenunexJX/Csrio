@@ -63,9 +63,12 @@ struct ArtifactWriteOutcome {
     bool permissionsChanged{false};
 };
 
+enum class ArtifactWriteMode { update, createOnly };
+
 [[nodiscard]] ArtifactWriteOutcome writeGeneratedArtifact(
     const GeneratedArtifact& artifact, std::vector<Diagnostic>& diagnostics,
-    const GenerationObserver& observer = {});
+    const GenerationObserver& observer = {}, ArtifactWriteMode mode = ArtifactWriteMode::update,
+    const std::string& expectedSha256 = {});
 
 [[nodiscard]] std::vector<Diagnostic> writeGeneratedArtifacts(
     const std::vector<GeneratedArtifact>& artifacts, const GenerationObserver& observer = {});

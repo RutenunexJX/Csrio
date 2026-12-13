@@ -231,6 +231,7 @@ private slots:
         window.resize(1440, 900);
         window.show();
         window.activateWindow();
+        window.findChild<QAction*>("editRegisterRangeAction")->trigger();
         QTest::qWait(50);
 
         auto* registers = window.findChild<QTableView*>("registerView");
@@ -352,6 +353,7 @@ private slots:
         QVERIFY(createFixture(manifest));
         auto window = std::make_unique<MainWindow>();
         QVERIFY(window->openProjectPath(manifest));
+        window->findChild<QAction*>("editRegisterRangeAction")->trigger();
         window->show();
         auto* table = window->findChild<QTableView*>("registerView");
         QVERIFY(table);
@@ -374,6 +376,7 @@ private slots:
         QVERIFY(createFixture(manifest));
         MainWindow window;
         QVERIFY(window.openProjectPath(manifest));
+        window.findChild<QAction*>("editRegisterRangeAction")->trigger();
         window.resize(1440, 900);
         window.show();
         window.activateWindow();
@@ -419,6 +422,7 @@ private slots:
         QVERIFY(createFixture(manifest));
         MainWindow window;
         QVERIFY(window.openProjectPath(manifest));
+        window.findChild<QAction*>("editRegisterRangeAction")->trigger();
         window.resize(960, 720); window.show(); window.activateWindow(); QTest::qWait(40);
         QCOMPARE(window.size(), QSize(960, 720));
         QVERIFY(!window.findChild<QLabel*>("windowTitleLabel")->text().contains("[*]"));
@@ -556,7 +560,6 @@ int main(int argc, char** argv) {
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, profile.path());
     app.setOrganizationName("RegMapTests"); app.setApplicationName("RegMapElaRemainingContracts");
-    QSettings{}.setValue("ui/openProjectsInHandbook", false);
     if (qEnvironmentVariableIsSet("REGMAP_UI_REVIEW")) {
         WorkbenchTheme::apply(app, WorkbenchTheme::Mode::light);
         QTemporaryDir project;

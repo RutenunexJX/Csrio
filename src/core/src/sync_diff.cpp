@@ -121,13 +121,15 @@ void insertSnapshot(std::map<ObjectId, Snapshot, std::less<>>& values, Snapshot 
 }
 
 void insertFieldSnapshots(std::map<ObjectId, Snapshot, std::less<>>& values,
-                          const std::vector<Field>& fields, const ObjectId& parent)
+                          const std::vector<Field>& fields, const ObjectId& parent, DiffProperties mode)
 {
     for (std::size_t fieldIndex = 0; fieldIndex < fields.size(); ++fieldIndex) {
         const auto& field = fields[fieldIndex];
+        auto key = fingerprint(field);
+        if (mode == DiffProperties::effective) appendPart(key, field.resetValue);
         insertSnapshot(
             values,
-            Snapshot{ObjectKind::field, field.id, field.name, fingerprint(field), parent,
+            Snapshot{ObjectKind::field, field.id, field.name, std::move(key), parent,
                      fieldIndex, field.source});
         for (std::size_t enumIndex = 0; enumIndex < field.enumValues.size(); ++enumIndex) {
             const auto& enumValue = field.enumValues[enumIndex];
@@ -135,11 +137,11 @@ void insertFieldSnapshots(std::map<ObjectId, Snapshot, std::less<>>& values,
                                             fingerprint(enumValue), field.id, enumIndex,
                                             enumValue.source});
         }
-        insertFieldSnapshots(values, field.members, field.id);
+        insertFieldSnapshots(values, field.members, field.id, mode);
     }
 }
 
-[[nodiscard]] std::map<ObjectId, Snapshot, std::less<>> snapshots(const Workspace& workspace)
+[[nodiscard]] std::map<ObjectId, Snapshot, std::less<>> snapshots(const Workspace& workspace, DiffProperties mode)
 {
     std::map<ObjectId, Snapshot, std::less<>> result;
     insertSnapshot(result, Snapshot{ObjectKind::workspace, workspace.id, workspace.name,
@@ -168,7 +170,7 @@ void insertFieldSnapshots(std::map<ObjectId, Snapshot, std::less<>>& values,
                                             fingerprint(enumValue), reg.id, enumIndex,
                                             enumValue.source});
                 }
-                insertFieldSnapshots(result, reg.fields, reg.id);
+                insertFieldSnapshots(result, reg.fields, reg.id, mode);
             }
         }
     }
@@ -211,14 +213,14 @@ struct WorkspaceDiffSnapshot::Data {
     std::map<ObjectId, Snapshot, std::less<>> values;
 };
 
-WorkspaceDiffSnapshot::WorkspaceDiffSnapshot(const Workspace& workspace)
-    : data_(std::make_shared<const Data>(Data{snapshots(workspace)}))
+WorkspaceDiffSnapshot::WorkspaceDiffSnapshot(const Workspace& workspace, DiffProperties mode)
+    : data_(std::make_shared<const Data>(Data{snapshots(workspace, mode)}))
 {
 }
 
-std::vector<ModelChange> diffWorkspaces(const Workspace& before, const Workspace& after)
+std::vector<ModelChange> diffWorkspaces(const Workspace& before, const Workspace& after, DiffProperties mode)
 {
-    return diffWorkspaces(WorkspaceDiffSnapshot(before), WorkspaceDiffSnapshot(after));
+    return diffWorkspaces(WorkspaceDiffSnapshot(before, mode), WorkspaceDiffSnapshot(after, mode));
 }
 
 std::vector<ModelChange> diffWorkspaces(

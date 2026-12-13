@@ -19,6 +19,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QResizeEvent>
+#include <QShortcut>
 #include <QVBoxLayout>
 #include <algorithm>
 #include <array>
@@ -358,6 +359,10 @@ HandbookFields::HandbookFields(ProjectController& controller, const QString& reg
             layout_->addWidget(row);
             rows_.insert(row->id, row);
             connect(row->pick, &QAbstractButton::clicked, this, [this, row] { emit fieldRequested(row->id); });
+            row->setContextMenuPolicy(Qt::CustomContextMenu);
+            connect(row, &QWidget::customContextMenuRequested, this, [this, row](const QPoint& pos) {
+                emit menuRequested(row->id, row->mapToGlobal(pos));
+            });
             connect(row->edit, &QPushButton::clicked, this, &HandbookFields::beginEdit);
             self(self, field.members, row->lsb, path, depth + 1);
         }
@@ -370,6 +375,19 @@ HandbookFields::HandbookFields(ProjectController& controller, const QString& reg
         row->resetWidth = heading_->resetWidth;
     }
     prepareLayoutWidth(width());
+}
+
+QLineEdit* HandbookFields::nameEditor(const QString& fieldId)
+{
+    auto* row = rows_.value(fieldId);
+    if (!row || editing()) return nullptr;
+    auto* edit = new QLineEdit(row->pick->text(), row);
+    edit->setAccessibleName(tr("Field name"));
+    edit->setMinimumWidth(1);
+    row->pick->hide();
+    row->edit->hide();
+    row->identity->insertWidget(0, edit, 1);
+    return edit;
 }
 
 void HandbookFields::selectField(const QString& fieldId)
@@ -385,6 +403,29 @@ void HandbookFields::selectField(const QString& fieldId)
     if (!ruler_) return;
     auto* row = rows_.value(selected_);
     static_cast<BitRuler*>(ruler_)->select(selected_, row ? row->lsb : 0, row ? row->msb : 0);
+}
+
+QWidget* HandbookFields::requestAdjacentField(int step)
+{
+    const auto* row = rows_.value(selected_);
+    if (!row) return nullptr;
+    // The vertical layout follows document order, including nested fields.
+    const int index = layout_->indexOf(row) + step;
+    if (index < 0 || index >= layout_->count()) return nullptr;
+    auto* next = dynamic_cast<Row*>(layout_->itemAt(index)->widget());
+    if (!next || next == heading_) return nullptr;
+    const QPointer<QWidget> target(next);
+    emit fieldRequested(next->id);
+    return target;
+}
+
+void HandbookFields::editDescription()
+{
+    beginEdit();
+    if (description_) {
+        description_->setFocus(Qt::ShortcutFocusReason);
+        description_->selectAll();
+    }
 }
 
 void HandbookFields::setChangeMarks(const QHash<QString, QString>& marks)
@@ -462,6 +503,7 @@ void HandbookFields::beginEdit()
     description_->setPlaceholderText(tr("Description"));
     description_->setFixedHeight(std::max(45, 2*description_->fontMetrics().lineSpacing()+10));
     description_->setPlainText(originalDescription_);
+    initialEditorText_ = description_->document()->toRawText();
     row->resetCaption = label(tr("Reset"), editor_);
     row->descriptionCaption = label(tr("Description"), editor_);
     row->resetCaption->setObjectName(QStringLiteral("handbookFieldHeading"));
@@ -508,6 +550,10 @@ void HandbookFields::beginEdit()
     row->position(preparedWidth_);
     connect(apply_, &QPushButton::clicked, this, [this] { resolveNavigation(true); });
     connect(cancel_, &QPushButton::clicked, this, [this] { resolveNavigation(false); });
+    auto* applyKeys = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_Return), editor_);
+    applyKeys->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(applyKeys, &QShortcut::activated, apply_, &QPushButton::click);
+    apply_->setToolTip(tr("Apply (Ctrl+Enter)"));
     connect(stay_, &QPushButton::clicked, this, [this] {
         clearPending();
         (reset_->isEnabled() ? static_cast<QWidget*>(reset_) : static_cast<QWidget*>(description_))->setFocus();
@@ -533,11 +579,19 @@ void HandbookFields::clearPending()
     rows_.value(selected_)->positionActions(preparedWidth_);
 }
 
+QString HandbookFields::editedDescription() const
+{
+    // QTextDocument normalizes line breaks, and toPlainText also folds non-breaking spaces.
+    auto text = description_->document()->toRawText();
+    if (text == initialEditorText_) return originalDescription_;
+    return text.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+}
+
 void HandbookFields::requestNavigation(std::function<void()> continuation)
 {
     if (!continuation) return;
     if (editing() && (reset_->text() != originalReset_ ||
-                      description_->toPlainText() != originalDescription_)) {
+                      editedDescription() != originalDescription_)) {
         pending_ = std::move(continuation);
         apply_->setText(tr("Apply && continue"));
         cancel_->setText(tr("Discard && continue"));
@@ -598,7 +652,7 @@ bool HandbookFields::applyEditor()
     auto* row = rows_.value(selected_);
     if (!reg || !row) return fail(tr("This field is no longer present."));
     const auto text = reset_->text().trimmed();
-    const auto description = description_->toPlainText();
+    const auto description = editedDescription();
     auto nextReset = reg->resetValue;
     if (text != originalReset_) {
         const bool fullWidth = row->lsb == 0 && row->msb+1 == reg->width;

@@ -8,7 +8,6 @@
 #include <ElaMenu.h>
 #include <ElaScrollBar.h>
 #include <ElaText.h>
-#include <ElaTreeView.h>
 #include <ElaListView.h>
 #include <ElaTableView.h>
 #include <QAction>
@@ -22,7 +21,6 @@
 #include <QSignalSpy>
 #include <QStandardItemModel>
 #include <QTest>
-#include <QTreeView>
 #include <QVBoxLayout>
 #include <QWheelEvent>
 #include <QWidgetAction>
@@ -207,18 +205,8 @@ private slots:
         QVERIFY(!overlay->isVisible());
     }
 
-    void treeAndSemanticLabelsRetainQtContracts()
+    void semanticLabelsRetainQtContracts()
     {
-        QTreeView tree; QStandardItemModel model;
-        auto* parent = new QStandardItem("Workspace");
-        auto* child = new QStandardItem("Page"); child->setCheckable(true);
-        parent->appendRow(child); model.appendRow(parent); tree.setModel(&model);
-        WorkbenchControls::styleHierarchy(&tree); tree.resize(480,300); tree.show();
-        QVERIFY(tree.isAnimated());
-        tree.expand(model.index(0,0));
-        ElaTreeView::finishExpansion(&tree);
-        tree.setCurrentIndex(model.index(0,0,model.index(0,0)));
-        QTest::keyClick(&tree, Qt::Key_Space); QCOMPARE(child->checkState(), Qt::Checked);
         std::unique_ptr<QLabel> text(WorkbenchControls::label("Error", nullptr));
         QVERIFY(text->inherits("ElaText")); QCOMPARE(text->font().pointSizeF(), 10.0);
         QPalette palette = text->palette(); palette.setColor(QPalette::WindowText, QColor("#c63131"));
@@ -286,7 +274,7 @@ private slots:
         host.resize(640,480); host.show();
         for (int iteration = 0; iteration < 8; ++iteration) {
             const QList<QAbstractItemView*> views{
-                new ElaListView(&host), new ElaTreeView(&host), new ElaTableView(&host)};
+                new ElaListView(&host), new ElaTableView(&host)};
             for (auto* view : views) {
                 layout->addWidget(view); view->setModel(model);
                 view->show(); host.activateWindow(); view->setFocus();
@@ -297,18 +285,18 @@ private slots:
         }
     }
 
-    void actualWorkbenchDrawersRetainFocusAndSizes()
+    void handbookDrawersRetainFocusAndSizes()
     {
         QTemporaryDir project;
         const auto path = project.filePath("native.regmap.yaml");
         QVERIFY(createFixture(path));
         QSettings().clear();
-        QSettings{}.setValue("ui/openProjectsInHandbook", false);
         MainWindow window; QVERIFY(window.openProjectPath(path));
         window.resize(1440,900); window.show(); QTest::qWait(30); window.resize(1440,900);
         auto* toggle = window.findChild<QAction*>("toggleResultsAction");
         auto* results = window.findChild<QWidget*>("resultsPanel");
         auto* resultsDrawer = results ? results->findChild<ElaDrawerArea*>() : nullptr;
+        window.findChild<QAction*>("editRegisterRangeAction")->trigger();
         auto* table = window.findChild<QTableView*>("registerView");
         auto* fields = window.findChild<QTableView*>("fieldView");
         QVERIFY(toggle && results && resultsDrawer && table && fields);

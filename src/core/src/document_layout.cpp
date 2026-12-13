@@ -1,17 +1,16 @@
 #include "regmap/core/document_layout.hpp"
 #include <algorithm>
-#include <limits>
 #include <tuple>
 
 namespace regmap {
-std::vector<const Register*> documentRegisters(const RegisterBlock& block, bool preserveUnrankedOrder)
+std::vector<const Register*> documentRegisters(const RegisterBlock& block)
 {
     std::vector<const Register*> result;
     for (const auto& reg : block.registers) result.push_back(&reg);
-    if (preserveUnrankedOrder && std::ranges::none_of(result, [](const Register* reg) { return reg->displayOrder.has_value(); })) return result;
+    if (std::ranges::none_of(result, [](const Register* reg) { return reg->displayOrder.has_value(); })) return result;
     std::ranges::sort(result, [](const Register* a, const Register* b) {
-        return std::tuple{a->displayOrder.value_or(std::numeric_limits<std::uint64_t>::max()), a->offset, a->id}
-             < std::tuple{b->displayOrder.value_or(std::numeric_limits<std::uint64_t>::max()), b->offset, b->id};
+        if (a->displayOrder.has_value() != b->displayOrder.has_value()) return a->displayOrder.has_value();
+        return std::tie(a->displayOrder, a->offset, a->id) < std::tie(b->displayOrder, b->offset, b->id);
     });
     return result;
 }

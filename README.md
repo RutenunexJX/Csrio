@@ -1,6 +1,6 @@
 # Csrio
 
-Csrio starts in the register handbook by default. Choose **Open project** or drop a project
+Csrio uses a single register handbook. Choose **Open project** or drop a project
 onto the window. Choose a Page and Block, expand a register,
 then select a field in the bit diagram or the table. **Edit** changes its reset value and
 description. **Changes** compares the current model with the revision read when the project
@@ -8,12 +8,11 @@ was opened, including edits adopted from disk during the session. **Done** resto
 previous reading position.
 
 Use the magnifying glass in the title bar to search. In narrow windows, search and theme
-controls move into **…**, and register descriptions appear below their names. The **…** menu
-also opens another project, shows **Results**, or switches to **Workbench** for structural editing. Choose **Handbook**
-in Workbench to return. The window remembers your explicit view choice for subsequent opens.
-In either view, press `Ctrl+S` to save and go to **Results > Generated** to open the workbook.
+controls move into **…**, and register descriptions appear below their names. Use **…** to open
+or create a project, add a Page, search, or show **Results**. Press `Ctrl+S` to save. Double-click
+the workbook under **Results > Generated** to open it.
 
-Workbench and `regmapc` edit the same YAML project and export a read-only XLSX workbook.
+Csrio and `regmapc` edit the same YAML project and export a read-only XLSX workbook.
 Older schema-v2 projects open directly, and their XLSX settings are retained.
 On Windows, a DeskGrid node can open a project, register, or field and retain unsaved edits
 while the node is collapsed.
@@ -61,7 +60,7 @@ replacement failures within a bounded interval and reject observed external file
 changes. Controlled file-lock regressions pass; the process behind the previously
 observed intermittent RM1103 failure has not been identified.
 
-## Workbench
+## Register handbook
 
 [Source repository](https://github.com/RutenunexJX/Csrio)
 
@@ -74,7 +73,7 @@ change. Project-local recovery drafts remain under `.regmap-workbench`. Existing
 identities, `regmap://` links, and preferences are preserved.
 
 ```text
-Workbench / regmapc <-> .regmap.yaml
+Csrio / regmapc <-> .regmap.yaml
                              |
                              +-> read-only XLSX
 ```
@@ -88,15 +87,11 @@ Workspace -> Page -> Register Block -> Register -> Field -> Enum Value
 
 ## Quick start
 
-1. For a new map, choose **Add first register** on the empty handbook to create a default Page, Block and Register in Workbench.
-2. In Workbench, click the register table's **+** row or press `Insert` in the table. To control names and layout explicitly,
-   right-click the Workspace/Page/Block tree and create the required Page, Block, and Register.
-3. Select a Block. Single-click a cell to select it; double-click or press `F2` to edit it.
-   Registers occupy fixed four-byte address slots.
-4. Set a Register to the structure type only when it contains Fields, then use its **Open Fields**
-   action to edit the bit layout. Scalar Registers need no Field setup.
-5. Resolve entries shown in **Problems**. Rejected edits leave the previous valid value unchanged
-   and identify the affected cell or object.
+1. Choose **Add first register**. Csrio creates the missing Page and Block and opens the name editor on the expanded register.
+2. Enter a name and press Enter. Use **Edit register** to set the offset, type, width, access, reset, and other properties.
+3. Choose **+ Field** to create a field. Select its name or a bit in the diagram and use **Edit** for its description and reset value.
+4. Right-click the Page or Block selector to change its properties. Use **+ Register** to append to the displayed Block.
+5. Use **Edit register range…** for multi-row changes. Right-click a register or field and choose **Field layout and enum values…** for detailed editing. **Done** closes the tool.
 6. Press `Ctrl+S`. On the first save, choose a project filename. In **Results > Generated**, verify that the workbook is **Synchronized**.
 7. Double-click the workbook in **Results > Generated**. Its first sheet is a Workspace overview; each Page
    has a separate detail sheet.
@@ -114,54 +109,37 @@ contracts.
 
 ## Current capabilities
 
-- Workbench-first creation and editing of every model level, with stable object IDs.
-- One local `.regmap.yaml`, `.yaml`, or `.yml` project can be dropped onto the Workbench window
+- The handbook identifies objects by stable ID, including identically named fields on different Pages.
+- In the focused list, use Up and Down to move between fields. F2 opens the selected
+  field description or renames the selected register. In a description, Enter inserts
+  a line break and Ctrl+Enter applies the edit.
+- One local `.regmap.yaml`, `.yaml`, or `.yml` project can be dropped onto the Csrio window
   to open it directly. Multiple-file drops are rejected, an invalid active edit blocks the
   replacement, and the existing unsaved-change confirmation still protects the current project.
-  The same checks apply when the file is dropped directly onto an active table or hierarchy
-  editor or a Tag/Access popup; a path is never inserted into the value being edited, and a popup
+  A project dropped onto an active table editor or a Tag/Access popup follows the same rules. A popup
   belonging to the previous project closes before a replacement opens.
-- Editable hierarchy, register and field tables, bit-field view, page/block context bar, and
-  inline enum-value table.
-- Hierarchy context menus create Pages, Register Blocks, and Registers at their natural parent;
-  copy/paste, rename, delete, expand, and collapse remain local to the navigation pane.
+- The Page and Block selectors have context menus for creating, editing, copying, moving and deleting their objects.
+  The **…** beside the Block also offers actions for the current scope.
   Deleting a Page or Block recursively reports how many Blocks, Registers, Fields/Members, Enum
   values, Range bounds, tags, non-zero Initial/Reset values, and descriptions will be removed.
   The confirmation defaults to cancel, cancellation explicitly reports that the hierarchy was
   kept, and one `Ctrl+Z` restores the complete deleted subtree.
-- Structure-register rows expose a dedicated **Open (N)** Fields button.
-- Trailing `+` rows for Register, Field, and Enum creation, plus context-sensitive `Insert`
-  from the hierarchy or active table; page and block base addresses appear once in
-  the context bar above the register table and remain directly editable.
-- Window geometry, the Workspace/editor/results splitter proportions, the advanced Field
-  column preference, and manually adjusted Register/Field column widths are restored after an
-  accepted application close. Columns auto-size only until a user layout exists; project-specific
-  selections and filters are not persisted.
+- **Edit register range…** opens a table for the current Block below the handbook. The focused
+  register, field and enum tables support a trailing `+` row and the `Insert` key. Choose **Back to range**
+  to return from the field tool or **Done** to return to the handbook.
+- Csrio restores window geometry, Results size, advanced column preferences and manual column widths.
 - New Blocks choose the first free Base for the preferred 4 KiB allocation, or the largest
   smaller power-of-two allocation that fits the Page. New 32-bit Registers use the next
-  four-byte-aligned Offset. If no valid address range remains, Workbench leaves the model and
+  four-byte-aligned Offset. If no valid address range remains, Csrio leaves the model and
   Undo history unchanged and reports which capacity must be adjusted.
-- Page and Register Block copy/paste and drag movement stay in the hierarchy. `Ctrl+C` carries
-  the complete selected subtree through the system clipboard, so it can be pasted into another
-  open Workbench window or project without losing Registers, Fields/Members, Enum values, or
+- Use **Copy page** or **Copy block** from the selector menu. The complete subtree can be
+  pasted into another open Csrio window or project without losing Registers, Fields/Members, Enum
   stable contract properties; pasted objects receive new stable IDs. A pasted Block keeps its
   Base when free and otherwise uses the first non-overlapping Base that fits the destination
   Page. A cross-Page Block move preserves its Base and is rejected before changing the model
-  when that Base, Page width, or Block name conflicts at the destination. Edit-menu and hierarchy
-  context actions name the copied kind and exact destination; incompatible hierarchy clipboard
-  data or an invalid destination disables Paste before execution.
-- Opening a populated project selects its first Block so Register creation and reordering are
-  immediately available. Selecting a Page or Workspace deliberately switches to an aggregate
-  view, where the read-only **Location** column identifies every Register's Page and Block and
-  Block-specific add and reorder operations require opening a Block again. The Location column
-  is hidden in an explicitly selected Block because every visible Register already shares that
-  parent. Double-click Location, or select it and press `Enter`/`Space`, to open the containing
-  Block while keeping that Register selected; the Register context menu exposes the same action
-  with the destination Block name. The
-  initial Block is also the active navigation object, so it can be favorited immediately and is
-  recorded in Recent.
-- Reopening a project resumes at its most recently visited Page, Block, or Register when that
-  object still exists. A removed object falls back safely to the first available Block.
+  when that Base, Page width, or Block name conflicts at the destination.
+- Switching Pages and Blocks preserves the last selected register, field, and scroll position
+  in each Block. Opening another project clears that state.
 - Register context menus duplicate a complete Register contract, including Fields/Members, Enum
   values, Range bounds, tags, values, and descriptions. The copy receives new stable IDs, a unique
   name, and the next four-byte-aligned Offset at the end of the Block. Existing Offsets never
@@ -207,19 +185,19 @@ contracts.
   or dropping the project that is already open is a no-op with explicit feedback; it never presents
   a replacement prompt or discards pending edits.
 - `Ctrl+S` commits the active cell and writes the project. Invalid edits keep focus in the editor.
-  A successful save updates the workbook automatically. The **Results** button below the result list
-  opens and closes the drawer. Its status tip gives the current save and output state.
-  Narrow windows give an open Field/Enum editor the full editing area, with **Back to Registers**
-  returning to the selected Register. Implicit Boolean values expand on demand.
+  A successful save updates the workbook automatically. **… > Results** or `Ctrl+J` opens and closes
+  the results drawer. In narrow windows, implicit Boolean values expand on demand.
   Wide windows retain the side-by-side editors and their saved proportions.
-- Workbook status and last update time, with a direct retry action.
-  Unsaved edits keep these rows visible as **Out of date**; Undo back to the saved model restores
-  **Synchronized** without rewriting unchanged files.
+- **Generated** shows workbook status, last update time and a retry action.
+  Unsaved edits show **Out of date**. Undoing back to the saved model restores
+  **Synchronized** if the workbook still matches.
+  When an external project update defers generation, a verified workbook from the
+  previous revision stays **Out of date** until regenerated. The drawer stays closed.
   External edits or deletion of these read-only files are detected automatically and surfaced in
   **Generated** with a direct retry path.
 - Title-bar search covers pages, blocks, register and field names, addresses, tags, enum values,
   and descriptions. Suggestions show each object's type and full Page/Block path.
-  Pressing Enter in the search box opens the next matching Workbench object.
+  Pressing Enter in the search box opens the next matching Csrio object.
   **All (N)** or `Ctrl+Shift+F` opens every matching result, including matches beyond the first 40
   suggestions, with object-type and Block filters. `Ctrl+Alt+Left` and `Ctrl+Alt+Right`
   step through object jumps, restoring the selected cell, filters, open editor,
@@ -262,7 +240,7 @@ contracts.
   Complete Register and Field ranges can be copied separately from ordinary cell text, preserving
   nested Fields/Members, Enum values, ranges, tags, and values while assigning new stable IDs.
   The complete-definition payload uses the system clipboard and can be pasted into another open
-  Workbench window or project. Paste starts after the current Register or Field and falls back to
+  Csrio window or project. Paste starts after the current Register or Field and falls back to
   an earlier free range only when no later range fits. Copy/Paste action names and availability
   follow the active Register or Field panel and display the complete-definition count held for
   that context. Paste tooltips name the destination Block, Register, or compound Field; an
@@ -295,15 +273,17 @@ contracts.
   Invalid, unchanged, or mismatched drafts cannot replace the loaded project, and restored source
   links continue to target that project.
   The recovery dialog previews changed values and actual conflicts. **Not Now** keeps the earlier
-  draft available from **Recovery Draft...** on the project root’s context menu and prevents later autosaves from replacing
-  it. A changed project or draft invalidates the preview and requires reopening it before restoring.
-  A persistent status badge distinguishes a pending crash backup, its last successful update, and
-  a backup-write failure. Every state explicitly says that the project itself remains unsaved
-  until **Save** completes.
+  draft available from **… > Recovery Draft…** and prevents later autosaves from replacing
+  it. Discarding later edits on close, switching projects or reloading from disk preserves this earlier
+  draft. A changed project, draft or baseline invalidates the preview. Reopen it before restoring.
+  When the baseline cannot be verified, **Not Now** is the default. **Restore Entire Draft**
+  explicitly replaces the current in-memory model, including unsaved edits, and can be undone.
+  Deleting a parent on one side and adding or changing a descendant on the other requires a
+  conflict decision for the subtree.
 - Pages, Blocks, and Registers can be starred as Favorites. The navigation menu keeps Favorites
   and the 12 most recently selected objects per Workspace, displays their complete Page/Block path,
-  and opens from **Navigate** or `Ctrl+K`. The star button, Page/Block/Register context
-  menus, and `Ctrl+Alt+F` all expose the same add/remove operation.
+  and opens from **… > Favorites and recent objects** or `Ctrl+K`. Right-click a Page, Block or
+  Register to add or remove a favorite. The keyboard shortcut is `Ctrl+Alt+F`.
 - `Ctrl+D` duplicates the current Register or Field only while its table (or active cell editor)
   has focus. It commits a valid in-place edit before copying, rejects an invalid edit without
   creating a copy, and never acts from Tag/Access popups, search, navigation, Enum, or result
@@ -311,6 +291,12 @@ contracts.
 - Deterministic, read-only XLSX generation uses one worksheet per
   Page, separates Blocks with section bands, and embeds collapsible bitfield details only for
   structure registers.
+- First save checks for an existing workbook before creating the project. Opening a project
+  with deferred outputs does not authorize replacement of an unrelated workbook. If the
+  editor cannot verify the existing file, move it to a safe location or choose a different
+  output path before using **Retry outputs**. During a save, a temporary fingerprint under
+  `.regmap-workbench` allows an interrupted update to resume only for the matching project
+  revision, output path and previous workbook contents.
 - `regmapc` exposes the same project through stable, API-versioned JSON commands for version and
   schema discovery, safe project initialization, summary, object listing, stable-ID lookup, validation,
   read-only stable-ID comparison,
@@ -327,7 +313,7 @@ contracts.
   `diff <before-project> <after-project>` reports deterministic Added, Removed, and Modified
   objects together with both project revisions and source locations. Modified entries include
   exact before/after property values; structural changes identify direct parent and sibling order,
-  and each existing side carries ready-to-pass Workbench navigation arguments. Callers therefore
+  and each existing side carries ready-to-pass Csrio navigation arguments. Callers therefore
   need neither follow-up object reads nor manual launch-argument construction merely to explain
   and locate a change. It writes no files and
   rejects a comparison if either saved project changes while the result is being prepared.
@@ -356,13 +342,13 @@ contracts.
   no-write revision conflict. `get-many` reads several requested stable IDs from one project
   revision, preserves request order and duplicates, and retains found objects when other IDs are
   missing. Every successful list/find/get object and each found `get-many` item also carries
-  a versioned, self-contained Workbench navigation descriptor with its absolute project path,
+  a versioned, self-contained Csrio navigation descriptor with its absolute project path,
   stable ID, kind, hierarchy path, and ready-to-pass `--project/--select` arguments. Patches can
   set properties or add, deep-copy, move,
   or remove hierarchy objects, and may be read from a file or standard input.
   Copy returns a deterministic old-to-new descendant ID map; Move preserves the object and
   descendant stable IDs. Copy may use `new_id: "auto"` and `unique_name: true` to assign a
-  collision-free derived ID family and the next Workbench-style sibling name without exposing
+  collision-free derived ID family and the next Csrio-style sibling name without exposing
   those bookkeeping steps to a host. Add may use `id: "auto"` and add/copy/move `parent_id` may
   reference `{"operation": N}` from an earlier operation, allowing a host to create and place a
   complete Page/Block/Register/Field/Enum hierarchy in one atomic patch without managing
@@ -385,9 +371,9 @@ contracts.
   being reported as current when another process saves the project concurrently. Automation can
   reposition a Field by setting `lsb`; the operation preserves width, derives MSB, and retains
   the complete Field identity and hierarchy. Page/Block `move` operations accept `before_id` so
-  external hosts can reproduce navigation-tree and generated-sheet/section ordering without
+  external hosts can reproduce Page and Block order in the handbook and workbook without
   recreating objects. A same-Block movable Register accepts `before_id` with the same Offset-slot
-  exchange used by Workbench dragging; fixed Register offsets remain anchored and the response
+  exchange used by Csrio dragging; fixed Register offsets remain anchored and the response
   reports the moved Register's final Offset. A parseable project with existing validation errors
   can be repaired by one
   guarded patch; remaining errors or replacement Problems reject the complete patch without
@@ -405,27 +391,30 @@ contracts.
   `base: "auto"` with a positive explicit or
   copied Size to select the lowest free Page-relative allocation. Register add/copy operations
   may use `offset: "auto"` to
-  request Workbench-consistent four-byte-aligned placement: append when possible, otherwise use
+  request Csrio-consistent four-byte-aligned placement: append when possible, otherwise use
   the earliest fitting gap.
   Field add/copy operations may use `lsb: "auto"` to select the lowest contiguous free range in a
   structure Register or compound Field. Both forms reject the complete patch when no range fits
   and never shift existing objects. Block/Register/Field moves accept `placement: "auto"` to
   select the corresponding free destination range while preserving all stable IDs; the response
   returns the final Base, Offset, or LSB/MSB directly.
-- Workbench watches the project manifest as well as generated outputs. Every valid external
-  `regmapc` or disk revision is retained as a SHA-256-identified, generation-tagged comparison;
-  it never replaces even a clean Workbench model automatically. The Diff panel can preview and
+- Csrio watches the project and generated outputs. It can adopt a valid external revision
+  automatically while the model is clean and no editor or recovery decision is pending.
+  When local edits exist, **Results > Diff** can preview and
   Accept or Reject selected changes or all changes. Accept expands required Page/Block/Register/
-  Field/Enum dependencies, validates the complete candidate, and applies one undoable Workbench
-  transaction without writing disk. Reject keeps Workbench values only for the observed digest;
+  Field/Enum dependencies, validates the complete candidate, and applies one undoable Csrio
+  transaction without writing disk. Reject keeps Csrio values only for the observed digest;
   a newer disk revision invalidates those decisions and presents its changes again. Save
   remains paused until the user explicitly reloads the disk version or confirms the destructive
-  Workbench overwrite action.
+  Csrio overwrite action.
+  Cancel suppresses repeated prompts for the same revision. After the last review decision,
+  Save offers the choice again. **Resolve save...** in Diff reopens the confirmation if
+  needed. A later disk change invalidates permission to overwrite the reviewed version.
   Active editors, unsaved edits and invalid external project revisions retain their protection.
-- Problems rows navigate to their Workbench object before falling back to source navigation.
+- Problems rows navigate to their Csrio object before falling back to source navigation.
   In the Problems list, double-click a row or select it and press Enter to locate it.
-  The status bar reports the current Problem position, diagnostic code, and message. When
-  validation refreshes, the current diagnostic, selected cells, and scroll position stay intact
+  Each problem has a diagnostic code and a message. When validation refreshes,
+  the current diagnostic, selected cells, and scroll position stay intact
   if they still exist; resolving the current diagnostic advances to the nearest remaining row
   instead of restarting the review from the beginning.
   Generated and Diff likewise preserve the current cell, selected cells, and scroll position
@@ -444,11 +433,11 @@ contracts.
   changing the layout, so an invalid value remains rejected and the panel state stays unchanged.
   Internal Object ID and source columns stay hidden. Hovering an elided Problem message,
   generated path, or Diff summary shows its complete text. After a generated file opens,
-  Workbench states whether it is synchronized, last-saved, externally changed, or retained
+  Csrio states whether it is synchronized, last-saved, externally changed, or retained
   after a failed generation, so an older derivative is not mistaken for the current model.
   Non-structure registers hide the Field editor. Initial Value remains visible in the default
   Register layout; the type-specific Range column and advanced Field columns are available from
-  the corresponding **View** actions or the table-header context menu.
+  the table-header context menu.
 
 `regmap_core` owns the model, validation, persistence, synchronization, and generators.
 `Csrio` owns the Qt editing experience, and `regmapc` exposes the same core to
@@ -456,28 +445,26 @@ automation and embedding hosts.
 
 ## Use
 
-Workbench starts with an editable **Untitled** map. Click the register table's **+** row or press
-`Insert` in the table to create the first Register with its default Page and Block as one undoable edit.
+The application starts with an editable **Untitled** map. **Add first register** creates
+the first register with its default Page and Block in one undoable edit.
 Registers and Fields can be edited before choosing a folder. **New Project** or `Ctrl+S` saves the
 draft as a `.regmap.yaml` project and generates the XLSX workbook. Until that first save, the draft
 lives in memory. Cancelling the dialog keeps the edits and their Undo history.
 From an existing project, **New Project** starts another untitled map after handling any unsaved edits.
-Use **Open Project**, its recent-project dropdown, or drag a project file onto the window to open a saved map.
-The hierarchy context menu remains available when explicit
-Page or Block naming is required. Selecting a Page or Block puts **+ Block** or **+ Register**
-on that row. The Windows task switcher shows
+Use **Open Project**, **Open Recent**, or drag a project file onto the window to open a saved map.
+Right-click a Page or Block to edit its name, address and description. The Windows task switcher shows
 the Workspace name together with the manifest's containing directory and file name, so separate
 projects remain distinguishable in the task switcher. Project directories and filenames support
-native Unicode characters and spaces across Workbench and `regmapc`.
+native Unicode characters and spaces across Csrio and `regmapc`.
 New/Open validates and commits the active table editor before displaying a file chooser. If the
 cell value is invalid, the chooser is not opened, the current project remains active, and the
-status bar states the expected value. The file chooser starts in the current project's directory,
+the editor indicates the expected value. The file chooser starts in the current project’s directory,
 or the system Documents directory when no project is open, so switching projects does not begin
 in the application installation folder. If a selected project cannot be created or opened, the
 current project and its pending edits remain active; the failure identifies the target and the
 first available cause. Successfully created, explicitly opened, or passed-at-startup projects
 appear under
-the **Open Project** dropdown, newest first. Selecting a missing entry removes only that entry and
+**Open Recent**, newest first. Selecting a missing entry removes only that entry and
 confirms that the current project is unchanged; unsaved-edit protection runs before switching to
 a valid recent project. An explicit **Open Project** failure also displays recovery information in
 a modal error instead of relying on the status bar alone. Startup-open failures use the same modal
@@ -494,20 +481,20 @@ project paths are rejected explicitly instead of being ignored. Use `--` before 
 begins with a hyphen. `--select <stable-id>` focuses the requested Workspace, Page, Block,
 Register, Field, or Enum value and opens its containing context when needed; a missing target is
 reported while the valid project remains open. `--help` and `--version` return without opening
-the Workbench window.
+the Csrio window.
 
-`F5` reloads a clean project directly. If Workbench has local edits, it
+`F5` reloads a clean project directly. If Csrio has local edits, it
 reports how many changes will be discarded, identifies the project file, and explains that the
 local Undo history will be cleared. **Cancel** is the default and explicitly reports that the
 unsaved edits were kept; disk reload occurs only after choosing **Discard and Reload**.
 
-Closing the application or opening another project while Workbench has local edits shows the
+Closing the application or opening another project while Csrio has local edits shows the
 pending change count and current project name. **Save** is the default, **Cancel** keeps the
 current project and its Undo history, and **Discard** explains that the edits cannot be recovered
 after the close or successful replacement. If Save is blocked, the application remains
 open and the same edits remain pending.
 If the application stops before this prompt can complete, the next project open detects a
-different recovery draft. **Restore Draft** returns it to the editable Workbench state,
+different recovery draft. **Restore Draft** returns it to the editable Csrio state,
 **Merge Draft** combines it with nonconflicting newer disk changes, **Discard Draft** removes it,
 and **Not Now** leaves it available for a later open. If the same property changed in both places,
 the dialog exposes **Use Disk for Conflicts** and **Use Draft for Conflicts** instead of choosing
@@ -517,14 +504,12 @@ silently.
 build\dev-debug\src\app\Csrio.exe examples\minimal\.regmap.yaml
 ```
 
-Click a register or field cell once to select it; double-click an editable cell or press `F2` to
-edit it. The editable tables end with a single `+` row. Press `Insert` while the hierarchy,
-Register, Field, or Enum table has focus to add at that active level without scrolling to `+`.
-Register creation requires an explicitly selected Block; Page and Workspace aggregate views do
-not show a Register `+` row and never infer the first Block as a destination.
+Open **Edit register range…** for table editing. Select a cell and press `F2` or double-click
+to edit. The register, field and enum tables have a trailing `+` row. Press `Insert` to append
+to the active table. The register table always works within one Block.
 To insert between two existing registers, move
 the pointer to their boundary within the leftmost 40 pixels of the register table, then click the
-displayed `+`; other boundary areas remain inert. Before committing an insertion, Workbench
+displayed `+`; other boundary areas remain inert. Before committing an insertion, Csrio
 verifies every shifted Register against the Block Size and Page address range. If the result would
 be invalid, all Offsets and the Undo history remain unchanged and the status message identifies
 which capacity to adjust.
@@ -544,8 +529,7 @@ Open the containing Block, then start Register reordering from its
 move as one group. Contiguous rows can instead move with `Alt+Up` / `Alt+Down`. Use **Fix Address**
 from the Register context menu
 or `Ctrl+Alt+L` when an Offset must remain anchored while other Registers are reordered or shifted.
-The star and **Navigate** controls above the hierarchy manage Favorites and recent objects.
-`Ctrl+K` opens navigation and `Ctrl+Alt+F` toggles the active favorite.
+Use `Ctrl+K` to browse Favorites and recent objects. `Ctrl+Alt+F` toggles the current favorite.
 Use `Ctrl+Z` to undo the last edit and `Ctrl+Y` to redo it.
 The sun or moon button at the upper right switches the theme.
 Double-click a register **Tags** cell to open the tag selector: typing filters the drop-down,
@@ -554,38 +538,31 @@ unique. All selections made before the Tag popup closes remain immediately visib
 Undo step, so one `Ctrl+Z` restores the complete Tag edit. A Register created while **Tag Filter** is active inherits that tag and remains visible
 in the filtered table. If an edit temporarily leaves the active Tag with no matches, the filter
 stays selected so Undo/Redo restores the same view; choose **All tags** to clear it explicitly.
-Use **Filter by tag** above the register table to select a tag. The clear button restores **All tags**.
-Search, Favorites, and Problems keep the active Tag Filter when the
-target Register already matches it; the filter is cleared with explicit feedback only when it
-would otherwise hide the target.
-Navigating to a Workspace, Page, or Block always retains the filter, including a zero-match view,
-so the same Tag can be compared across hierarchy scopes without reselecting it.
+Use the tag selector in the register range tool to narrow the list. Clear the filter with
+the clear button. Closing the tool also clears its filter.
 When edits change an active search result set, the current matching object keeps its position.
 After selecting a Register's **Tags**, **Access**, or **Details** cell, press Enter, Space, or F2
 to open the same editor or details workspace available from the mouse. A single click still only
 selects the cell, so copy and range selection remain available. Structure Registers show
-**Open Fields (N)**; Boolean and enumeration Registers show **Open Enum (N)**. Selecting another
-Register closes the previous details, and **Close Details** returns to the compact Register table.
+**Open Fields (N)**. Boolean and enumeration Registers show **Open Enum (N)**.
+**Back to range** restores the range table and its selected Register.
 While editing a Register or Field row, Tab and Shift+Tab move between usable cells and skip
 read-only or hidden columns, unavailable Range, empty Fields actions, and the trailing add row.
 The register context menu can convert a register to a red, bold reserved slot or delete
 it while shifting subsequent offsets upward. When a Tag Filter hides following Registers, the
 delete confirmation states how many hidden Registers will still shift and defaults to cancel.
-The Edit-menu Register delete action and the Delete key use that same shift behavior and state it
-before execution. After deletion, selection stays near the removed row using the next visible
+The Delete key in the range table uses the same shift behavior and requests confirmation.
+After deletion, selection stays near the removed row using the next visible
 filtered Register, then the previous visible Register; it never jumps to a hidden physical
 neighbor. One Ctrl+Z restores both the Register and every shifted Offset and selects the restored
 Register when it matches the active Tag Filter. Redo returns selection to the nearest surviving
 visible Register.
-Page and block properties are shown once in the
-highlighted context bar above the register table.
 
 Changing a scalar Register to Type `field` creates its first `NEW_FIELD` in the same undoable
 edit. A register whose Type is `field` has an **Open Fields (N)** action in the **Details** column. The
 button opens its bit-field diagram and Field table directly, including the trailing `+` for
-further Fields; selecting an entire register row does not open this workspace. The Fields header
-identifies the current register and provides **Close Details**. Search and Problems results that
-target a Field open the corresponding Fields workspace automatically.
+further Fields. **Back to range** returns to the table. Search and Problems locate fields
+in the handbook and open the enum editor for enum values.
 Field LSB is derived and read-only. Edit **Width** or **MSB**, or drag a top-level field in the
 bit-field view. A click only selects the Field; movement starts after the pointer crosses the
 system drag threshold, preventing a selection click from shifting its bit range. When the diagram has focus, Left/Right browse Fields from MSB to LSB,
@@ -594,7 +571,7 @@ Press Escape during a pointer drag to cancel it without changing any bits.
 `Alt+Left` moves the current top-level Field one bit toward MSB, and
 `Alt+Right` moves it one bit toward LSB for precise alignment. Every block shows its bit range
 above it; the moving block is painted on top and
-its MSB/LSB update continuously. On overlap, Workbench asks whether to trim the moving field or
+its MSB/LSB update continuously. On overlap, Csrio asks whether to trim the moving field or
 the overlapping fields. The complete trimmed result is validated before it is committed; a move
 that would invalidate an existing Reset, Enum value, numeric Range, access rule, or Member Field
 is rejected without changing the model or Undo history. Field types may be selected from the
@@ -606,7 +583,7 @@ Cancel as the default. The confirmed move remains one undoable edit.
 ranges use **Minimum/Maximum**. Changing a scalar Field to `field` creates the first
 `NEW_MEMBER` in the same undoable edit, so the compound Field is immediately valid. Further
 members are added from the compound Field context menu. The final Member cannot be deleted
-until another Member exists; Workbench reports how to recover instead of leaving an invalid
+until another Member exists; Csrio reports how to recover instead of leaving an invalid
 compound Field. Boolean fields retain the visible type `bool` and have implicit
 `FALSE=0`/`TRUE=1` values.
 Deleting a Field that owns Members, Enum values, Range bounds, a non-zero Reset, or descriptions
@@ -652,7 +629,7 @@ disabled in that row's context menu while **Open Containing Folder** remains ava
 directory exists.
 
 Use the title-bar search box to find an object or choose **All Search Results** to browse matches.
-Double-clicking a Problem or Diff row selects the corresponding Workbench object.
+Double-clicking a Problem or Diff row selects the corresponding Csrio object.
 
 Older projects may contain Markdown, C header and RTL settings. Csrio ignores these entries
 on load and omits them on the next project save. Existing files from those formats are preserved.
@@ -681,7 +658,7 @@ Register-focused navigation also accepts
 `regmap://register/<stable-id>?file=<project>&field=<optional-field-id>`.
 The optional `field` value must belong to the addressed Register; invalid
 Register or Field IDs return an explicit provider error and never change the
-open Workbench project.
+open Csrio project.
 The provider exposes `regmap.project.open` and the model Surface
 `regmap.workbench`, while project loading and object lookup remain delegated to
 the existing RegMap core.
@@ -755,7 +732,7 @@ example.
 
 ### Desktop controls
 
-The workbench uses the vendored ElaWidgetTools library for both light and dark
+Csrio uses the vendored ElaWidgetTools library for both light and dark
 themes. To build just the core and CLI, configure with `-DREGMAP_BUILD_APP=OFF`.
 
 Ela provides command buttons, ordinary form inputs, menus, toolbars, result

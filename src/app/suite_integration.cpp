@@ -120,12 +120,12 @@ QJsonObject RegMapSuiteIntegration::processRequest(
     const QJsonObject params = request.value(QStringLiteral("params")).toObject();
     if (method == QStringLiteral("regmap.gui")) {
         if (!window_)
-            return SuiteApp::errorResponse(request, QStringLiteral("session_unavailable"), QStringLiteral("No Workbench window."));
+            return SuiteApp::errorResponse(request, QStringLiteral("session_unavailable"), QStringLiteral("No Csrio window."));
         return SuiteApp::successResponse(request, window_->guiSession(params));
     }
     if (method == QStringLiteral("regmap.commit")) {
         if (!window_)
-            return SuiteApp::errorResponse(request, QStringLiteral("session_unavailable"), QStringLiteral("No Workbench window."));
+            return SuiteApp::errorResponse(request, QStringLiteral("session_unavailable"), QStringLiteral("No Csrio window."));
         return SuiteApp::successResponse(request, window_->guiCommit(params));
     }
     const ProjectTarget target = projectTarget(params);

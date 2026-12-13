@@ -54,6 +54,46 @@ namespace {
     return input.error ? QByteArray{} : QByteArray::fromHex(QByteArray::fromStdString(input.sha256));
 }
 
+// Retain the old workbook's fingerprint across a save interrupted between
+// committing the YAML and publishing its workbook. A different revision, path
+// or file cannot use that authorization.
+QString pendingWorkbookPath(const std::filesystem::path& project)
+{
+    const QFileInfo file(fromPath(project));
+    return file.absoluteDir().filePath(".regmap-workbench/" + file.fileName() + ".xlsx.pending");
+}
+
+constexpr auto pendingWorkbookSignature = "Csrio XLSX v1 ";
+
+QByteArray workbookBinding(const QByteArray& revision, const QString& output)
+{
+    return pendingWorkbookSignature + revision.toHex() + ' ' +
+        QCryptographicHash::hash(QFileInfo(output).absoluteFilePath().toUtf8(), QCryptographicHash::Sha256).toHex() + ' ';
+}
+
+QByteArray workbookDigest(const regmap::GeneratedArtifact& artifact)
+{
+    const auto& bytes = artifact.binaryContent;
+    return QCryptographicHash::hash(QByteArrayView(reinterpret_cast<const char*>(bytes.data()),
+        static_cast<qsizetype>(bytes.size())), QCryptographicHash::Sha256);
+}
+
+void rememberPendingWorkbook(const std::filesystem::path& project, const QByteArray& revision,
+                             const QString& output, const QByteArray& previous)
+{
+    if (previous.isEmpty()) return;
+    const auto path = pendingWorkbookPath(project);
+    const QFileInfo info(path);
+    if (info.isSymLink() || !QDir().mkpath(info.absolutePath())) return;
+    if (info.exists()) {
+        QFile existing(path);
+        if (!existing.open(QIODevice::ReadOnly) || !existing.read(256).startsWith(pendingWorkbookSignature)) return;
+    }
+    const auto data = workbookBinding(revision, output) + previous;
+    QSaveFile pending(path);
+    if (pending.open(QIODevice::WriteOnly) && pending.write(data) == data.size()) pending.commit();
+}
+
 [[nodiscard]] bool writeRecoveryMetadata(
     const std::filesystem::path& metadataPath,
     const QByteArray& baseDigest,
@@ -225,14 +265,17 @@ struct ProjectController::RecoveryFiles {
             // A crashed secondary writer can leave the only draft even when the primary slot is free.
             for (const auto& filename : directory.entryList({"*.yaml"}, QDir::Files, QDir::Time)) {
                 const QString name = filename.chopped(5);
-#ifdef Q_OS_WIN
-                constexpr auto sensitivity = Qt::CaseInsensitive;
-#else
-                constexpr auto sensitivity = Qt::CaseSensitive;
-#endif
-                if (name.compare(stem, sensitivity) != 0 &&
-                    (!name.startsWith(secondary, sensitivity) || QUuid(name.sliced(secondary.size())).isNull()))
-                    continue;
+                if (name.compare(stem, Qt::CaseInsensitive) != 0 &&
+                    (!name.startsWith(secondary, Qt::CaseInsensitive) ||
+                     QUuid(name.mid(secondary.size())).isNull())) continue;
+                // Unicode case folding can equate distinct Windows files (µ and μ).
+                // Check the manifest itself before locking or inspecting another spelling.
+                const auto sourceName = name.left(manifest.fileName().size());
+                if (sourceName != manifest.fileName()) {
+                    const auto candidate = manifest.absoluteDir().filePath(sourceName);
+                    std::error_code ec;
+                    if (!std::filesystem::equivalent(project, candidate.toStdWString(), ec) || ec) continue;
+                }
                 auto files = tryClaim(name);
                 if (files && files->differentDraft(*recoverFor)) return files;
             }
@@ -331,6 +374,15 @@ bool ProjectController::createProject(const QString& manifestPath, bool discardC
     auto& manifest = project.manifest;
     auto& workspace = project.workspace;
 
+    for (const auto& target : manifest.targets) {
+        const QFileInfo output(fromPath(target.path.resolved));
+        if (output.exists() || output.isSymLink()) {
+            emit syncStatusChanged(QStringLiteral(
+                "Workbook already exists at %1. Choose a different project folder. No files were changed.")
+                .arg(QDir::toNativeSeparators(output.absoluteFilePath())));
+            return false;
+        }
+    }
     if (bindDraft) {
         workspace = *store_.workspace();
         workspace.manifestPath = path;
@@ -354,7 +406,7 @@ bool ProjectController::createProject(const QString& manifestPath, bool discardC
             retainedState =
                 store_.dirty()
                     ? QStringLiteral(
-                          "current project and unsaved Workbench edits retained")
+                          "current project and unsaved Csrio edits retained")
                     : QStringLiteral("current project retained");
         }
         emit syncStatusChanged(
@@ -370,7 +422,7 @@ bool ProjectController::createProject(const QString& manifestPath, bool discardC
         finishProjectSave();
         return true;
     }
-    openProject(fromPath(path), discardCurrentDraft);
+    if (!openProject(fromPath(path), discardCurrentDraft)) return false;
     return manifestPath_ == path && manifest_.has_value() &&
         store_.workspace() != nullptr &&
         store_.workspace()->id == workspace.id;
@@ -396,19 +448,35 @@ const std::vector<regmap::GeneratedArtifact>& ProjectController::artifacts() con
     return artifacts_;
 }
 
-bool ProjectController::generatedArtifactIsCurrent(
-    std::size_t index) const
+ProjectController::ArtifactState ProjectController::inspectArtifact(std::size_t index) const
+{
+    const auto& artifact = artifacts_[index];
+    const auto result = regmap::inspectGeneratedArtifact(artifact);
+    if (result.synchronized()) return ArtifactState::current;
+    // Adopting a new YAML revision can deliberately leave the last verified XLSX in place.
+    if (result.readOnly && result.state == regmap::GeneratedArtifactState::modified) {
+        const auto known = verifiedWorkbooks_.value(fromPath(artifact.path));
+        if (!known.isEmpty() && fileDigest(artifact.path) == known)
+            return ArtifactState::previousVersion;
+    }
+    return ArtifactState::unverified;
+}
+
+ProjectController::ArtifactState ProjectController::generatedArtifactState(std::size_t index) const
 {
     if (generationPending_ || index >= artifacts_.size()) {
-        return false;
+        return ArtifactState::unverified;
     }
     if (generatedStateSnapshot_ &&
         generatedStateSnapshot_->revision == artifactsRevision_) {
-        return generatedStateSnapshot_->current[index];
+        return generatedStateSnapshot_->states[index];
     }
-    return regmap::inspectGeneratedArtifact(
-               artifacts_[index])
-        .synchronized();
+    return inspectArtifact(index);
+}
+
+bool ProjectController::generatedArtifactIsCurrent(std::size_t index) const
+{
+    return generatedArtifactState(index) == ArtifactState::current;
 }
 
 const std::vector<regmap::ModelChange>&
@@ -440,6 +508,20 @@ bool ProjectController::recoveryDraftAvailable() const
         .has_value();
 }
 
+QByteArray ProjectController::recoveryRevision() const
+{
+    QCryptographicHash digest(QCryptographicHash::Sha256);
+    digest.addData(QByteArray::number(store_.revision()));
+    digest.addData(QByteArray::fromStdString(regmap::serializeWorkspaceState(*store_.workspace(), false)));
+    const std::filesystem::path* files[]{&manifestPath_, &recoveryFiles_->draft,
+                                         &recoveryFiles_->base, &recoveryFiles_->metadata};
+    for (const auto* path : files) {
+        const auto bytes = fileDigest(*path);
+        digest.addData(bytes.isEmpty() ? QByteArrayLiteral("-") : bytes.toHex());
+    }
+    return digest.result();
+}
+
 std::optional<RecoveryDraftInfo>
 ProjectController::recoveryDraftInfo(bool includePreview) const
 {
@@ -452,18 +534,13 @@ ProjectController::recoveryDraftInfo(bool includePreview) const
     if (!draftInfo.exists() || !draftInfo.isFile()) {
         return std::nullopt;
     }
+    RecoveryDraftInfo info;
+    if (includePreview) info.revision = recoveryRevision();
     const auto draft = recoveryFiles_->differentDraft(*current);
     if (!draft) return std::nullopt;
 
-    RecoveryDraftInfo info;
     if (includePreview) {
         info.differences = regmap::ui::inspectDifferences(*current, *draft);
-        const QByteArray currentState = QByteArray::fromStdString(
-            regmap::serializeWorkspaceState(*current, false));
-        const QByteArray draftState = QByteArray::fromStdString(
-            regmap::serializeWorkspaceState(*draft, false));
-        info.revision = QCryptographicHash::hash(currentState + draftState +
-            fileDigest(recoveryFiles_->base) + fileDigest(recoveryFiles_->metadata), QCryptographicHash::Sha256);
     }
     if (const auto base =
             loadRecoveryDraftBase();
@@ -489,17 +566,8 @@ ProjectController::recoveryDraftInfo(bool includePreview) const
             merge.conflicts.size();
         if (includePreview) info.conflicts = merge.conflicts;
     } else {
-        const QDateTime savedModified =
-            recoveryBaseModified_.isValid()
-            ? recoveryBaseModified_
-            : QFileInfo(
-                  fromPath(
-                      manifestPath_))
-                  .lastModified();
-        info.projectChangedSinceDraft =
-            savedModified.isValid() &&
-            draftInfo.lastModified() <=
-                savedModified;
+        // File times cannot establish a common ancestor.
+        info.projectChangedSinceDraft = true;
     }
     return info;
 }
@@ -600,12 +668,12 @@ bool ProjectController::acceptExternalChanges(
     if (!changed) {
         if (failureReason != nullptr) {
             *failureReason = QStringLiteral(
-                "The selected external changes are already present in Workbench");
+                "The selected external changes are already present in Csrio");
         }
         return false;
     }
     externalChangeStatus_ = QStringLiteral(
-        "Accepted %1 external change(s) into one undoable Workbench edit; disk is unchanged")
+        "Accepted %1 external change(s) into one undoable Csrio edit; disk is unchanged")
         .arg(appliedCount);
     emit syncStatusChanged(externalChangeStatus_);
     emit externalProjectChangeChanged();
@@ -642,7 +710,7 @@ bool ProjectController::rejectExternalChanges(
     }
     rebuildExternalChanges();
     externalChangeStatus_ = QStringLiteral(
-        "Rejected %1 external change(s) for disk revision %2; Workbench and disk are unchanged")
+        "Rejected %1 external change(s) for disk revision %2; Csrio and disk are unchanged")
         .arg(plan.changes.size())
         .arg(QString::fromLatin1(externalManifestDigest_.toHex().left(10)));
     emit comparisonChanged();
@@ -660,14 +728,19 @@ void ProjectController::deferExternalProjectReload()
 }
 
 bool ProjectController::restoreRecoveryDraft(
-    regmap::MergePreference conflictPreference, const QByteArray& expectedRevision)
+    regmap::MergePreference conflictPreference, const QByteArray& expectedRevision, RecoveryMode mode)
 {
     const auto* current = store_.workspace();
     if (manifestPath_.empty() || current == nullptr) {
         return false;
     }
-    const auto info = recoveryDraftInfo(!expectedRevision.isEmpty());
-    if (!expectedRevision.isEmpty() && (!info || info->revision != expectedRevision)) {
+    const auto info = recoveryDraftInfo(true);
+    if (info || !expectedRevision.isEmpty()) {
+        recoveryDraftDeferred_ = true;
+        recoveryDraftTimer_.stop();
+    }
+    if (manifestChangedOnDisk() ||
+        (!expectedRevision.isEmpty() && (!info || info->revision != expectedRevision))) {
         emit recoveryDraftStatusChanged(QStringLiteral(
             "Recovery preview changed; open Recovery Draft again before choosing values"));
         return false;
@@ -675,11 +748,12 @@ bool ProjectController::restoreRecoveryDraft(
     if (!info) {
         emit recoveryDraftStatusChanged(
             QStringLiteral(
-                "Recovery draft is invalid, unchanged, or older than the saved project"));
+                "Recovery draft is invalid or identical to the current model"));
         return false;
     }
     auto loaded = regmap::loadWorkspaceFromProjectFile(recoveryFiles_->draft);
-    if (!loaded.workspace || loaded.workspace->id != current->id) {
+    if (!loaded.workspace || loaded.workspace->id != current->id ||
+        containsErrors(regmap::validateWorkspace(*loaded.workspace))) {
         emit recoveryDraftStatusChanged(
             QStringLiteral("Recovery draft is invalid or belongs to another project"));
         return false;
@@ -695,33 +769,43 @@ bool ProjectController::restoreRecoveryDraft(
                 *loaded.workspace,
                 *current,
                 conflictPreference);
-        if (!merged.merged) {
+        if (!merged.merged || containsErrors(regmap::validateWorkspace(*merged.merged))) {
             emit recoveryDraftStatusChanged(
                 QStringLiteral(
-                    "Recovery draft could not be merged with the saved project"));
+                    "Recovery would produce an invalid project. The draft has been kept."));
             return false;
         }
         recovered =
             std::move(
                 *merged.merged);
     } else {
-        recovered =
-            std::move(
-                *loaded.workspace);
+        if (mode != RecoveryMode::replaceEntireDraft || expectedRevision.isEmpty() ||
+            conflictPreference != regmap::MergePreference::workbench || info->mergeBaseAvailable) {
+            emit recoveryDraftStatusChanged(QStringLiteral(
+                "No verified baseline. Review the changes and explicitly choose Restore Entire Draft."));
+            return false;
+        }
+        recovered = std::move(*loaded.workspace);
     }
     useProjectSources(recovered, manifestPath_);
-    const bool changed = store_.transact(
-        "Restore recovery draft",
-        [recovered = std::move(recovered)](regmap::Workspace& workspace) {
-            workspace = recovered;
-        });
-    if (!changed) {
+    if (manifestChangedOnDisk() || recoveryRevision() != info->revision) {
+        emit recoveryDraftStatusChanged(QStringLiteral("Recovery preview changed. The draft has been kept."));
+        return false;
+    }
+    if (regmap::serializeWorkspaceState(recovered, false) ==
+        regmap::serializeWorkspaceState(*current, false)) {
         discardRecoveryDraft();
         emit recoveryDraftStatusChanged(
             QStringLiteral(
                 "Recovery draft resolved without model changes; the selected "
                 "result is already current"));
         return true;
+    }
+    if (!store_.transact("Restore recovery draft", [&](regmap::Workspace& workspace) {
+            workspace = std::move(recovered);
+        })) {
+        emit recoveryDraftStatusChanged(QStringLiteral("Restore failed. The original draft has been kept."));
+        return false;
     }
     recoveryDraftDeferred_ = false;
     notifyModelEdited();
@@ -754,6 +838,12 @@ bool ProjectController::restoreRecoveryDraft(
     emit recoveryDraftStatusChanged(
         message);
     return true;
+}
+
+void ProjectController::discardCurrentEditBackup()
+{
+    recoveryDraftTimer_.stop();
+    if (!recoveryDraftDeferred_) discardRecoveryDraft();
 }
 
 void ProjectController::discardRecoveryDraft()
@@ -955,9 +1045,6 @@ bool ProjectController::adoptOpenedProject(const std::filesystem::path& requeste
     recoveryOwner_ = recoveryOwner;
     if (loaded.workspace()) recoveryFiles_ = RecoveryFiles::claim(requestedPath, recoveryOwner_, &*loaded.workspace());
     manifestPath_ = requestedPath;
-    recoveryBaseModified_ =
-        QFileInfo(fromPath(requestedPath))
-            .lastModified();
     reloadImpl(false, &loaded);
     return requestedWorkspaceId.has_value() && manifestPath_ == requestedPath &&
         store_.workspace() != nullptr &&
@@ -977,10 +1064,11 @@ void ProjectController::resetProjectState(bool discardCurrentDraft)
     fileSnapshots_.clear();
     stabilityAttempts_ = 0;
     recoveryDraftTimer_.stop();
-    if (discardCurrentDraft) discardRecoveryDraft();
+    if (discardCurrentDraft) discardCurrentEditBackup();
     recoveryFiles_.reset();
     recoveryOwner_.clear();
-    recoveryBaseModified_ = {};
+    verifiedWorkbooks_.clear();
+    openingWorkbookSource_.reset();
     manifestPath_.clear();
     manifest_.reset();
     store_ = regmap::WorkspaceStore {};
@@ -1049,9 +1137,9 @@ QString ProjectController::adoptDiskRevision(const QString& expectedRevision,
         return QString::fromLatin1(code);
     };
     if (isDirty())
-        return fail("dirty", QStringLiteral("Save or resolve local Workbench edits before adopting disk data."));
+        return fail("dirty", QStringLiteral("Save or resolve local Csrio edits before adopting disk data."));
     if (recoveryDraftAvailable())
-        return fail("pending_conflict", QStringLiteral("Resolve the recovery draft in Workbench first."));
+        return fail("pending_conflict", QStringLiteral("Resolve the recovery draft in Csrio first."));
     if (expectedRevision.isEmpty() || diskRevision() != expectedRevision)
         return fail("revision_conflict", QStringLiteral("The disk revision does not match the expected revision."));
     const auto targetExists = [id = selectedId.toStdString()](const regmap::Workspace& model) {
@@ -1080,7 +1168,6 @@ QString ProjectController::adoptDiskRevision(const QString& expectedRevision,
         diskRevision() != expectedRevision)
         return fail("revision_conflict", QStringLiteral("The project changed while its snapshot was loading."));
     if (adoptedRevision() != expectedRevision) {
-        recoveryBaseModified_ = QFileInfo(fromPath(manifestPath_)).lastModified();
         reloadImpl(false, &loaded, false);
     }
     return {};
@@ -1088,9 +1175,6 @@ QString ProjectController::adoptDiskRevision(const QString& expectedRevision,
 
 void ProjectController::reload()
 {
-    recoveryBaseModified_ =
-        QFileInfo(fromPath(manifestPath_))
-            .lastModified();
     reloadImpl(false);
 }
 
@@ -1104,7 +1188,7 @@ void ProjectController::reloadImpl(
     }
     if (automatic && store_.dirty()) {
         emit syncStatusChanged(
-            QStringLiteral("External project change detected; local Workbench edits are retained"));
+            QStringLiteral("External project change detected; local Csrio edits are retained"));
         refreshWatchPaths();
         return;
     }
@@ -1133,6 +1217,17 @@ void ProjectController::reloadImpl(
             static_cast<void>(store_.resetLoadedProject(std::move(loaded)));
         }
         if (newReview) {
+            verifiedWorkbooks_.clear();
+            openingWorkbookSource_.reset();
+            QFile pending(pendingWorkbookPath(manifestPath_));
+            if (manifest_->targets.size() == 1 && !QFileInfo(pending).isSymLink() && pending.open(QIODevice::ReadOnly)) {
+                const auto key = fromPath(manifest_->targets.front().path.resolved);
+                const auto binding = workbookBinding(loadedDigest, key);
+                const auto data = pending.read(256);
+                if (data.startsWith(binding) && data.size() == binding.size() + 32 &&
+                    data.last(32) == fileDigest(manifest_->targets.front().path.resolved))
+                    verifiedWorkbooks_.insert(key, data.last(32));
+            }
             handbookBaseline_ = currentInspection();
             handbookBaselineRevision_ = QStringLiteral("sha256:") + QString::fromLatin1(loadedDigest.toHex());
             handbookChanges_.clear();
@@ -1168,7 +1263,7 @@ void ProjectController::reloadImpl(
             emit syncStatusChanged(
                 QStringLiteral(
                     "Project changed again while it was loading; "
-                    "Workbench kept the loaded model and paused saving"));
+                    "Csrio kept the loaded model and paused saving"));
         } else {
             emit syncStatusChanged(QStringLiteral("Project loaded from disk"));
         }
@@ -1244,13 +1339,16 @@ void ProjectController::finishPendingWorkbookSave()
     }
 }
 
-void ProjectController::saveOverExternalProjectChange()
+void ProjectController::saveOverExternalProjectChange(const QString& confirmedRevision)
 {
-    if (!manifest_ || !store_.workspace()) {
+    if (!manifest_ || !store_.workspace() || !hasExternalProjectChange()) return;
+    const auto current = fileDigest(manifestPath_);
+    if (current.isEmpty() || confirmedRevision != QStringLiteral("sha256:") + QString::fromLatin1(current.toHex())) {
+        refreshExternalChangesFromDisk();
+        emit syncStatusChanged(QStringLiteral("Disk revision changed during confirmation. Both versions were kept."));
         return;
     }
-    acceptedManifestDigest_ =
-        fileDigest(manifestPath_);
+    acceptedManifestDigest_ = current;
     acceptedManifestDigestKnown_ =
         true;
     setExternalProjectChangePending(
@@ -1284,7 +1382,7 @@ void ProjectController::persistProject()
         emit syncStatusChanged(
             containsErrors(loadDiagnostics_)
                 ? QStringLiteral("Save blocked by project migration errors; repair the reported source values first")
-                : QStringLiteral("Save blocked by model validation errors; Workbench edits remain unsaved"));
+                : QStringLiteral("Save blocked by model validation errors; Csrio edits remain unsaved"));
         return;
     }
     if (manifestChangedOnDisk()) {
@@ -1295,7 +1393,7 @@ void ProjectController::persistProject()
         emit syncStatusChanged(
             QStringLiteral(
                 "Save paused: the project changed on disk during save; "
-                "Workbench edits and the external file were both retained"));
+                "Csrio edits and the external file were both retained"));
         return;
     }
 
@@ -1338,15 +1436,13 @@ void ProjectController::finishProjectSave()
     recoveryBaseWorkspace_ =
         *store_.workspace();
     recoveryBaseDigest_.clear();
-    recoveryDraftTimer_.stop();
-    if (!recoveryDraftDeferred_) {
-        discardRecoveryDraft();
-        recoveryBaseModified_ =
-            QFileInfo(fromPath(manifestPath_))
-                .lastModified();
-    }
+    discardCurrentEditBackup();
     loadDiagnostics_.clear();
     generationDiagnostics_.clear();
+    if (manifest_->targets.size() == 1) {
+        const auto key = fromPath(manifest_->targets.front().path.resolved);
+        rememberPendingWorkbook(manifestPath_, acceptedManifestDigest_, key, verifiedWorkbooks_.value(key));
+    }
     generateImpl(true);
     emit syncStatusChanged(QStringLiteral("Project saved; generating XLSX"));
     rebuildDiagnostics();
@@ -1424,9 +1520,16 @@ void ProjectController::generateImpl(bool automatic, bool writeOutputs, bool loa
     const auto digest = acceptedManifestDigest_;
     generationPending_ = true;
     generatingLoadedSnapshot_ = loadingSnapshot;
-    auto* watcher = new QFutureWatcher<regmap::GenerationResult>(this);
+    auto source = std::make_shared<const WorkbookSource>(*store_.workspace(), *manifest_);
+    if (loadingSnapshot && !openingWorkbookSource_ && verifiedWorkbooks_.isEmpty() &&
+        std::ranges::any_of(manifest_->targets, [](const auto& target) {
+            return QFileInfo(fromPath(target.path.resolved)).isFile();
+        })) {
+        openingWorkbookSource_ = source;
+    }
+    auto* watcher = new QFutureWatcher<WorkbookRender>(this);
     if (writeOutputs && !loadingSnapshot) savedWorkbookJob_ = watcher;
-    connect(watcher, &QFutureWatcher<regmap::GenerationResult>::finished, this,
+    connect(watcher, &QFutureWatcher<WorkbookRender>::finished, this,
         [this, watcher, request, revision, path, digest, cancellation, automatic, writeOutputs, loadingSnapshot] {
             if (savedWorkbookJob_ == watcher) savedWorkbookJob_.clear();
             watcher->deleteLater();
@@ -1441,12 +1544,35 @@ void ProjectController::generateImpl(bool automatic, bool writeOutputs, bool loa
                 if (!automatic && !store_.dirty()) emit syncStatusChanged(QStringLiteral("Generation discarded: project changed; retry generation"));
                 return;
             }
-            auto generation = watcher->result();
+            auto render = watcher->result();
+            auto& generation = render.generation;
             artifacts_ = std::move(generation.artifacts);
             ++artifactsRevision_;
             generationDiagnostics_ = std::move(generation.diagnostics);
-            if (writeOutputs && !containsErrors(generationDiagnostics_))
-                appendDiagnostics(generationDiagnostics_, regmap::writeGeneratedArtifacts(artifacts_));
+            if (!containsErrors(generationDiagnostics_)) {
+                openingWorkbookSource_.reset();
+                verifiedWorkbooks_ = std::move(render.verified);
+                for (const auto& artifact : artifacts_) {
+                    const QString key = fromPath(artifact.path);
+                    // Opening a project does not imply ownership of its configured output path.
+                    const auto known = verifiedWorkbooks_.value(key);
+                    auto status = regmap::inspectGeneratedArtifact(artifact);
+                    if (writeOutputs && !status.synchronized()) {
+                        const auto existing = known.isEmpty() ? QByteArray{} : fileDigest(artifact.path);
+                        const bool update = !existing.isEmpty() && (!automatic || existing == known);
+                        (void)regmap::writeGeneratedArtifact(artifact, generationDiagnostics_, {},
+                            update ? regmap::ArtifactWriteMode::update : regmap::ArtifactWriteMode::createOnly,
+                            update ? existing.toHex().toStdString() : std::string{});
+                        status = regmap::inspectGeneratedArtifact(artifact);
+                    }
+                    if (status.synchronized()) {
+                        QFile pending(pendingWorkbookPath(path));
+                        if (!known.isEmpty() && pending.open(QIODevice::ReadOnly) &&
+                            pending.read(256) == workbookBinding(digest, key) + known) pending.remove();
+                        verifiedWorkbooks_.insert(key, workbookDigest(artifact));
+                    }
+                }
+            }
             refreshWatchPaths();
             rebuildDiagnostics();
             const QPointer<ProjectController> guard(this);
@@ -1459,8 +1585,23 @@ void ProjectController::generateImpl(bool automatic, bool writeOutputs, bool loa
             else if (!loadingSnapshot && (!automatic || writeOutputs))
                 emit syncStatusChanged(QStringLiteral("Generated %1 read-only artifact(s)").arg(artifacts_.size()));
         });
-    watcher->setFuture(QtConcurrent::run([workspace = *store_.workspace(), manifest = *manifest_, cancellation] {
-        return regmap::generateArtifacts(workspace, manifest, {}, cancellation);
+    watcher->setFuture(QtConcurrent::run([source, opening = openingWorkbookSource_,
+                                         known = verifiedWorkbooks_, cancellation] {
+        WorkbookRender result{regmap::generateArtifacts(source->workspace, source->manifest, {}, cancellation), known};
+        if (!opening || opening == source || result.generation.hasErrors() || cancellation.stop_requested())
+            return result;
+        // If a save or reload interrupted the opening render, verify the original
+        // bytes against that exact snapshot before replacing an existing workbook.
+        for (const auto& artifact : result.generation.artifacts) {
+            const auto key = fromPath(artifact.path);
+            if (!QFileInfo(key).isFile() || regmap::inspectGeneratedArtifact(artifact).synchronized()) continue;
+            const auto previous = regmap::generateArtifacts(opening->workspace, opening->manifest, {}, cancellation);
+            if (previous.hasErrors() || previous.artifacts.size() != 1) continue;
+            const auto& original = previous.artifacts.front();
+            if (original.path == artifact.path && regmap::inspectGeneratedArtifact(original).synchronized())
+                result.verified.insert(key, workbookDigest(original));
+        }
+        return result;
     }));
 }
 
@@ -1566,8 +1707,7 @@ void ProjectController::notifyModelEdited()
     if (store_.dirty() && manifest_) {
         recoveryDraftTimer_.start();
     } else {
-        recoveryDraftTimer_.stop();
-        if (!recoveryDraftDeferred_) discardRecoveryDraft();
+        discardCurrentEditBackup();
     }
 
     rebuildDiagnostics();
@@ -1651,7 +1791,7 @@ void ProjectController::rebuildExternalChanges()
             .arg(revision);
     } else if (externalChanges_.empty()) {
         externalChangeStatus_ = QStringLiteral(
-            "Workbench matches disk revision %1; Save or Reload completes the reconciliation")
+            "Csrio matches disk revision %1; Save or Reload completes the reconciliation")
             .arg(revision);
     } else {
         externalChangeStatus_ = QStringLiteral(
@@ -1823,12 +1963,12 @@ void ProjectController::refreshGeneratedFileState()
     refreshWatchPaths();
     std::size_t changedCount = 0;
     GeneratedStateSnapshot snapshot{artifactsRevision_, {}};
-    snapshot.current.reserve(artifacts_.size());
+    snapshot.states.reserve(artifacts_.size());
     for (std::size_t index = 0;
          index < artifacts_.size(); ++index) {
-        const bool current = regmap::inspectGeneratedArtifact(artifacts_[index]).synchronized();
-        snapshot.current.push_back(current);
-        if (!current) {
+        const auto state = inspectArtifact(index);
+        snapshot.states.push_back(state);
+        if (state == ArtifactState::unverified) {
             ++changedCount;
         }
     }
@@ -1844,10 +1984,10 @@ void ProjectController::refreshGeneratedFileState()
     emit syncStatusChanged(
         store_.dirty()
             ? QStringLiteral(
-                  "Read-only output changed outside Workbench; "
-                  "Save will replace it with current Workbench data")
+                  "Read-only output changed outside Csrio; "
+                  "Save will replace it with current Csrio data")
             : QStringLiteral(
-                  "Read-only output changed outside Workbench; "
+                  "Read-only output changed outside Csrio; "
                   "use Retry outputs to restore it"));
 }
 
@@ -1900,10 +2040,10 @@ void ProjectController::checkPendingFiles()
             emit syncStatusChanged(
                 store_.dirty()
                     ? QStringLiteral(
-                          "Project changed on disk; unsaved Workbench edits were retained and per-change decisions are available")
+                          "Project changed on disk; unsaved Csrio edits were retained and per-change decisions are available")
                     : externalProjectReloadDeferred_
                     ? QStringLiteral(
-                          "Project changed on disk; the active Workbench editor was retained and per-change decisions are available")
+                          "Project changed on disk; the active Csrio editor was retained and per-change decisions are available")
                     : QStringLiteral(
                           "Project changed on disk; review and Accept or Reject each Disk / CLI change"));
         }

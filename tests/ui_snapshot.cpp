@@ -346,7 +346,6 @@ int main(int argumentCount, char* arguments[])
         QSettings::IniFormat,
         QSettings::UserScope,
         settingsDirectory.path());
-    QSettings{}.setValue("ui/openProjectsInHandbook", false);
     WorkbenchTheme::apply(
         application,
         options->theme);
@@ -412,7 +411,7 @@ int main(int argumentCount, char* arguments[])
          showResults = options->width >= 1200] {
             const auto controlsFit = [&window] {
                 QList<QRect> occupied;
-                for (const auto* name : {"newProjectButton", "openProjectButton", "globalSearchEdit", "resultsToggleButton"}) {
+                for (const auto* name : {"handbookAddRegister", "handbookScopeMenu", "handbookMenu"}) {
                     const auto* widget = window.findChild<QWidget*>(name);
                     if (!widget || !widget->isVisibleTo(&window)) return false;
                     const QRect bounds(widget->mapTo(&window, QPoint()), widget->size());
@@ -428,19 +427,6 @@ int main(int argumentCount, char* arguments[])
                 result = 9;
                 application.exit(result);
                 return;
-            }
-            if (auto* registers =
-                    window.findChild<QTableView*>(
-                        QStringLiteral(
-                            "registerView"));
-                registers != nullptr &&
-                registers->model() != nullptr &&
-                registers->model()->rowCount() > 0) {
-                const QModelIndex fields =
-                    registers->model()->index(
-                        0, 5);
-                registers->setCurrentIndex(fields);
-                Q_EMIT registers->clicked(fields);
             }
             if (auto* controller =
                     window.findChild<ProjectController*>()) {
@@ -487,33 +473,10 @@ int main(int argumentCount, char* arguments[])
                     if (window.size() != expectedSize) {
                         result = 8; application.exit(result); return;
                     }
-                    for (const auto* name : {"registerPanelScroll", "fieldPanelScroll"}) {
-                        auto* scroll = window.findChild<QScrollArea*>(name);
-                        if (scroll && !scroll->isVisible()) continue;
-                        if (!scroll || !scroll->widget() ||
-                            scroll->widget()->height() < scroll->widget()->minimumSizeHint().height() ||
-                            scroll->widget()->width() < scroll->widget()->minimumSizeHint().width()) {
-                            QTextStream(stderr) << "Panel content clipped: " << name
-                                << " content=" << (scroll && scroll->widget() ? scroll->widget()->width() : -1)
-                                << 'x' << (scroll && scroll->widget() ? scroll->widget()->height() : -1)
-                                << " minimum=" << (scroll && scroll->widget() ? scroll->widget()->minimumSizeHint().width() : -1)
-                                << 'x' << (scroll && scroll->widget() ? scroll->widget()->minimumSizeHint().height() : -1)
-                                << " visible=" << (scroll && scroll->isVisible()) << '\n';
-                            result = 13; application.exit(result); return;
-                        }
-                        if (scroll->widget()->height() > scroll->viewport()->height() &&
-                            scroll->verticalScrollBar()->maximum() <= 0) {
-                            result = 14; application.exit(result); return;
-                        }
-                    }
-                    auto* bitfield = window.findChild<QWidget*>("bitfieldView");
-                    if (!bitfield || bitfield->height() < 188) {
-                        result = 15; application.exit(result); return;
-                    }
-                    auto* registers = window.findChild<QTableView*>("registerView");
-                    if (!registers || (registers->isVisible() && (registers->height() < 104 ||
+                    auto* registers = window.findChild<QTableView*>("handbookRegisterList");
+                    if (!registers || !registers->isVisible() || (registers->height() < 104 ||
                         !registers->parentWidget()->rect().contains(registers->geometry()) ||
-                        registers->viewport()->height() < registers->verticalHeader()->defaultSectionSize()))) {
+                        registers->viewport()->height() < registers->verticalHeader()->defaultSectionSize())) {
                         QTextStream(stderr) << "Register table lost its visible data row\n";
                         result = 16; application.exit(result); return;
                     }

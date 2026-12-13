@@ -32,7 +32,7 @@ These commands are copyable without modifying `PATH`:
 | `gui <project> --session PID [--expect REV] [--adopt] [--select ID]` | Query one open window; explicitly adopt its saved revision and select an object | No project/output writes |
 | `gui <project> --discover` | Find live sessions with this project open | No project/output writes |
 | `schema` | Discover commands, writable properties, patch shape, and exit codes | No |
-| `init <project> [options]` | Create an empty Workbench project and its read-only outputs | Yes |
+| `init <project> [options]` | Create an empty Csrio project and its read-only outputs | Yes |
 | `summary <project>` | Read project identity, counts, register tags, generation targets, and revision | No |
 | `list <project> [--kind K] [--parent ID [--recursive]] [--tag TAG] [--offset N] [--limit N\|--all] [--expect REV]` | List stable IDs and hierarchy paths; defaults to 100 results | No |
 | `find <project> <query> [--exact] [--require-one] [--kind K] [--parent ID [--recursive]] [--tag TAG] [--offset N] [--limit N\|--all] [--expect REV]` | Find stable IDs by user-facing clues; defaults to 100 results | No |
@@ -220,7 +220,7 @@ in the example directory. Use a new output directory on each run.
   --xlsx-file device-map.xlsx
 ```
 
-`init` creates an empty, valid project with the same defaults as **New Project** in Workbench:
+`init` creates an empty, valid project with the same defaults as **New Project** in Csrio:
 one stable Workspace ID and a `generated/register-map.xlsx` workbook. `--output-dir` and
 `--xlsx-file` customize its location inside the project directory. `--target xlsx` is optional.
 `--no-generate` defers workbook creation and is mutually exclusive with `--target`.
@@ -282,6 +282,10 @@ both descriptors, including the hierarchy path appropriate to each project, so a
 either project at that exact stable ID without another lookup.
 
 `--kind` accepts `workspace`, `page`, `block`, `register`, `field`, `enum`, or `all`.
+Field comparisons include the effective `reset` returned by `get`. A change to a Register
+reset also reports the affected Fields and nested Members, including in `--kind field` mode.
+When an ID changes kind, either the before or after kind matches the filter. The comparison
+returns one modified object with both states. Its `object_kind` is the after kind.
 `changed`, `change_count`, and the three counts describe the complete kind-filtered comparison;
 `changes` contains only the requested page. The top-level `result_metadata` uses the same
 `total_count`, `offset`, `returned_count`, `has_more`, and `next_offset` contract as `list` and
@@ -467,7 +471,7 @@ The descriptor is self-contained: `kind` and `path` let a host display the exact
 without reopening or traversing the result, and `protocol_version` versions this handoff
 independently of the larger CLI envelope. The CLI does not start a process. A host may launch
 Csrio with `arguments`, route `project` and `stable_id` into an embedded
-Workbench surface, or ignore the member. The `schema` response exposes its fields and version as
+handbook, or ignore the member. The `schema` response exposes its fields and version as
 `workbench_navigation_contract`.
 
 For both `list` and `find`, `--parent` must be an existing stable ID in direct or recursive mode. A misspelled parent returns
@@ -788,7 +792,7 @@ does not need to choose an address:
 }
 ```
 
-Automatic placement uses the same four-byte alignment as Workbench. It first tries
+Automatic placement uses the same four-byte alignment as Csrio. It first tries
 the aligned range after the last Register, then the earliest aligned gap when the
 Block or Page boundary prevents appending. If no range fits, the complete patch is
 rejected without writing. Omitting `offset` still means `0x0`, and explicit numeric
@@ -1035,7 +1039,7 @@ and preserves the file timestamp. A failed read-only update after a commit repor
 
 Supported writable properties are returned by `regmapc --json schema`. Setting Field `lsb`
 repositions the Field while preserving its current width and deriving the new MSB; setting
-`width` keeps the current LSB and also derives MSB. Workbench still keeps direct LSB cell editing
+`width` keeps the current LSB and also derives MSB. The field layout tool keeps LSB cell editing
 disabled and performs this action through Field dragging. JSON `null` clears optional Block size,
 range bounds, Initial Value, or Register Reset Value. A Field Reset is read-only and is always
 derived from the corresponding bits of its containing Register Reset. If the Register Reset is
@@ -1156,7 +1160,7 @@ explicitly:
 
 The exact `new_id: "auto"` token selects the first deterministic root ID whose complete derived
 descendant-ID family is free. `unique_name: true` selects `<source name> Copy`, then `Copy 2`,
-`Copy 3`, and so on using the same sibling rule as Workbench. It cannot be combined with an
+`Copy 3`, and so on using the same sibling rule as Csrio. It cannot be combined with an
 explicit root `value.name`. Because selection uses the guarded project revision and prior
 operations in the same patch, Dry-run and real apply return the same generated root `id` and
 `id_mapping`. The change also reports `automatic_id` and `unique_name`.
@@ -1182,7 +1186,7 @@ Automatic copy placement uses the same rules as automatic creation and never mov
 object. A copied Block may reuse its positive Size or override it; a copied Field may reuse its
 width or provide `width`, but cannot combine `lsb: "auto"` with `msb`. An automatically placed
 Field and its Members derive their Reset values from the destination Register bits, matching
-Workbench duplication. Without `unique_name: true`, Copy retains the source display name unless
+Csrio duplication. Without `unique_name: true`, Copy retains the source display name unless
 `value.name` overrides it. Any generated-ID collision, duplicate name, unavailable placement, or
 invalid destination parent rejects the complete patch without leaving a partial copy.
 
@@ -1199,7 +1203,7 @@ Move uses the same parent rules as creation:
 A Page remains under the Workspace, a Block moves to a Page, a Register to a Block, a Field to a
 structure Register or compound Field, and an Enum Value to a `bool` or `enum` Register/Field. The
 object, its descendants, and all stable IDs are preserved. Moving an object to its current parent
-without `before_id` is a no-op and does not rewrite the project. Moving a Field under itself or one
+without `placement` or `before_id` is a no-op and does not rewrite the project. Moving a Field under itself or one
 of its descendants is rejected. If a move changes addresses, bit placement validity, or creates
 overlap, validation rejects the complete patch and writes nothing. A separate `set` operation in
 the same patch may update the Register offset or Field width before final validation.
@@ -1222,10 +1226,13 @@ four-byte-aligned append/gap rule; Fields use the lowest contiguous same-width b
 automatically moved Field and its Members derive Reset values from the destination Register bits.
 The change result returns `automatic_placement: true` and a `placement_result` containing the
 final Base, Offset, or LSB/MSB, so a host does not need a follow-up `get` merely to learn where the
-object landed. Omit `placement` to preserve the current Base, Offset, or LSB. Page and Enum Value
+object landed. Automatic placement of a Register in its current Block keeps document order.
+When a Block, Register, or Field stays under its parent with the same allocated position
+and no `before_id`, sibling order is preserved and neither project nor workbook is rewritten.
+Omit `placement` to preserve the current Base, Offset, or LSB. Page and Enum Value
 moves reject automatic placement.
 
-Page and Block order can mirror a Workbench navigation drag:
+Page and Block order follows the same rules as **Move up** and **Move down** in the handbook:
 
 ```json
 {
@@ -1236,7 +1243,7 @@ Page and Block order can mirror a Workbench navigation drag:
 }
 ```
 
-For a Register drag inside its current Block, the same member uses Workbench's Offset-slot
+For a Register drag inside its current Block, the same member uses the register range tool's offset-slot
 semantics:
 
 ```json
@@ -1248,17 +1255,20 @@ semantics:
 }
 ```
 
-The moved Register must be address-movable. All movable Registers retain the Block's existing
-sorted set of Offset slots, while fixed Register offsets remain unchanged. The result's
-`placement_result` reports the moved Register's final Offset. Final validation rejects a
+The moved Register must be address-movable. Placement follows physical Offset order, independent
+of YAML sequence and `display_order`. Moving to the current position leaves the file unchanged.
+Movable Registers exchange only the affected Offset slots. Fixed Register offsets remain unchanged.
+The result's `placement_result` reports the moved Register's final Offset. The `offset_changes`
+array lists each affected Register ID and its before and after Offsets. Final validation rejects a
 different-width arrangement that would overlap or exceed the Block/Page range. Register
 `before_id` is same-Block only and cannot be combined with `placement: "auto"`; use automatic
-placement for a cross-Block move. This deliberately matches Workbench drag behavior rather than
-silently recalculating or moving fixed addresses.
+placement for a cross-Block move. Register range drags and keyboard actions exchange the slots of
+the visible rows crossed by the move. If YAML rows are out of address order, the table uses
+those row positions while CLI placement uses Offset order. Both keep fixed addresses anchored.
 
 `before_id` must identify a sibling in the relevant parent. Set it to JSON `null` to move a Page,
-Block, or movable Register to the end. Field order remains bit-driven and is changed through
-`lsb`.
+Block, or movable Register to the end. Changing a Field's `lsb` with `set` or `set-many`
+reorders that sibling list by bit position. The saved model and workbook use the same order.
 
 A recursive deletion must state its effect explicitly:
 
@@ -1288,15 +1298,12 @@ successful apply already validates the complete candidate and regenerates output
 `validate` is redundant. Run `status --require-current` only when checking outputs without making
 a model change or when recovering from an earlier output-write failure.
 
-Workbench can remain open while an automation client uses `regmapc`. A clean Workbench session
-automatically reloads a valid external project save. Unsaved Workbench edits are never silently
-replaced, and a later Workbench Save is blocked until the user explicitly chooses the disk
-version or the Workbench version. CLI callers must still use `expected_revision`; the Workbench
-guard protects the other direction of the same concurrent-edit workflow. If the user is still
-typing in an active model editor, Workbench defers automatic reload without committing or
-discarding that text. Project-local crash drafts also retain their saved-project base: if
-`regmapc` changes the project after a draft is written, the next Workbench open merges independent
-changes and asks which side wins only for properties changed by both.
+Csrio can remain open while an automation client uses `regmapc`. A clean session automatically
+loads a valid external save. When there are local edits, saving requires an explicit choice
+between the disk and local versions. CLI callers must still use `expected_revision`.
+During an active edit Csrio defers the reload and preserves the text in the editor.
+When a verified crash draft and the project on disk have both changed, Csrio uses the saved base
+to merge independent changes and requests a decision on conflicting edits.
 
 
 ## Bounded automation responses
@@ -1402,7 +1409,10 @@ Rules are optional, report findings without changing the model, and contain no b
 `scope` selects parent contexts. The rule checks selected descendants separately in each scope;
 without scope it checks the whole workspace. Missing scopes and unintended empty selections
 produce findings; use `count: 0` to forbid objects. Selectors support explicit exceptions.
-`properties` compares scalar model properties. Numeric model properties accept equivalent
+`properties` compares scalar model properties. Both `properties` and `same` accept derived
+Field `width` and `reset`, and the `software_access` / `hardware_access` names returned by
+`get`. The YAML aliases `sw_access` / `hw_access` remain valid.
+Numeric model properties accept equivalent
 unsigned encodings such as `0` and `0x0`; names and descriptions compare as literal strings. `same` compares each kind/name group across scopes. `layout` compares nested field
 names, bit positions, types and accesses, while allowing enum codes to differ by board.
 `enum_values` requires the listed codes and enum type; it permits additional codes, and ordinary
@@ -1438,7 +1448,7 @@ introduced: output status remains a comparison against what the saved project wo
 identify that same Block. `before_id: null` means end. IDs and anchors support earlier operation
 references. This persists `display_order` for workbook presentation and preserves stable
 IDs, parents, offsets, fixed flags and access. Snapshots, undo/redo, comparison and merging preserve the new property.
-The Workbench's address-based drag behavior remains represented by `move`, which exchanges
+The register range tool's address-based drag behavior remains represented by `move`, which exchanges
 movable offset slots and rejects fixed-register sources. Help and schema state this distinction.
 
 Optional `apply --preflight` checks operation shapes, reference ordering and statically fixed
@@ -1468,9 +1478,16 @@ declaration order does not matter. A gap, another field, a different definition 
 starts a new group. Each field retains its name, bits, access, description and full model enum values.
 XLSX expands the
 first Range cell; later cells display `枚举定义同 <first field name>` and contain an internal
-hyperlink to that cell. If the name is repeated within the same worksheet, the label uses
-`<register name>.<field name>`. Coordinates are only hyperlink targets; stable IDs are not shown.
+hyperlink to that cell. A name repeated in the worksheet includes its register and any
+enclosing fields, for example `CTRL.GROUP1.ENABLE`. If the register name is repeated,
+the block name also appears, as in `Status.CTRL.ENABLE`. Names containing dots or double quotes
+are quoted, with embedded double quotes doubled. For example, `"CTRL.GROUP1".ENABLE` identifies
+the register named `CTRL.GROUP1`, while `CTRL.GROUP1.ENABLE` identifies a field inside a group.
+Only the hyperlink uses cell coordinates. Labels never include stable IDs.
 CLI and GUI exports share this rule. CLI JSON enum objects remain complete. The default is full expansion.
+
+Bitfield diagrams show missing glyphs in the bundled font as Unicode code points such as
+`T[U+2081]`. The worksheet cells retain the original names.
 
 ## Optional execution statistics
 

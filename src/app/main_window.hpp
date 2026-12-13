@@ -37,14 +37,12 @@ class QModelIndex;
 class QPushButton;
 class QResizeEvent;
 class QSplitter;
-class QStackedWidget;
 class RegisterHandbook;
 class QStandardItem;
 class QStandardItemModel;
 class QTabWidget;
 class QTableView;
 class QToolButton;
-class QTreeView;
 class QWidget;
 namespace regmap::workbench { struct ProjectTarget; }
 
@@ -130,24 +128,10 @@ private:
     WorkspaceHeader* workspaceHeader_{nullptr};
     QToolButton* themeButton_{nullptr};
 
-    QTreeView* hierarchyView_{nullptr};
-    QPushButton* hierarchyAddButton_{nullptr};
-    QToolButton* favoriteToggleButton_{nullptr};
-    QToolButton* quickNavigationButton_{nullptr};
     QTableView* registerView_{nullptr};
-    QLabel* pageContextLabel_{nullptr};
-    QLabel* blockContextLabel_{nullptr};
-    QLineEdit* pageBaseEdit_{nullptr};
-    QLineEdit* pageWidthEdit_{nullptr};
-    QLineEdit* pageDescriptionEdit_{nullptr};
-    QLineEdit* blockBaseEdit_{nullptr};
-    QLineEdit* blockSizeEdit_{nullptr};
-    QLineEdit* blockDescriptionEdit_{nullptr};
     QComboBox* tagFilter_{nullptr};
     QAction* clearTagFilterAction_{nullptr};
     QCompleter* tagFilterCompleter_{nullptr};
-    QLabel* pageDescriptionLabel_{nullptr};
-    QLabel* blockDescriptionLabel_{nullptr};
     QWidget* registerFeedbackBar_{nullptr};
     QLabel* registerFeedbackLabel_{nullptr};
     QTableView* fieldView_{nullptr};
@@ -174,14 +158,18 @@ private:
     QLabel* problemsSummaryLabel_{nullptr};
     QLineEdit* diagnosticsFilterEdit_{nullptr};
     QComboBox* diagnosticsSeverityFilter_{nullptr};
-    QSplitter* workspaceSplitter_{nullptr};
-    QStackedWidget* workspaceViews_{nullptr};
     RegisterHandbook* handbook_{nullptr};
-    QToolButton* switchViewButton_{nullptr};
-    bool handbookActive() const;
-    void showHandbook(bool enabled);
+    QSplitter* content_{nullptr};
+    QWidget* registerRange_{nullptr};
+    bool rangeRequested_{false};
+    void connectHandbook();
+    void useHandbookSelection(const QString& id);
+    void showObjectMenu(const QString& id, const QPoint& point);
+    void editProperties(std::string id);
+    void openRegisterRange();
+    void closeTools(bool restoreSelection = true);
+    bool toolsOpen() const;
     bool deferHandbookNavigation(std::function<void()> continuation);
-    QSplitter* editorSplitter_{nullptr};
     QSplitter* resultsSplitter_{nullptr};
     QWidget* windowSearch_{nullptr};
     QString lastSyncMessage_;
@@ -189,7 +177,6 @@ private:
     QToolButton* enumValuesToggle_{nullptr};
     QLineEdit* globalSearchEdit_{nullptr};
     QLabel* searchResultLabel_{nullptr};
-    QLabel* activeContextLabel_{nullptr};
     QLabel* recoveryStateLabel_{nullptr};
     QToolButton* resultsToggleButton_{nullptr};
     QPushButton* retryOutputsButton_{nullptr};
@@ -200,9 +187,9 @@ private:
     QPushButton* rejectExternalButton_{nullptr};
     QPushButton* acceptAllExternalButton_{nullptr};
     QPushButton* rejectAllExternalButton_{nullptr};
+    QPushButton* resolveExternalSaveButton_{nullptr};
     std::uint64_t presentedExternalGeneration_{0};
 
-    QStandardItemModel* hierarchyModel_{nullptr};
     QStandardItemModel* registerModel_{nullptr};
     QStandardItemModel* fieldModel_{nullptr};
     QStandardItemModel* enumModel_{nullptr};
@@ -240,6 +227,7 @@ private:
     QAction* toggleFavoriteAction_{nullptr};
     QAction* toggleResultsAction_{nullptr};
     QMenu* recentProjectsMenu_{nullptr};
+    QMenu* projectMenu_{nullptr};
 
     std::string selectedAddressId_;
     QMenu* quickNavigationMenu_{nullptr};
@@ -298,18 +286,11 @@ private:
     bool committingActiveEditor_{false};
     bool activeEditorCommitRejected_{false};
     bool resultInteractionBlocked_{false};
-    bool hierarchyInteractionBlocked_{false};
     bool tableInteractionBlocked_{false};
     bool auxiliaryNavigationBlocked_{false};
-    bool enumOnlyEditorLayout_{false};
-    bool preserveRestoredEditorState_{false};
-    bool ignoreProgrammaticEditorSplitterMoves_{false};
-    bool hierarchyInitialized_{false};
     bool registerColumnsInitialized_{false};
     bool fieldColumnsInitialized_{false};
     bool fieldEditContextActive_{false};
-    QByteArray expandedEditorSplitterState_;
-    double expandedEditorLowerFraction_{0.58};
     QByteArray registerHeaderState_;
     QByteArray fieldHeaderState_;
     bool discardRecoveryAfterReplacement_{false};
@@ -343,13 +324,14 @@ private:
         std::string page, block, reg, field, openFields, tag, active;
         NavigationTableState registers, fields, enums;
         int registerPanelScroll{0}, fieldPanelScroll{0};
-        int hierarchyScroll{0};
+        QString handbookId;
+        int handbookScroll{0};
+        bool range{false};
         int focusTable{0};
     };
     std::vector<NavigationPosition> navigationHistory_;
     int navigationHistoryIndex_{-1};
     QPointer<QWidget> allSearchResultsDialog_;
-    bool uiStateRestoreComplete_{false};
 
     void buildUi();
     void installWorkspaceHeader();
@@ -394,7 +376,6 @@ private:
     void requestProjectRefresh();
     void refreshProject();
     [[nodiscard]] bool refreshIncrementalEdit();
-    void updateContextBar();
     void refreshDiagnostics();
     void synchronizeDerivedRefreshContext();
     void requestDerivedRefresh(bool diagnostics, bool differences);
@@ -428,8 +409,6 @@ private:
         QTableView* view, const QPoint& position, bool registerTable);
     void fitTableColumns(QTableView* view);
     void resetTableLayout(QTableView* view, bool registerTable);
-    void populateHierarchy();
-    void updateHierarchyAddAction();
     void populateRegisters();
     void populateFields(const regmap::Register* reg);
     void populateEnumValues(const regmap::Register* reg, const regmap::Field* field);
@@ -479,15 +458,13 @@ private:
         const std::string& id);
     void editRegisterTags(const QModelIndex& index);
     void editRegisterAccess(const QModelIndex& index);
-    void openRegisterLocationAt(
-        const QModelIndex& index);
     void openFieldsAt(const QModelIndex& index);
     void openFieldsForRegister(
         const std::string& registerId,
         bool toggleIfOpen = false);
     void updateFieldsAction(const std::string& registerId);
     void closeFields();
-    void showHierarchyContextMenu(const QPoint& position);
+
     void showRegisterContextMenu(const QPoint& position);
     void showFieldContextMenu(const QPoint& position);
     void duplicateFocusedObject();
@@ -550,10 +527,11 @@ private:
     [[nodiscard]] QString navigationObjectLabel(const std::string& id) const;
     [[nodiscard]] bool isNavigationObject(const std::string& id) const;
     void pasteSelection();
-    void copyHierarchySelection();
-    void pasteHierarchySelection();
+    void copyHierarchySelection(const std::string& objectId);
+    void pasteHierarchySelection(const std::string& targetId);
+    enum class Placement { before, after, inside };
     void moveHierarchyObject(const std::string& sourceId, const std::string& targetId,
-                             int placement);
+                             Placement placement);
 
     void dragEnterEvent(QDragEnterEvent* event) override;
     void dropEvent(QDropEvent* event) override;

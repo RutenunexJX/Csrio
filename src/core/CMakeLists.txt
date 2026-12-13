@@ -12,6 +12,7 @@ add_library(
     src/project.cpp
     src/project_creation.cpp
     src/references.cpp
+    src/register_move.cpp
     src/serialization.cpp
     src/sync_diff.cpp
     src/three_way_merge.cpp

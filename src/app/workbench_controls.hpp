@@ -22,7 +22,6 @@ class QTableView;
 class QStatusBar;
 class QToolBar;
 class QToolButton;
-class QTreeView;
 class QWidget;
 
 namespace WorkbenchControls {
@@ -56,7 +55,6 @@ QListWidget* listWidget(QWidget* parent);
 QTableView* resultTable(QWidget* parent);
 void styleScrollArea(QAbstractScrollArea* area);
 void enableSmoothScrolling(QAbstractScrollArea* area);
-void styleHierarchy(QTreeView* view);
 void installPanelMotion(QWidget* panel, Qt::Edge edge);
 void setPanelVisible(QWidget* panel, bool visible);
 bool panelRequestedVisible(QWidget* panel);

@@ -122,7 +122,6 @@ int main(int argc, char** argv)
     if (!profile.isValid() || !project.isValid()) return 3;
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, profile.path());
-    QSettings{}.setValue("ui/openProjectsInHandbook", false);
     WorkbenchTheme::apply(app, WorkbenchTheme::Mode::light);
     const auto path = project.filePath("performance.regmap.yaml");
     if (!createFixture(path)) return 4;
@@ -258,7 +257,8 @@ int main(int argc, char** argv)
             const int cells = std::min(registerCount, 100);
             const auto validationCount = controller->modelValidationCount();
             const auto depth = controller->undoDepth();
-            auto result = measure(events, [&](int iteration) {
+        window.findChild<QAction*>("editRegisterRangeAction")->trigger();
+        auto result = measure(events, [&](int iteration) {
                 table->setCurrentIndex(table->model()->index(0, 11));
                 table->selectionModel()->clearSelection();
                 for (int r = 0; r < cells; ++r)

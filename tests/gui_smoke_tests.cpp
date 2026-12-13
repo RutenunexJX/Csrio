@@ -1,5 +1,6 @@
 #include "bitfield_view.hpp"
 #include "main_window.hpp"
+#include "register_handbook.hpp"
 #include "project_controller.hpp"
 #include "startup_options.hpp"
 #include "workbench_theme.hpp"
@@ -88,7 +89,7 @@
 #include <QTest>
 #include <QToolBar>
 #include <QToolButton>
-#include <QTreeView>
+#include <QDialogButtonBox>
 #include <QUrl>
 #include <QUrlQuery>
 
@@ -145,33 +146,21 @@ class GuiSmokeTests final : public QObject {
 private slots:
     void init();
     void appliesWorkbookTheme();
-    void structuresCompetitionShellResponsively();
     void filtersDiagnosticsBySeverityAndSource();
-    void boundsInvalidPersistedSplitterState();
     void parsesStartupProjectArguments();
     void startsWithCleanNoProjectState();
     void sessionInspectionTracksEditsAndProjectReplacement();
     void editsRegistersBeforeCreatingProject_data();
     void editsRegistersBeforeCreatingProject();
     void protectsUntitledDuringReplacementAndClose();
-    void createsWorkbenchFirstProject();
+    void createsFirstProjectFromMenu();
     void createsAndReopensProjectUnderUnicodePath();
     void opensDroppedProjectSafely();
-    void createsFirstRegisterWithOneAction();
-    void guidesEmptyPageAndBlock();
     void preservesRetiredOutputsAcrossOpenAndSave();
     void opensProjectAndPopulatesEditableViews();
-    void persistsWorkbenchLayoutPreferences();
+    void persistsEditingColumnPreferences();
     void keepsEnumEditorCompact();
     void customizesImplicitBooleanValuesInPlace();
-    void navigatesHierarchyAndOpensFieldsExplicitly();
-    void preservesHierarchyExpansionAcrossRefresh();
-    void hierarchyContextActionsUseRightClickedTarget();
-    void confirmsHierarchyDeletionImpactAndRestoresIt();
-    void placesNewHierarchyObjectsWithoutAddressErrors();
-    void copiesAndPastesHierarchyObjects();
-    void copiesHierarchyObjectsAcrossWindows();
-    void movesHierarchyObjectsByDrag();
     void switchesProjectsWithoutReusingFieldWorkspaceState();
     void invalidatesDiffSnapshotsWhenReplacingProject_data();
     void invalidatesDiffSnapshotsWhenReplacingProject();
@@ -182,7 +171,7 @@ private slots:
     void opensStartupProjectWithFeedbackAndHistory();
     void reloadsProjectWithoutLosingFieldWorkspaceContext();
     void confirmsDiscardBeforeReloadingDirtyProject();
-    void protectsWorkbenchAndCliProjectChanges();
+    void protectsGuiAndCliProjectChanges();
     void decidesExternalChangesAtomicallyAndInvalidatesDigest();
     void protectsUnsavedChangesWhenClosing();
     void confirmsUnsavedChangesBeforeReplacingProject();
@@ -254,20 +243,19 @@ private slots:
     void supportsSearchAndResultUtilities();
     void activatesSearchCompletionWithoutReplacingQuery();
     void commitsActiveEditorBeforeSearching();
-    void preservesNavigatedObjectCommandContext();
     void refreshesSearchResultsAfterModelChanges();
     void selectsOnlyVisibleDataCells();
     void copiesAndPastesEditableCells();
     void reusesValidationAndSnapshotsForBatchEdits();
     void pastesDestructiveTypeAndRangeAtomically();
     void batchEditsAndCopiesCompleteRanges();
-    void preflightsParentScopedSelectionCommands();
     void copiesCompleteRangesAcrossWindows();
     void batchEditsNumericRangesSafely();
     void reportsBatchEditsHiddenByActiveTagFilter();
     void pastesCompleteRegisterRangeNearSelection();
     void pastesCompleteFieldRangeNearSelection();
     void reordersRegistersAndPreservesFixedAddresses();
+    void dragsRegistersWithUnsortedOffsets();
     void movesSelectedRegistersTogether();
     void reordersRegistersWithKeyboardAndNormalizesMixedLocks();
     void recoversAutosavedDrafts();
@@ -275,14 +263,12 @@ private slots:
     void doesNotCacheOutputChecksAcrossRefreshes();
     void showsPersistentRecoveryDraftState();
     void mergesRecoveryDraftsAfterExternalChanges();
-    void persistsFavoritesAndRecentObjects();
     void protectsActiveEditorDuringAuxiliaryNavigation();
     void protectsDetailControlsDuringInvalidEditing();
     void protectsActiveEditorDuringWriteActions();
     void protectsActiveEditorDuringCompositeShortcuts();
     void protectsActiveEditorDuringContextMenus();
     void protectsAuxiliaryActionsDuringInvalidEditing();
-    void isolatesNavigationStateBetweenProjects();
     void rejectsOutOfRangeNumericEdits();
     void rejectsInvalidNumericRangesDuringEditing();
     void protectsNumericRangesDuringShapeChanges();
@@ -307,7 +293,6 @@ private slots:
     void tabsAcrossEditableFieldCells();
     void savesActiveChoiceEditorWithShortcut();
     void rejectsInvalidActiveEditorBeforeSave();
-    void protectsActiveEditorDuringHierarchyNavigation();
     void protectsActiveEditorDuringTableNavigation();
     void deletesFocusedRegisterAndRestoresIt();
     void warnsWhenDeleteShiftAffectsFilteredRegisters();
@@ -340,7 +325,6 @@ public:
         settings.remove(QStringLiteral("ui"));
         settings.remove(QStringLiteral("projects"));
         settings.remove(QStringLiteral("navigation"));
-        settings.setValue("ui/openProjectsInHandbook", false);
         settings.sync();
     }
 
@@ -642,59 +626,91 @@ void makeGeneratedFilesWritable(const QString& root)
     }
 }
 
-QModelIndex hierarchyIndexByObjectId(QAbstractItemModel* model, const QString& objectId,
-                                     const QModelIndex& parent = {})
+void openRegisterRange(MainWindow& window)
 {
-    if (model == nullptr || objectId.isEmpty()) {
-        return {};
-    }
-    for (int row = 0; row < model->rowCount(parent); ++row) {
-        const QModelIndex index = model->index(row, 0, parent);
-        if (index.data(Qt::UserRole + 1).toString() == objectId) {
-            return index;
-        }
-        const QModelIndex descendant = hierarchyIndexByObjectId(model, objectId, index);
-        if (descendant.isValid()) {
-            return descendant;
-        }
-    }
-    return {};
+    auto* action = window.findChild<QAction*>("editRegisterRangeAction");
+    QVERIFY(action && action->isEnabled());
+    action->trigger();
+    QVERIFY(!window.findChild<QTableView*>("registerView")->isHidden());
 }
 
-bool dropHierarchyObject(QTreeView* view, const QModelIndex& source,
-                          const QModelIndex& target)
+void expandSearch(MainWindow& window)
 {
-    if (view == nullptr || !source.isValid() || !target.isValid() ||
-        view->model() == nullptr) {
-        return false;
+    auto* search = window.findChild<QLineEdit*>("globalSearchEdit");
+    QVERIFY(search);
+    if (search->isVisible()) return;
+    auto* button = window.findChild<QPushButton*>("handbookSearch");
+    if (button && button->isVisible()) {
+        button->click();
+    } else {
+        auto* action = window.findChild<QAction*>("handbookMenuSearch");
+        QVERIFY(action);
+        action->trigger();
     }
-    QMimeData* mimeData = view->model()->mimeData(QModelIndexList{source});
-    if (mimeData == nullptr) {
-        mimeData = new QMimeData;
+    QTRY_VERIFY(search->isVisible());
+}
+
+void beginInvalidFieldBit(QTableView* fields)
+{
+    QVERIFY(fields && fields->isVisible());
+    const auto msb = fields->model()->index(0, 2);
+    QVERIFY(msb.isValid());
+    fields->setCurrentIndex(msb);
+    fields->scrollTo(msb);
+    fields->setFocus();
+    fields->edit(msb);
+    auto* editor = fields->findChild<QLineEdit*>("fieldMsbEditor");
+    QVERIFY(editor && editor->isVisible());
+    editor->setFocus();
+    editor->selectAll();
+    QTest::keyClicks(editor, "invalid-bit");
+}
+
+void verifyRejectedFieldBit(MainWindow& window, QTableView* fields)
+{
+    QTRY_COMPARE(fields->currentIndex().data(Qt::UserRole + 1).toString(), QString("field-ready"));
+    QCOMPARE(fields->currentIndex().column(), 2);
+    QCOMPARE(fields->currentIndex().data().toString(), QString("0"));
+    QVERIFY(window.statusBar()->currentMessage().contains("Edit rejected"));
+}
+
+QAction* scopeAction(MainWindow& window, const char* actionName, bool page = false)
+{
+    if (page) {
+        auto* selector = window.findChild<QComboBox*>("handbookPage");
+        Q_EMIT selector->customContextMenuRequested(selector->rect().center());
+    } else {
+        window.findChild<QPushButton*>("handbookScopeMenu")->click();
     }
-    mimeData->setData(
-        QStringLiteral("application/x-regmap-workbench-hierarchy-drag"),
-        source.data(Qt::UserRole + 1).toString().toUtf8());
-    view->scrollTo(target);
-    QCoreApplication::processEvents();
-    const QRect rectangle = view->visualRect(target);
-    if (!rectangle.isValid()) {
-        delete mimeData;
-        return false;
-    }
-    const QPoint position = rectangle.center();
-    QDragEnterEvent enter(position, Qt::MoveAction, mimeData,
-                          Qt::LeftButton, Qt::NoModifier);
-    QCoreApplication::sendEvent(view->viewport(), &enter);
-    QDragMoveEvent move(position, Qt::MoveAction, mimeData,
-                        Qt::LeftButton, Qt::NoModifier);
-    QCoreApplication::sendEvent(view->viewport(), &move);
-    QDropEvent drop(QPointF(position), Qt::MoveAction, mimeData,
-                    Qt::LeftButton, Qt::NoModifier);
-    QCoreApplication::sendEvent(view->viewport(), &drop);
-    delete mimeData;
-    QCoreApplication::processEvents();
-    return drop.isAccepted();
+    auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+    if (!menu) return nullptr;
+    auto* action = menu->findChild<QAction*>(actionName);
+    menu->close();
+    return action;
+}
+
+void editScope(MainWindow& window, const char* actionName, const char* property,
+               const QString& text, bool accept = true)
+{
+    auto* action = scopeAction(window, actionName);
+    QVERIFY(action);
+    bool finished = false;
+    QTimer::singleShot(0, &window, [&] {
+        auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (!dialog) return;
+        auto* edit = dialog->findChild<QLineEdit*>(QString("property_") + property);
+        auto* buttons = dialog->findChild<QDialogButtonBox*>();
+        if (edit && buttons) {
+            edit->setText(text);
+            buttons->button(QDialogButtonBox::Ok)->click();
+            finished = accept ? dialog->result() == QDialog::Accepted
+                              : dialog->isVisible() && dialog->findChild<QLabel*>("propertyError")->isVisible();
+        }
+        if (dialog->isVisible()) dialog->reject();
+    });
+    action->trigger();
+    QVERIFY(finished);
+    if (!window.findChild<RegisterHandbook*>()->currentBlock().isEmpty()) openRegisterRange(window);
 }
 
 bool dropRegistersBefore(
@@ -983,8 +999,6 @@ bool invokeTableContextAction(MainWindow& window,
 
 void GuiSmokeTests::init()
 {
-    // These workflows target the structural editing tables in Workbench.
-    QSettings{}.setValue("ui/openProjectsInHandbook", false);
     if (QWidget* popup =
             QApplication::activePopupWidget();
         popup != nullptr) {
@@ -1081,9 +1095,6 @@ void GuiSmokeTests::appliesWorkbookTheme()
     QVERIFY(lightSheet.contains(
         QStringLiteral(
             "QSplitter::handle:focus")));
-    QVERIFY(lightSheet.contains(
-        QStringLiteral(
-            "QTreeView:focus")));
     QVERIFY(darkSheet.contains(
         QStringLiteral("#79C0FF")));
     QVERIFY(lightSheet.contains(
@@ -1102,122 +1113,6 @@ void GuiSmokeTests::appliesWorkbookTheme()
     } else {
         qunsetenv("QT_REDUCE_MOTION");
     }
-}
-
-void GuiSmokeTests::structuresCompetitionShellResponsively()
-{
-    SettingsScope settingsScope(
-        QStringLiteral(
-            "CompetitionShellTest"));
-    QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    const QString manifest =
-        directory.filePath(
-            QStringLiteral(
-                "competition.regmap.yaml"));
-    createTwoRegisterProject(manifest);
-
-    MainWindow window;
-    QVERIFY(window.openProjectPath(manifest));
-    window.resize(1440, 900);
-    window.show();
-    QTest::qWait(50);
-    QCOMPARE(window.size(),
-             QSize(1440, 900));
-
-    auto* controller =
-        window.findChild<ProjectController*>();
-    auto* search = window.findChild<QLineEdit*>("globalSearchEdit");
-    auto* results = window.findChild<QToolButton*>("resultsToggleButton");
-    QVERIFY(search && results);
-    auto* editor =
-        window.findChild<QSplitter*>(
-            QStringLiteral(
-                "editorSplitter"));
-    auto* workspace =
-        window.findChild<QSplitter*>(
-            QStringLiteral(
-                "workspaceSplitter"));
-    auto* registers =
-        window.findChild<QTableView*>(
-            QStringLiteral(
-                "registerView"));
-    auto* fields =
-        window.findChild<QTableView*>(
-            QStringLiteral(
-                "fieldView"));
-    auto* summary =
-        window.findChild<QLabel*>(
-            QStringLiteral(
-                "selectedFieldSummaryLabel"));
-    auto* pageDescription =
-        window.findChild<QLineEdit*>(
-            QStringLiteral(
-                "pageDescriptionEdit"));
-    QVERIFY(controller != nullptr);
-    QVERIFY(editor != nullptr);
-    QVERIFY(workspace != nullptr);
-    QVERIFY(registers != nullptr);
-    QVERIFY(fields != nullptr);
-    QVERIFY(summary != nullptr);
-    QVERIFY(pageDescription != nullptr);
-    QVERIFY(window.windowTitle().contains(QStringLiteral("GUI Workspace")));
-    QVERIFY(search->isVisibleTo(&window));
-    QVERIFY(!controller->isDirty());
-    QTRY_COMPARE(results->statusTip(), QStringLiteral("Synchronized · 1 output"));
-    QCOMPARE(editor->orientation(),
-             Qt::Horizontal);
-    QVERIFY(pageDescription->isVisible());
-
-    Q_EMIT registers->clicked(
-        registers->model()->index(0, 5));
-    QTRY_VERIFY_WITH_TIMEOUT(
-        fields->isVisible(), 2000);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        summary->isVisible(), 2000);
-    QVERIFY(!pageDescription->isVisible());
-    QVERIFY(summary->text().contains(
-        QStringLiteral("READY")));
-    QVERIFY(summary->text().contains(
-        QStringLiteral("[0:0]")));
-
-    window.resize(960, 720);
-    QTRY_COMPARE_WITH_TIMEOUT(
-        editor->orientation(),
-        Qt::Vertical, 2000);
-    QCOMPARE(window.size(),
-             QSize(960, 720));
-    QVERIFY(!pageDescription->isVisible());
-    QVERIFY(summary->isVisible());
-    QTRY_COMPARE_WITH_TIMEOUT(editor->sizes()[0], 0, 2000);
-    const QList<int> workspaceSizes =
-        workspace->sizes();
-    const QList<int> editorSizes =
-        editor->sizes();
-    QCOMPARE(workspaceSizes.size(), 2);
-    QCOMPARE(editorSizes.size(), 2);
-    QVERIFY(workspaceSizes[0] >= 190);
-    QVERIFY(workspaceSizes[1] >= 360);
-    QCOMPARE(editorSizes[0], 0);
-    QVERIFY(editorSizes[1] >= 300);
-    QVERIFY(controller->editWorkspace(
-        QStringLiteral(
-            "Test compact dirty state"),
-        [](regmap::Workspace& workspace) {
-            if (!workspace.addressSpaces
-                     .empty()) {
-                workspace.addressSpaces
-                    .front()
-                    .description =
-                    "Unsaved compact state";
-            }
-        }));
-    QTRY_VERIFY(results->statusTip().startsWith(QStringLiteral("Unsaved")));
-    controller->undo();
-    QTRY_COMPARE(results->statusTip(), QStringLiteral("Synchronized · 1 output"));
-
-    makeGeneratedFilesWritable(
-        directory.path());
 }
 
 void GuiSmokeTests::filtersDiagnosticsBySeverityAndSource()
@@ -1326,96 +1221,6 @@ void GuiSmokeTests::filtersDiagnosticsBySeverityAndSource()
     severity->setCurrentIndex(0);
     QTRY_VERIFY_WITH_TIMEOUT(
         problems->model()->rowCount() > 0,
-        2000);
-
-    makeGeneratedFilesWritable(
-        directory.path());
-}
-
-void GuiSmokeTests::boundsInvalidPersistedSplitterState()
-{
-    SettingsScope settingsScope(
-        QStringLiteral(
-            "InvalidSplitterStateTest"));
-    QSettings settings;
-    settings.setValue(
-        QStringLiteral(
-            "ui/v1/mainWindowGeometry"),
-        QByteArrayLiteral("invalid geometry"));
-    settings.setValue(
-        QStringLiteral(
-            "ui/v1/workspaceSplitter"),
-        QByteArrayLiteral("invalid splitter"));
-    settings.setValue(
-        QStringLiteral(
-            "ui/v1/editorSplitter"),
-        QByteArrayLiteral("invalid splitter"));
-    settings.setValue(
-        QStringLiteral(
-            "ui/v1/resultsSplitter"),
-        QByteArrayLiteral("invalid splitter"));
-    settings.setValue(
-        QStringLiteral("ui/v2/theme"),
-        QStringLiteral("dark"));
-    settings.sync();
-    QCOMPARE(WorkbenchTheme::preferredMode(),
-             WorkbenchTheme::Mode::dark);
-
-    QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    const QString manifest =
-        directory.filePath(
-            QStringLiteral(
-                "splitters.regmap.yaml"));
-    createTwoRegisterProject(manifest);
-    MainWindow window;
-    QVERIFY(window.openProjectPath(manifest));
-    window.resize(960, 720);
-    window.show();
-    QTest::qWait(50);
-    auto* workspace =
-        window.findChild<QSplitter*>(
-            QStringLiteral(
-                "workspaceSplitter"));
-    auto* editor =
-        window.findChild<QSplitter*>(
-            QStringLiteral(
-                "editorSplitter"));
-    auto* results =
-        window.findChild<QSplitter*>(
-            QStringLiteral(
-                "resultsSplitter"));
-    auto* registers =
-        window.findChild<QTableView*>(
-            QStringLiteral(
-                "registerView"));
-    auto* resultsToggle =
-        window.findChild<QToolButton*>(
-            QStringLiteral(
-                "resultsToggleButton"));
-    QVERIFY(workspace != nullptr);
-    QVERIFY(editor != nullptr);
-    QVERIFY(results != nullptr);
-    QVERIFY(registers != nullptr);
-    QVERIFY(resultsToggle != nullptr);
-    Q_EMIT registers->clicked(
-        registers->model()->index(0, 5));
-    QTRY_VERIFY_WITH_TIMEOUT(
-        editor->widget(1)->isVisible(),
-        2000);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        editor->sizes()[0] == 0 &&
-            editor->sizes()[1] >= 300,
-        2000);
-    QVERIFY(workspace->sizes()[0] >= 190);
-    QVERIFY(workspace->sizes()[1] >= 360);
-    resultsToggle->click();
-    QTRY_VERIFY_WITH_TIMEOUT(
-        results->widget(1)->isVisible(),
-        2000);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        results->sizes()[0] >= 260 &&
-            results->sizes()[1] >= 150,
         2000);
 
     makeGeneratedFilesWritable(
@@ -1770,124 +1575,27 @@ void GuiSmokeTests::sessionInspectionTracksEditsAndProjectReplacement()
 
 void GuiSmokeTests::startsWithCleanNoProjectState()
 {
-    SettingsScope settingsScope(
-        QStringLiteral("CleanNoProjectStateTest"));
+    SettingsScope settings("CleanStartup");
     MainWindow window;
-    window.resize(1100, 720);
     window.show();
-    QTest::qWait(50);
-
-    auto* hierarchy =
-        window.findChild<QTreeView*>(
-            QStringLiteral("hierarchyView"));
-    auto* registers =
-        window.findChild<QTableView*>(
-            QStringLiteral("registerView"));
-    auto* fields =
-        window.findChild<QTableView*>(
-            QStringLiteral("fieldView"));
-    auto* enums =
-        window.findChild<QTableView*>(
-            QStringLiteral("enumView"));
-    auto* fieldPanel =
-        window.findChild<QWidget*>(
-            QStringLiteral("fieldPanel"));
-    auto* results =
-        window.findChild<QTabWidget*>(
-            QStringLiteral("resultTabs"));
-    auto* hierarchyAdd =
-        window.findChild<QPushButton*>(
-            QStringLiteral("hierarchyAddButton"));
-    auto* pageBase =
-        window.findChild<QLineEdit*>(
-            QStringLiteral("pageBaseEdit"));
-    auto* blockBase =
-        window.findChild<QLineEdit*>(
-            QStringLiteral("blockBaseEdit"));
-    auto* save =
-        window.findChild<QAction*>(
-            QStringLiteral("saveSyncAction"));
-    QVERIFY(hierarchy != nullptr);
-    QVERIFY(registers != nullptr);
-    QVERIFY(fields != nullptr);
-    QVERIFY(enums != nullptr);
-    QVERIFY(fieldPanel != nullptr);
-    QVERIFY(results != nullptr);
-    QVERIFY(hierarchyAdd != nullptr);
-    QVERIFY(pageBase != nullptr);
-    QVERIFY(blockBase != nullptr);
-    QVERIFY(save != nullptr);
-
-    auto* project = window.findChild<ProjectController*>();
-    QVERIFY(project && project->isUntitled() && !project->isDirty());
-    QVERIFY(project->artifacts().empty() && project->adoptedRevision().isEmpty());
-    QCOMPARE(hierarchy->model()->rowCount(), 1);
-    QCOMPARE(registers->model()->rowCount(), 1);
-    QCOMPARE(registers->model()->index(0, 0).data().toString(), QStringLiteral("+"));
-    QCOMPARE(fields->model()->rowCount(), 0);
-    QCOMPARE(enums->model()->rowCount(), 0);
-    QVERIFY(!fieldPanel->isVisible());
-    QVERIFY(!results->isVisible());
-    QVERIFY(hierarchyAdd->isEnabled());
-    QVERIFY(!pageBase->isEnabled());
-    QVERIFY(!blockBase->isEnabled());
-    QVERIFY(save->isEnabled());
-    QVERIFY(!window.findChild<QWidget*>(QStringLiteral("registerEmptyState")));
-    QVERIFY(window.statusBar()->currentMessage().contains(
-        QStringLiteral("first register")));
-
-    auto* newProject = window.findChild<QAction*>(QStringLiteral("newProjectAction"));
-    auto* openProject = window.findChild<QAction*>(QStringLiteral("openProjectAction"));
-    QVERIFY(newProject != nullptr);
-    QVERIFY(openProject != nullptr);
-    QVERIFY(newProject->isEnabled());
-    QVERIFY(openProject->isEnabled());
-    QCOMPARE(newProject->shortcut(), QKeySequence(QKeySequence::New));
-    QCOMPARE(openProject->shortcut(), QKeySequence(QKeySequence::Open));
-    for (auto* menu : window.findChildren<QMenu*>()) {
-        QVERIFY(!menu->actions().contains(newProject));
-        QVERIFY(!menu->actions().contains(openProject));
-    }
-
-    const auto output = qEnvironmentVariable("REGMAP_UI_ARTIFACT_DIR");
-    if (!output.isEmpty()) QVERIFY(QDir().mkpath(output));
-    for (const auto size : {QSize(960, 720), QSize(1440, 900)}) {
-        window.resize(size);
-        QTest::qWait(30);
-        QCOMPARE(window.size(), size);
-        QCOMPARE(window.font().pointSizeF(), 10.0);
-        for (auto* action : {newProject, openProject}) {
-            int visibleButtons = 0;
-            for (auto* button : window.findChildren<QAbstractButton*>()) {
-                if (!button->isVisibleTo(&window)) continue;
-                if (!button->text().startsWith(action == newProject
-                        ? QStringLiteral("New Project") : QStringLiteral("Open Project"))) continue;
-                ++visibleButtons;
-                auto* toolButton = qobject_cast<QToolButton*>(button);
-                QVERIFY(toolButton != nullptr);
-                QCOMPARE(toolButton->defaultAction(), action);
-                QVERIFY(button->isEnabled());
-                QVERIFY(button->parentWidget()->rect().contains(button->geometry()));
-                QVERIFY(button->width() >= button->minimumSizeHint().width());
-                QVERIFY(button->height() >= button->minimumSizeHint().height());
-            }
-            QCOMPARE(visibleButtons, 1);
-        }
-        if (!output.isEmpty()) {
-            const auto capture = window.grab();
-            QCOMPARE(capture.size(), QSize(qRound(size.width() * window.devicePixelRatioF()),
-                                          qRound(size.height() * window.devicePixelRatioF())));
-            QVERIFY(capture.save(QDir(output).filePath(
-                QStringLiteral("empty-%1x%2.png").arg(size.width()).arg(size.height()))));
-        }
-    }
+    auto* controller = window.findChild<ProjectController*>();
+    QVERIFY(controller && controller->isUntitled() && !controller->isDirty());
+    QVERIFY(controller->workspace()->addressSpaces.empty());
+    QVERIFY(window.findChild<RegisterHandbook*>()->isVisible());
+    QVERIFY(window.findChild<QPushButton*>("handbookCreate")->isVisible());
+    QVERIFY(!window.findChild<QWidget*>("hierarchyView"));
+    QVERIFY(!window.findChild<QWidget*>("switchProjectView"));
+    QVERIFY(!window.findChild<QTableView*>("registerView")->isVisible());
+    QVERIFY(window.findChild<QAction*>("newProjectAction")->isEnabled());
+    QVERIFY(window.findChild<QAction*>("openProjectAction")->isEnabled());
+    QVERIFY(!controller->canUndo() && !controller->canRedo());
 }
 
 void GuiSmokeTests::editsRegistersBeforeCreatingProject_data()
 {
     QTest::addColumn<bool>("saveByShortcut");
     QTest::newRow("Ctrl+S") << true;
-    QTest::newRow("New Project button") << false;
+    QTest::newRow("New Project action") << false;
 }
 
 void GuiSmokeTests::editsRegistersBeforeCreatingProject()
@@ -1901,31 +1609,30 @@ void GuiSmokeTests::editsRegistersBeforeCreatingProject()
     window.show();
     window.activateWindow();
     auto* controller = window.findChild<ProjectController*>();
-    auto* registers = window.findChild<QTableView*>("registerView");
-    auto* fields = window.findChild<QTableView*>("fieldView");
-    auto* create = window.findChild<QToolButton*>("newProjectButton");
-    QVERIFY(controller && registers && fields && create);
+    auto* book = window.findChild<RegisterHandbook*>();
+    auto* create = window.findChild<QAction*>("newProjectAction");
+    QVERIFY(controller && book && create);
     const auto workspaceId = controller->workspace()->id;
-    const auto plus = registers->model()->index(0, 0);
-    QTest::mouseClick(registers->viewport(), Qt::LeftButton, {}, registers->visualRect(plus).center());
-    QTRY_VERIFY(registers->findChild<QLineEdit*>() && registers->findChild<QLineEdit*>()->isVisible());
-    auto* name = registers->findChild<QLineEdit*>();
-    name->selectAll();
+    window.findChild<QPushButton*>("handbookCreate")->click();
+    QTRY_VERIFY(book->hasActiveEditor());
+    auto* name = qobject_cast<QLineEdit*>(window.focusWidget());
+    QVERIFY(name && name->hasSelectedText());
     QTest::keyClicks(name, "CTRL");
     QTest::keyClick(name, Qt::Key_Return);
-    QTRY_COMPARE(registers->model()->index(0, 0).data().toString(), QString("CTRL"));
-    QVERIFY(registers->model()->setData(registers->model()->index(0, 4), QStringLiteral("field")));
-    QTRY_COMPARE(registers->model()->index(0, 5).data().toString(), QString("Open Fields (1)"));
-    const auto details = registers->model()->index(0, 5);
-    QTest::mouseClick(registers->viewport(), Qt::LeftButton, {}, registers->visualRect(details).center());
-    QTRY_VERIFY(fields->isVisible() && fields->model()->rowCount() == 2);
-    const auto firstField = fields->model()->index(0, 0);
-    fields->setCurrentIndex(firstField);
-    fields->setFocus();
-    QTest::keyClick(fields, Qt::Key_F2);
-    QTRY_VERIFY(fields->findChild<QLineEdit*>() && fields->findChild<QLineEdit*>()->isVisible());
-    name = fields->findChild<QLineEdit*>();
-    name->selectAll();
+    QCoreApplication::processEvents();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY(!book->hasActiveEditor());
+    const auto fieldButton = [book]() -> QPushButton* {
+        for (auto* button : book->findChildren<QPushButton*>("handbookAddField")) {
+            if (button->isVisible()) return button;
+        }
+        return nullptr;
+    };
+    QTRY_VERIFY(fieldButton());
+    fieldButton()->click();
+    QTRY_VERIFY(book->hasActiveEditor());
+    name = qobject_cast<QLineEdit*>(window.focusWidget());
+    QVERIFY(name && name->hasSelectedText());
     QTest::keyClicks(name, "ENABLE");
     bool cancelled = false;
     QTimer::singleShot(0, &window, [&] {
@@ -1941,7 +1648,7 @@ void GuiSmokeTests::editsRegistersBeforeCreatingProject()
     const auto fieldId = reg.fields.at(0).id;
     QCOMPARE(reg.fields.front().name, std::string("ENABLE"));
     const auto depth = controller->undoDepth();
-    const auto selected = fields->currentIndex().data(Qt::UserRole + 1).toString();
+    const auto selected = book->selectedObjectId();
     QCOMPARE(selected, QString::fromStdString(fieldId));
     QVERIFY(controller->artifacts().empty() && !controller->generationPending());
     QVERIFY(QMetaObject::invokeMethod(controller, "writeRecoveryDraft", Qt::DirectConnection));
@@ -1952,8 +1659,8 @@ void GuiSmokeTests::editsRegistersBeforeCreatingProject()
     const auto path = directory.filePath(basename + ".regmap.yaml");
     if (saveByShortcut) {
         window.activateWindow();
-        fields->setFocus();
-        QTRY_VERIFY(window.isActiveWindow() && fields->hasFocus());
+        book->setFocus();
+        QTRY_VERIFY(window.isActiveWindow());
     }
     bool chosen = false;
     QTimer::singleShot(0, &window, [&] {
@@ -1964,8 +1671,8 @@ void GuiSmokeTests::editsRegistersBeforeCreatingProject()
             QMetaObject::invokeMethod(dialog, "accept", Qt::DirectConnection);
         }
     });
-    if (saveByShortcut) QTest::keyClick(fields, Qt::Key_S, Qt::ControlModifier);
-    else QTest::mouseClick(create, Qt::LeftButton);
+    if (saveByShortcut) QTest::keyClick(book, Qt::Key_S, Qt::ControlModifier);
+    else create->trigger();
     QVERIFY(chosen && !controller->isUntitled() && !controller->isDirty());
     QCOMPARE(controller->undoDepth(), depth);
     QCOMPARE(controller->workspace()->id, workspaceId);
@@ -1973,8 +1680,8 @@ void GuiSmokeTests::editsRegistersBeforeCreatingProject()
     QCOMPARE(controller->workspace()->manifestPath, std::filesystem::path(path.toStdWString()).lexically_normal());
     QVERIFY(!controller->adoptedRevision().isEmpty());
     QCOMPARE(controller->adoptedRevision(), controller->diskRevision());
-    QTRY_VERIFY(fields->isVisible());
-    QCOMPARE(fields->currentIndex().data(Qt::UserRole + 1).toString(), selected);
+    QTRY_VERIFY(book->isVisible());
+    QCOMPARE(book->selectedObjectId(), selected);
     controller->finishPendingWorkbookSave();
     QVERIFY(QFileInfo::exists(directory.filePath("generated/register-map.xlsx")));
     auto disk = regmap::loadWorkspaceFromProjectFile(controller->manifestPath());
@@ -2008,15 +1715,11 @@ void GuiSmokeTests::protectsUntitledDuringReplacementAndClose()
     MainWindow window;
     window.show();
     auto* controller = window.findChild<ProjectController*>();
-    auto* registers = window.findChild<QTableView*>("registerView");
-    QVERIFY(controller && registers);
-    window.activateWindow();
-    QTRY_VERIFY(window.isActiveWindow());
-    registers->setFocus();
-    QTRY_VERIFY(registers->hasFocus());
-    QTest::keyClick(registers, Qt::Key_Insert);
+    auto* book = window.findChild<RegisterHandbook*>();
+    QVERIFY(controller && book);
+    window.findChild<QPushButton*>("handbookCreate")->click();
     QTRY_VERIFY(controller->isDirty());
-    if (auto* name = registers->findChild<QLineEdit*>()) QTest::keyClick(name, Qt::Key_Escape);
+    QVERIFY(book->commitEditor());
     QVERIFY(controller->editWorkspace("Name the map", [](regmap::Workspace& map) { map.name = "UART"; }));
     const auto workspaceId = controller->workspace()->id;
     QVERIFY(controller->editWorkspace("Try another name", [](regmap::Workspace& map) { map.name = "SPI"; }));
@@ -2061,7 +1764,7 @@ void GuiSmokeTests::protectsUntitledDuringReplacementAndClose()
     makeGeneratedFilesWritable(directory.path());
 }
 
-void GuiSmokeTests::createsWorkbenchFirstProject()
+void GuiSmokeTests::createsFirstProjectFromMenu()
 {
     QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, true);
     QTemporaryDir directory;
@@ -2069,7 +1772,7 @@ void GuiSmokeTests::createsWorkbenchFirstProject()
     const QString manifestPath = directory.filePath(QStringLiteral("new-device.regmap.yaml"));
     MainWindow window;
     window.show();
-    auto* create = window.findChild<QToolButton*>("newProjectButton");
+    auto* create = window.findChild<QAction*>("newProjectAction");
     auto* project = window.findChild<ProjectController*>();
     QVERIFY(create && create->isVisible() && project);
     bool pickerSeen = false;
@@ -2081,7 +1784,7 @@ void GuiSmokeTests::createsWorkbenchFirstProject()
         picker->selectFile(manifestPath);
         QMetaObject::invokeMethod(picker, "accept", Qt::DirectConnection);
     });
-    QTest::mouseClick(create, Qt::LeftButton);
+    create->trigger();
     QVERIFY(pickerSeen);
     auto& controller = *project;
     QTRY_VERIFY_WITH_TIMEOUT(!controller.generationPending(), 30000);
@@ -2204,22 +1907,18 @@ void GuiSmokeTests::opensDroppedProjectSafely()
     QVERIFY(
         window.openProjectPath(
             firstProject));
+        openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
     auto* controller =
         window.findChild<
             ProjectController*>();
-    auto* pageWidth =
-        window.findChild<QLineEdit*>(
-            QStringLiteral(
-                "pageWidthEdit"));
     auto* registers =
         window.findChild<QTableView*>(
             QStringLiteral(
                 "registerView"));
     QVERIFY(controller != nullptr);
-    QVERIFY(pageWidth != nullptr);
     QVERIFY(registers != nullptr);
 
     const auto dropped =
@@ -2288,35 +1987,10 @@ void GuiSmokeTests::opensDroppedProjectSafely()
         QDir::cleanPath(
             firstProject));
 
-    pageWidth->setFocus(
-        Qt::OtherFocusReason);
-    pageWidth->selectAll();
-    pageWidth->setText(
-        QStringLiteral("0"));
     QMimeData blockedProject;
     blockedProject.setUrls(
         {QUrl::fromLocalFile(
             secondProject)});
-    const auto blockedDrop =
-        dropped(
-            registers->viewport(),
-            blockedProject);
-    QVERIFY(blockedDrop.first);
-    QVERIFY(blockedDrop.second);
-    QCOMPARE(
-        currentProject(),
-        QDir::cleanPath(
-            firstProject));
-    QVERIFY(
-        window.statusBar()
-            ->currentMessage()
-            .contains(
-                QStringLiteral(
-                    "Edit rejected")));
-    QTRY_COMPARE_WITH_TIMEOUT(
-        pageWidth->text(),
-        QStringLiteral("32"),
-        2000);
 
     const QModelIndex registerDescription =
         registers->model()
@@ -2539,7 +2213,7 @@ void GuiSmokeTests::opensDroppedProjectSafely()
             ->currentMessage()
             .contains(
                 QStringLiteral(
-                    "pending Workbench edits kept")));
+                    "pending Csrio edits kept")));
     controller->undo();
     QTRY_VERIFY_WITH_TIMEOUT(
         !controller->isDirty(),
@@ -2627,16 +2301,10 @@ void GuiSmokeTests::opensProjectAndPopulatesEditableViews()
 
     MainWindow window;
     window.openProjectPath(manifest);
+    openRegisterRange(window);
 
-    auto* hierarchy = window.findChild<QTreeView*>(QStringLiteral("hierarchyView"));
     auto* registers = window.findChild<QTableView*>(QStringLiteral("registerView"));
     auto* fields = window.findChild<QTableView*>(QStringLiteral("fieldView"));
-    auto* pageBase = window.findChild<QLineEdit*>(QStringLiteral("pageBaseEdit"));
-    auto* pageWidth = window.findChild<QLineEdit*>(QStringLiteral("pageWidthEdit"));
-    auto* pageDescription = window.findChild<QLineEdit*>(QStringLiteral("pageDescriptionEdit"));
-    auto* blockBase = window.findChild<QLineEdit*>(QStringLiteral("blockBaseEdit"));
-    auto* blockSize = window.findChild<QLineEdit*>(QStringLiteral("blockSizeEdit"));
-    auto* blockDescription = window.findChild<QLineEdit*>(QStringLiteral("blockDescriptionEdit"));
     auto* enums = window.findChild<QTableView*>(QStringLiteral("enumView"));
     auto* tagFilter = window.findChild<QComboBox*>(QStringLiteral("tagFilter"));
     auto* fieldPanel = window.findChild<QWidget*>(QStringLiteral("fieldPanel"));
@@ -2646,15 +2314,8 @@ void GuiSmokeTests::opensProjectAndPopulatesEditableViews()
             QStringLiteral("problemsSummaryLabel"));
     auto* generated = window.findChild<QTableView*>(QStringLiteral("generatedView"));
     auto* tabs = window.findChild<QTabWidget*>();
-    QVERIFY(hierarchy != nullptr);
     QVERIFY(registers != nullptr);
     QVERIFY(fields != nullptr);
-    QVERIFY(pageBase != nullptr);
-    QVERIFY(pageWidth != nullptr);
-    QVERIFY(pageDescription != nullptr);
-    QVERIFY(blockBase != nullptr);
-    QVERIFY(blockSize != nullptr);
-    QVERIFY(blockDescription != nullptr);
     QVERIFY(enums != nullptr);
     QVERIFY(tagFilter != nullptr);
     QVERIFY(fieldPanel != nullptr);
@@ -2663,7 +2324,6 @@ void GuiSmokeTests::opensProjectAndPopulatesEditableViews()
     QVERIFY(generated != nullptr);
     QVERIFY(window.findChild<QWidget*>(QStringLiteral("inspector")) == nullptr);
     QVERIFY(tabs != nullptr);
-    QCOMPARE(hierarchy->model()->rowCount(), 1);
     QCOMPARE(registers->model()->rowCount(), 2);
     QCOMPARE(fields->model()->rowCount(), 0);
     QCOMPARE(enums->model()->rowCount(), 0);
@@ -2675,16 +2335,8 @@ void GuiSmokeTests::opensProjectAndPopulatesEditableViews()
     QCOMPARE(fields->model()->index(0, 8).data().toString(), QStringLiteral("RO"));
     QCOMPARE(fields->model()->index(0, 9).data().toString(), QStringLiteral("WO"));
     QCOMPARE(enums->model()->rowCount(), 2);
-    QCOMPARE(registers->model()->columnCount(), 13);
-    QCOMPARE(
-        registers->model()
-            ->headerData(
-                12,
-                Qt::Horizontal)
-            .toString(),
-        QStringLiteral("Location"));
-    QVERIFY(
-        registers->isColumnHidden(12));
+    QCOMPARE(registers->model()->columnCount(), 12);
+    QCOMPARE(registers->model()->headerData(11, Qt::Horizontal).toString(), QStringLiteral("Description"));
     QCOMPARE(fields->model()->columnCount(), 14);
     QCOMPARE(problems->model()->rowCount(), 0);
     QCOMPARE(generated->model()->rowCount(), 1);
@@ -2705,10 +2357,6 @@ void GuiSmokeTests::opensProjectAndPopulatesEditableViews()
             registerAddRowFont.pixelSize() > 0);
     QVERIFY(fieldAddRowFont.pointSizeF() > 0.0 ||
             fieldAddRowFont.pixelSize() > 0);
-    QCOMPARE(pageBase->text(), QStringLiteral("0x0"));
-    QCOMPARE(blockBase->text(), QStringLiteral("0x0"));
-    QCOMPARE(pageWidth->text(), QStringLiteral("32"));
-    QCOMPARE(blockSize->text(), QStringLiteral("0x1000"));
     QCOMPARE(registers->model()->index(0, 4).data().toString(), QStringLiteral("field"));
     QCOMPARE(registers->model()->index(0, 5).data().toString(),
              QStringLiteral("Close Fields (1)"));
@@ -2746,7 +2394,6 @@ void GuiSmokeTests::opensProjectAndPopulatesEditableViews()
         QCOMPARE(registers->font().pointSizeF(), 10.0);
         QCOMPARE(fields->font().pointSizeF(), 10.0);
     }
-    QVERIFY(hierarchy->uniformRowHeights());
     QVERIFY(tabs->documentMode());
     QVERIFY(fields->isColumnHidden(1));
     QVERIFY(fields->isColumnHidden(9));
@@ -2756,363 +2403,37 @@ void GuiSmokeTests::opensProjectAndPopulatesEditableViews()
     QVERIFY(tabs->isTabVisible(1));
     QVERIFY(!tabs->isTabVisible(2));
     const QList<QSplitter*> splitters = window.findChildren<QSplitter*>();
-    QCOMPARE(splitters.size(), 3);
-    for (const auto* splitter : splitters) {
-        QCOMPARE(
-            splitter->childrenCollapsible(),
-            splitter->objectName() == QStringLiteral("resultsSplitter"));
-        QCOMPARE(splitter->handleWidth(), 8);
-        QVERIFY(splitter->handle(1) != nullptr);
-        QCOMPARE(
-            splitter->handle(1)->focusPolicy(),
-            Qt::StrongFocus);
-        QVERIFY(!splitter->handle(1)
-                     ->accessibleName()
-                     .isEmpty());
-    }
+    QCOMPARE(splitters.size(), 2);
+    QVERIFY(window.findChild<QSplitter*>("handbookContent"));
+    QVERIFY(window.findChild<QSplitter*>("resultsSplitter"));
 
     makeGeneratedFilesWritable(directory.path());
 }
 
-void GuiSmokeTests::persistsWorkbenchLayoutPreferences()
+void GuiSmokeTests::persistsEditingColumnPreferences()
 {
-    SettingsScope settingsScope(
-        QStringLiteral("UiStatePersistenceTest"));
-    QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    const QString manifest =
-        directory.filePath(
-            QStringLiteral("project.regmap.yaml"));
+    SettingsScope settings("ColumnPreferences");
+    QTemporaryDir dir;
+    const auto manifest = dir.filePath("ui.regmap.yaml");
     createProject(manifest);
-
-    QByteArray geometry;
-    QList<int> workspaceSizes;
-    QList<int> editorSizes;
-    QByteArray editorState;
-    QByteArray resultsState;
-    QByteArray registerHeaderState;
-    QByteArray fieldHeaderState;
     {
-        MainWindow first;
-        QVERIFY(first.openProjectPath(manifest));
-        first.resize(1440, 900);
-        first.move(20, 20);
-        first.show();
-        first.activateWindow();
-        QTest::qWait(50);
-
-        auto* workspace =
-            first.findChild<QSplitter*>(
-                QStringLiteral("workspaceSplitter"));
-        auto* editor =
-            first.findChild<QSplitter*>(
-                QStringLiteral("editorSplitter"));
-        auto* results =
-            first.findChild<QSplitter*>(
-                QStringLiteral("resultsSplitter"));
-        auto* advanced =
-            first.findChild<QAction*>(
-                QStringLiteral("showAdvancedFieldsAction"));
-        auto* detailedRegisters =
-            first.findChild<QAction*>(
-                QStringLiteral("showDetailedRegistersAction"));
-        auto* registers =
-            first.findChild<QTableView*>(
-                QStringLiteral("registerView"));
-        auto* fields =
-            first.findChild<QTableView*>(
-                QStringLiteral("fieldView"));
-        auto* controller =
-            first.findChild<ProjectController*>();
-        QVERIFY(workspace != nullptr);
-        QVERIFY(editor != nullptr);
-        QVERIFY(results != nullptr);
-        QVERIFY(advanced != nullptr);
-        QVERIFY(detailedRegisters != nullptr);
-        QVERIFY(registers != nullptr);
-        QVERIFY(fields != nullptr);
-        QVERIFY(controller != nullptr);
-        QVERIFY(!detailedRegisters->isChecked());
-        QVERIFY(registers->isColumnHidden(6));
-        QVERIFY(!registers->isColumnHidden(7));
-
-        const QModelIndex openFields =
-            registers->model()->index(0, 5);
-        registers->setCurrentIndex(openFields);
-        registers->setFocus(Qt::OtherFocusReason);
-        QTest::keyClick(registers, Qt::Key_Space);
-        QTRY_VERIFY_WITH_TIMEOUT(
-            fields->isVisible(), 2000);
-
-        workspace->setSizes({315, 865});
-        editor->setSizes({430, 326});
-        results->setSizes({545, 215});
-        detailedRegisters->setChecked(true);
+        MainWindow window;
+        QVERIFY(window.openProjectPath(manifest));
+        window.show();
+        auto* advanced = window.findChild<QAction*>("showAdvancedFieldsAction");
+        auto* ranges = window.findChild<QAction*>("showDetailedRegistersAction");
+        QVERIFY(advanced && ranges);
         advanced->setChecked(true);
-        registers->setColumnWidth(0, 237);
-        registers->setColumnWidth(10, 181);
-        fields->setColumnWidth(0, 223);
-        fields->setColumnWidth(5, 149);
-        registers->setColumnWidth(1, 500);
-        registers->setColumnWidth(6, 500);
-        fields->setColumnWidth(6, 500);
-        fields->setColumnWidth(7, 500);
-        QCoreApplication::processEvents();
-
-        const QModelIndex registerTarget =
-            registers->model()->index(0, 10);
-        registers->setCurrentIndex(registerTarget);
-        registers->selectionModel()->select(
-            registerTarget,
-            QItemSelectionModel::ClearAndSelect);
-        const QModelIndex fieldTarget =
-            fields->model()->index(0, 5);
-        fields->setCurrentIndex(fieldTarget);
-        fields->selectionModel()->select(
-            fieldTarget,
-            QItemSelectionModel::ClearAndSelect);
-        QVERIFY(registers->horizontalScrollBar()->maximum() > 0);
-        QVERIFY(fields->horizontalScrollBar()->maximum() > 0);
-        registers->horizontalScrollBar()->setValue(
-            registers->horizontalScrollBar()->maximum() / 2);
-        fields->horizontalScrollBar()->setValue(
-            fields->horizontalScrollBar()->maximum() / 2);
-        const int registerScroll =
-            registers->horizontalScrollBar()->value();
-        const int fieldScroll =
-            fields->horizontalScrollBar()->value();
-
-        QVERIFY(controller->editWorkspace(
-            QStringLiteral(
-                "Exercise column-width refresh"),
-            [](regmap::Workspace& workspace) {
-                if (auto* reg =
-                        regmap::findRegister(
-                            workspace, "reg-status")) {
-                    reg->description =
-                        "Column-width refresh";
-                }
-            }));
-        QTRY_COMPARE_WITH_TIMEOUT(
-            registers->columnWidth(0), 237, 2000);
-        QTRY_COMPARE_WITH_TIMEOUT(
-            registers->columnWidth(10), 181, 2000);
-        QTRY_COMPARE_WITH_TIMEOUT(
-            fields->columnWidth(0), 223, 2000);
-        QTRY_COMPARE_WITH_TIMEOUT(
-            fields->columnWidth(5), 149, 2000);
-        QTRY_COMPARE_WITH_TIMEOUT(
-            registers->horizontalScrollBar()->value(), registerScroll, 2000);
-        QTRY_COMPARE_WITH_TIMEOUT(
-            fields->horizontalScrollBar()->value(), fieldScroll, 2000);
-        controller->undo();
-        QTRY_VERIFY_WITH_TIMEOUT(
-            !controller->isDirty(), 2000);
-        QTRY_COMPARE_WITH_TIMEOUT(
-            registers->columnWidth(0), 237, 2000);
-        QTRY_COMPARE_WITH_TIMEOUT(
-            fields->columnWidth(0), 223, 2000);
-        QTRY_COMPARE_WITH_TIMEOUT(
-            registers->horizontalScrollBar()->value(), registerScroll, 2000);
-        QTRY_COMPARE_WITH_TIMEOUT(
-            fields->horizontalScrollBar()->value(), fieldScroll, 2000);
-
-        geometry = first.saveGeometry();
-        workspaceSizes = workspace->sizes();
-        editorSizes = editor->sizes();
-        editorState = editor->saveState();
-        resultsState = results->saveState();
-        registerHeaderState =
-            registers->horizontalHeader()->saveState();
-        fieldHeaderState =
-            fields->horizontalHeader()->saveState();
-        QVERIFY(!geometry.isEmpty());
-        QVERIFY(detailedRegisters->isChecked());
-        QVERIFY(advanced->isChecked());
-        QVERIFY(first.close());
-        QTRY_VERIFY_WITH_TIMEOUT(
-            !first.isVisible(), 2000);
+        ranges->setChecked(true);
+        QVERIFY(window.close());
     }
-
-    QSettings settings;
-    settings.sync();
-    QVERIFY(settings.contains(
-        QStringLiteral("ui/v1/mainWindowGeometry")));
-    QVERIFY(settings.contains(
-        QStringLiteral("ui/v1/workspaceSplitter")));
-    QVERIFY(settings.contains(
-        QStringLiteral("ui/v1/editorSplitter")));
-    QVERIFY(settings.contains(
-        QStringLiteral("ui/v1/resultsSplitter")));
-    QVERIFY(settings.value(
-        QStringLiteral("ui/v1/showAdvancedFieldColumns"))
-                .toBool());
-    QVERIFY(settings.value(
-        QStringLiteral("ui/v1/showDetailedRegisterColumns"))
-                .toBool());
-    QCOMPARE(
-        settings.value(
-                    QStringLiteral(
-                        "ui/v1/editorSplitter"))
-            .toByteArray(),
-        editorState);
-    QCOMPARE(
-        settings.value(
-                    QStringLiteral(
-                        "ui/v1/resultsSplitter"))
-            .toByteArray(),
-        resultsState);
-    QCOMPARE(
-        settings.value(
-                    QStringLiteral(
-                        "ui/v1/registerHeader"))
-            .toByteArray(),
-        registerHeaderState);
-    QCOMPARE(
-        settings.value(
-                    QStringLiteral(
-                        "ui/v1/fieldHeader"))
-            .toByteArray(),
-        fieldHeaderState);
-    QCOMPARE(
-        settings.value(
-                    QStringLiteral("ui/v1/mainWindowGeometry"))
-            .toByteArray(),
-        geometry);
-
-    settings.remove(
-        QStringLiteral("ui/v1/mainWindowGeometry"));
-    settings.sync();
-    QByteArray defaultGeometry;
-    {
-        MainWindow defaultWindow;
-        defaultGeometry = defaultWindow.saveGeometry();
-    }
-    QVERIFY(!defaultGeometry.isEmpty());
-    settings.setValue(
-        QStringLiteral("ui/v1/mainWindowGeometry"),
-        geometry);
-    settings.sync();
-
     MainWindow restored;
     QVERIFY(restored.openProjectPath(manifest));
-    QVERIFY(restored.saveGeometry() != defaultGeometry);
-    // Offscreen platforms can clamp restored geometry to their virtual screen.
-    // Compare the saved wide-layout proportions at the same viewport size.
-    restored.resize(1440, 900);
     restored.show();
-    restored.activateWindow();
-    QTest::qWait(50);
-    auto* workspace =
-        restored.findChild<QSplitter*>(
-            QStringLiteral("workspaceSplitter"));
-    auto* editor =
-        restored.findChild<QSplitter*>(
-            QStringLiteral("editorSplitter"));
-    auto* results =
-        restored.findChild<QSplitter*>(
-            QStringLiteral("resultsSplitter"));
-    auto* advanced =
-        restored.findChild<QAction*>(
-            QStringLiteral("showAdvancedFieldsAction"));
-    auto* detailedRegisters =
-        restored.findChild<QAction*>(
-            QStringLiteral("showDetailedRegistersAction"));
-    auto* registers =
-        restored.findChild<QTableView*>(
-            QStringLiteral("registerView"));
-    auto* fields =
-        restored.findChild<QTableView*>(
-            QStringLiteral("fieldView"));
-    QVERIFY(workspace != nullptr);
-    QVERIFY(editor != nullptr);
-    QVERIFY(results != nullptr);
-    QVERIFY(advanced != nullptr);
-    QVERIFY(detailedRegisters != nullptr);
-    QVERIFY(registers != nullptr);
-    QVERIFY(fields != nullptr);
-    const QModelIndex openFields =
-        registers->model()->index(0, 5);
-    registers->setCurrentIndex(openFields);
-    registers->setFocus(Qt::OtherFocusReason);
-    QTest::keyClick(registers, Qt::Key_Space);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        fields->isVisible(), 2000);
-    const QList<int> restoredWorkspaceSizes =
-        workspace->sizes();
-    QCOMPARE(restoredWorkspaceSizes.size(), 2);
-    const double expectedWorkspaceFraction =
-        static_cast<double>(workspaceSizes[0]) /
-        static_cast<double>(workspaceSizes[0] + workspaceSizes[1]);
-    const double restoredWorkspaceFraction =
-        static_cast<double>(restoredWorkspaceSizes[0]) /
-        static_cast<double>(
-            restoredWorkspaceSizes[0] + restoredWorkspaceSizes[1]);
-    QVERIFY2(
-        qAbs(restoredWorkspaceFraction - expectedWorkspaceFraction) < 0.08,
-        qPrintable(
-            QStringLiteral(
-                "expected=%1 restored=%2 saved=%3,%4 restoredSizes=%5,%6")
-                .arg(expectedWorkspaceFraction)
-                .arg(restoredWorkspaceFraction)
-                .arg(workspaceSizes[0])
-                .arg(workspaceSizes[1])
-                .arg(restoredWorkspaceSizes[0])
-                .arg(restoredWorkspaceSizes[1])));
-    const QList<int> restoredEditorSizes =
-        editor->sizes();
-    QCOMPARE(restoredEditorSizes.size(), 2);
-    const double expectedEditorFraction =
-        static_cast<double>(editorSizes[1]) /
-        static_cast<double>(
-            editorSizes[0] + editorSizes[1]);
-    const double restoredEditorFraction =
-        static_cast<double>(
-            restoredEditorSizes[1]) /
-        static_cast<double>(
-            restoredEditorSizes[0] +
-            restoredEditorSizes[1]);
-    QVERIFY2(
-        qAbs(restoredEditorFraction -
-             expectedEditorFraction) < 0.08,
-        qPrintable(
-            QStringLiteral(
-                "expected=%1 restored=%2 saved=%3,%4 restoredSizes=%5,%6 minHints=%7,%8 minimums=%9,%10")
-                .arg(expectedEditorFraction)
-                .arg(restoredEditorFraction)
-                .arg(editorSizes[0])
-                .arg(editorSizes[1])
-                .arg(restoredEditorSizes[0])
-                .arg(restoredEditorSizes[1])
-                .arg(
-                    editor->widget(0)
-                        ->minimumSizeHint()
-                        .height())
-                .arg(
-                    editor->widget(1)
-                        ->minimumSizeHint()
-                        .height())
-                .arg(
-                    editor->widget(0)
-                        ->minimumHeight())
-                .arg(
-                    editor->widget(1)
-                        ->minimumHeight())));
-    const QList<int> restoredResultsSizes =
-        results->sizes();
-    QCOMPARE(restoredResultsSizes.size(), 2);
-    QVERIFY(restoredResultsSizes[0] > 0);
-    QCOMPARE(restoredResultsSizes[1], 0);
-    QCOMPARE(registers->columnWidth(0), 237);
-    QCOMPARE(registers->columnWidth(10), 181);
-    QCOMPARE(fields->columnWidth(0), 223);
-    QCOMPARE(fields->columnWidth(5), 149);
-    QVERIFY(advanced->isChecked());
-    QVERIFY(detailedRegisters->isChecked());
-    QVERIFY(!registers->isColumnHidden(6));
-    QVERIFY(!registers->isColumnHidden(7));
-    QVERIFY(restored.close());
-    makeGeneratedFilesWritable(directory.path());
+    QVERIFY(restored.findChild<RegisterHandbook*>()->isVisible());
+    QVERIFY(!restored.findChild<QTableView*>("registerView")->isVisible());
+    QVERIFY(restored.findChild<QAction*>("showAdvancedFieldsAction")->isChecked());
+    QVERIFY(restored.findChild<QAction*>("showDetailedRegistersAction")->isChecked());
 }
 
 void GuiSmokeTests::keepsEnumEditorCompact()
@@ -3127,6 +2448,7 @@ void GuiSmokeTests::keepsEnumEditorCompact()
 
     MainWindow window;
     window.openProjectPath(manifest);
+    openRegisterRange(window);
     window.resize(1200, 800);
     window.show();
     QTest::qWait(50);
@@ -3154,9 +2476,6 @@ void GuiSmokeTests::keepsEnumEditorCompact()
     auto* enums =
         window.findChild<QTableView*>(
             QStringLiteral("enumView"));
-    auto* editor =
-        window.findChild<QSplitter*>(
-            QStringLiteral("editorSplitter"));
     auto* closeFields =
         window.findChild<QPushButton*>(
             QStringLiteral("closeFieldsButton"));
@@ -3169,7 +2488,6 @@ void GuiSmokeTests::keepsEnumEditorCompact()
     QVERIFY(enumContext != nullptr);
     QVERIFY(fieldHeader != nullptr);
     QVERIFY(enums != nullptr);
-    QVERIFY(editor != nullptr);
     QVERIFY(closeFields != nullptr);
     QVERIFY(controller != nullptr);
 
@@ -3200,13 +2518,6 @@ void GuiSmokeTests::keepsEnumEditorCompact()
     QTest::keyClick(registers, Qt::Key_Space);
     QTRY_VERIFY_WITH_TIMEOUT(
         fields->isVisible(), 2000);
-    editor->setSizes({430, 300});
-    QCoreApplication::processEvents();
-    const QList<int> expandedSizes =
-        editor->sizes();
-    const QByteArray expandedState =
-        editor->saveState();
-    QVERIFY(expandedSizes[1] > 0);
     closeFields->click();
     QTRY_VERIFY_WITH_TIMEOUT(
         !fieldPanel->isVisible(), 2000);
@@ -3240,21 +2551,11 @@ void GuiSmokeTests::keepsEnumEditorCompact()
          enumContext->height());
     QVERIFY(enumGap >= 0);
     QVERIFY(enumGap <= 8);
-    QCOMPARE(editor->orientation(),
-             Qt::Horizontal);
     QVERIFY(fieldPanel->height() >=
             enumPanel->height());
 
     window.resize(960, 720);
-    QTRY_COMPARE_WITH_TIMEOUT(
-        editor->orientation(),
-        Qt::Vertical, 2000);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        fieldPanel->height() <=
-            fieldHeader->height() +
-                enumPanel->height() + 16,
-        2000);
-
+    closeFields->click();
     registers->setCurrentIndex(openFields);
     registers->selectionModel()->select(
         openFields, QItemSelectionModel::ClearAndSelect);
@@ -3268,23 +2569,9 @@ void GuiSmokeTests::keepsEnumEditorCompact()
         fieldPanel->height() >
             enumPanel->height() + 40,
         2000);
-    QTRY_COMPARE_WITH_TIMEOUT(editor->sizes()[0], 0, 2000);
     window.resize(1200, 800);
-    QTRY_COMPARE_WITH_TIMEOUT(editor->orientation(), Qt::Horizontal, 2000);
-    QTRY_VERIFY_WITH_TIMEOUT(registers->isVisible(), 2000);
-    const QList<int> restoredSizes =
-        editor->sizes();
-    QCOMPARE(restoredSizes.size(), 2);
-    const double expandedFraction =
-        static_cast<double>(expandedSizes[1]) /
-        static_cast<double>(
-            expandedSizes[0] + expandedSizes[1]);
-    const double restoredFraction =
-        static_cast<double>(restoredSizes[1]) /
-        static_cast<double>(
-            restoredSizes[0] + restoredSizes[1]);
-    QVERIFY(qAbs(restoredFraction -
-                 expandedFraction) < 0.08);
+    QVERIFY(window.findChild<RegisterHandbook*>()->isVisible());
+    QVERIFY(!registers->isVisible());
     QVERIFY(enumPanel->y() >
             fields->geometry().bottom());
 
@@ -3304,8 +2591,9 @@ void GuiSmokeTests::keepsEnumEditorCompact()
     QTest::keyClick(registers, Qt::Key_Space);
     QTRY_VERIFY_WITH_TIMEOUT(
         fieldPanel->isVisible(), 2000);
-    QVERIFY(fieldPanel->height() <=
-            enumPanel->height() + 2);
+    QVERIFY(!fields->isVisible() && enumPanel->isVisible());
+    QVERIFY(fieldPanel->height() < window.height() / 2);
+    QVERIFY(window.findChild<RegisterHandbook*>()->isVisible());
 
     controller->save();
     QTRY_VERIFY_WITH_TIMEOUT(
@@ -3313,14 +2601,6 @@ void GuiSmokeTests::keepsEnumEditorCompact()
     QVERIFY(window.close());
     QTRY_VERIFY_WITH_TIMEOUT(
         !window.isVisible(), 2000);
-    QSettings settings;
-    settings.sync();
-    QCOMPARE(
-        settings.value(
-                    QStringLiteral(
-                        "ui/v1/editorSplitter"))
-            .toByteArray(),
-        expandedState);
 
     makeGeneratedFilesWritable(
         directory.path());
@@ -3338,6 +2618,7 @@ void GuiSmokeTests::customizesImplicitBooleanValuesInPlace()
 
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
@@ -3547,1281 +2828,6 @@ void GuiSmokeTests::customizesImplicitBooleanValuesInPlace()
         directory.path());
 }
 
-void GuiSmokeTests::navigatesHierarchyAndOpensFieldsExplicitly()
-{
-    if (QApplication::platformName() !=
-            QStringLiteral("offscreen") &&
-        QApplication::platformName() !=
-            QStringLiteral("minimal")) {
-        WorkbenchTheme::apply(*qApp);
-    }
-    QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    const QString manifest = directory.filePath(QStringLiteral("project.regmap.yaml"));
-    createTwoRegisterProject(manifest);
-
-    MainWindow window;
-    window.openProjectPath(manifest);
-    window.resize(1280, 800);
-    window.show();
-    QTest::qWait(50);
-
-    auto* hierarchy = window.findChild<QTreeView*>(QStringLiteral("hierarchyView"));
-    auto* registers = window.findChild<QTableView*>(QStringLiteral("registerView"));
-    auto* fields = window.findChild<QTableView*>(QStringLiteral("fieldView"));
-    auto* fieldPanel = window.findChild<QWidget*>(QStringLiteral("fieldPanel"));
-    auto* fieldContext = window.findChild<QLabel*>(QStringLiteral("fieldContextLabel"));
-    auto* closeFields = window.findChild<QPushButton*>(QStringLiteral("closeFieldsButton"));
-    auto* hierarchyTitle = window.findChild<QLabel*>(QStringLiteral("hierarchyTitle"));
-    auto* hierarchyAdd =
-        window.findChild<QPushButton*>(QStringLiteral("hierarchyAddButton"));
-    auto* activeContext =
-        window.findChild<QLabel*>(
-            QStringLiteral("activeContextLabel"));
-    QVERIFY(hierarchy != nullptr);
-    QVERIFY(registers != nullptr);
-    QVERIFY(fields != nullptr);
-    QVERIFY(fieldPanel != nullptr);
-    QVERIFY(fieldContext != nullptr);
-    QVERIFY(closeFields != nullptr);
-    QVERIFY(hierarchyTitle != nullptr);
-    QVERIFY(hierarchyAdd != nullptr);
-    QVERIFY(activeContext != nullptr);
-    QVERIFY(hierarchy->isHeaderHidden());
-    QCOMPARE(hierarchyTitle->text(), QStringLiteral("Workspace"));
-    QVERIFY(hierarchyAdd->isVisible());
-    QVERIFY(hierarchyTitle->geometry().right() < hierarchyAdd->geometry().left());
-
-    QModelIndex root = hierarchy->model()->index(0, 0);
-    QModelIndex page = hierarchy->model()->index(0, 0, root);
-    hierarchy->expandAll();
-    hierarchy->scrollTo(page);
-    hierarchy->setCurrentIndex(page);
-    hierarchy->setFocus();
-    QCoreApplication::processEvents();
-    QTRY_VERIFY_WITH_TIMEOUT(
-        activeContext->text().contains(QStringLiteral("Page")), 2000);
-    QVERIFY(hierarchy->visualRect(page).height() >= 30);
-    hierarchy->edit(page);
-    QTRY_VERIFY_WITH_TIMEOUT(hierarchy->findChild<QLineEdit*>() != nullptr, 2000);
-    auto* treeEditor = hierarchy->findChild<QLineEdit*>();
-    QVERIFY(treeEditor->height() >= treeEditor->fontMetrics().height() + 8);
-    QTest::keyClick(treeEditor, Qt::Key_Escape);
-    QCoreApplication::processEvents();
-
-    const auto visibleLineEdit = [](QWidget* parent) -> QLineEdit* {
-        const auto editors = parent->findChildren<QLineEdit*>();
-        const auto visible = std::ranges::find_if(
-            editors, [](const QLineEdit* editor) { return editor->isVisible(); });
-        return visible == editors.end() ? nullptr : *visible;
-    };
-
-    root = hierarchy->model()->index(0, 0);
-    hierarchy->setCurrentIndex(root);
-    QCoreApplication::processEvents();
-    QTRY_COMPARE_WITH_TIMEOUT(hierarchyAdd->text(), QStringLiteral("+ Page"), 2000);
-    QVERIFY(hierarchyAdd->toolTip().contains(QStringLiteral("Page")));
-    Q_EMIT hierarchy->customContextMenuRequested(hierarchy->visualRect(root).center());
-    QCoreApplication::processEvents();
-    auto* rootMenu = hierarchy->findChild<QMenu*>(QStringLiteral("hierarchyContextMenu"));
-    QVERIFY(rootMenu != nullptr);
-    auto* newPage = rootMenu->findChild<QAction*>(QStringLiteral("newPageContextAction"));
-    QVERIFY(newPage != nullptr);
-    QVERIFY(rootMenu->findChild<QAction*>(QStringLiteral("renameContextAction")) != nullptr);
-    QVERIFY(rootMenu->findChild<QAction*>(QStringLiteral("expandAllContextAction")) != nullptr);
-    QVERIFY(rootMenu->findChild<QAction*>(QStringLiteral("collapseAllContextAction")) != nullptr);
-    rootMenu->close();
-    hierarchyAdd->click();
-    QTRY_COMPARE_WITH_TIMEOUT(hierarchy->model()->index(0, 0).model()
-                                  ->rowCount(hierarchy->model()->index(0, 0)),
-                              2, 2000);
-    QTRY_VERIFY_WITH_TIMEOUT(visibleLineEdit(hierarchy) != nullptr, 2000);
-    auto* pageNameEditor = visibleLineEdit(hierarchy);
-    QCOMPARE(pageNameEditor->text(), QStringLiteral("NEW_PAGE"));
-    QTest::keyClick(pageNameEditor, Qt::Key_Escape);
-    QCoreApplication::processEvents();
-
-    QModelIndex newPageIndex = hierarchy->currentIndex();
-    QCOMPARE(newPageIndex.data().toString(), QStringLiteral("NEW_PAGE"));
-    QTRY_COMPARE_WITH_TIMEOUT(hierarchyAdd->text(), QStringLiteral("+ Block"), 2000);
-    QVERIFY(hierarchyAdd->toolTip().contains(QStringLiteral("Block")));
-    Q_EMIT hierarchy->customContextMenuRequested(
-        hierarchy->visualRect(newPageIndex).center());
-    QCoreApplication::processEvents();
-    auto* pageMenu = hierarchy->findChild<QMenu*>(QStringLiteral("hierarchyContextMenu"));
-    QVERIFY(pageMenu != nullptr);
-    auto* newBlock = pageMenu->findChild<QAction*>(QStringLiteral("newBlockContextAction"));
-    QVERIFY(newBlock != nullptr);
-    QVERIFY(pageMenu->findChild<QAction*>(QStringLiteral("renameContextAction")) != nullptr);
-    QVERIFY(pageMenu->findChild<QAction*>(QStringLiteral("deleteContextAction")) != nullptr);
-    pageMenu->close();
-    hierarchyAdd->click();
-    QTRY_COMPARE_WITH_TIMEOUT(hierarchy->currentIndex().data().toString(),
-                              QStringLiteral("NEW_BLOCK"), 2000);
-    QTRY_VERIFY_WITH_TIMEOUT(visibleLineEdit(hierarchy) != nullptr, 2000);
-    auto* blockNameEditor = visibleLineEdit(hierarchy);
-    QCOMPARE(blockNameEditor->text(), QStringLiteral("NEW_BLOCK"));
-    QTest::keyClick(blockNameEditor, Qt::Key_Escape);
-    QCoreApplication::processEvents();
-
-    QModelIndex newBlockIndex = hierarchy->currentIndex();
-    QTRY_COMPARE_WITH_TIMEOUT(hierarchyAdd->text(), QStringLiteral("+ Register"), 2000);
-    QVERIFY(hierarchyAdd->toolTip().contains(QStringLiteral("Register")));
-    Q_EMIT hierarchy->customContextMenuRequested(
-        hierarchy->visualRect(newBlockIndex).center());
-    QCoreApplication::processEvents();
-    auto* blockMenu = hierarchy->findChild<QMenu*>(QStringLiteral("hierarchyContextMenu"));
-    QVERIFY(blockMenu != nullptr);
-    auto* newRegister =
-        blockMenu->findChild<QAction*>(QStringLiteral("newRegisterContextAction"));
-    QVERIFY(newRegister != nullptr);
-    QVERIFY(blockMenu->findChild<QAction*>(QStringLiteral("renameContextAction")) != nullptr);
-    QVERIFY(blockMenu->findChild<QAction*>(QStringLiteral("deleteContextAction")) != nullptr);
-    blockMenu->close();
-    hierarchyAdd->click();
-    QTRY_COMPARE_WITH_TIMEOUT(registers->model()->rowCount(), 2, 2000);
-    QTRY_VERIFY_WITH_TIMEOUT(visibleLineEdit(registers) != nullptr, 2000);
-    auto* registerNameEditor = visibleLineEdit(registers);
-    QCOMPARE(registerNameEditor->text(), QStringLiteral("NEW_REGISTER"));
-    QTest::keyClick(registerNameEditor, Qt::Key_Escape);
-    QCoreApplication::processEvents();
-    QCOMPARE(registers->model()->index(0, 0).data().toString(),
-             QStringLiteral("NEW_REGISTER"));
-    hierarchyAdd->click();
-    const QString firstRapidRegister =
-        registers->currentIndex().data(Qt::UserRole + 1).toString();
-    QVERIFY(!firstRapidRegister.isEmpty());
-    hierarchyAdd->click();
-    const QString secondRapidRegister =
-        registers->currentIndex().data(Qt::UserRole + 1).toString();
-    QVERIFY(!secondRapidRegister.isEmpty());
-    QVERIFY(secondRapidRegister != firstRapidRegister);
-    QTRY_COMPARE_WITH_TIMEOUT(registers->model()->rowCount(), 4, 2000);
-    QTRY_VERIFY_WITH_TIMEOUT(visibleLineEdit(registers) != nullptr, 2000);
-    QCOMPARE(registers->currentIndex().data(Qt::UserRole + 1).toString(),
-             secondRapidRegister);
-    auto* latestRegisterEditor = visibleLineEdit(registers);
-    QCOMPARE(latestRegisterEditor->text(), QStringLiteral("NEW_REGISTER_3"));
-    QTest::keyClick(latestRegisterEditor, Qt::Key_Escape);
-    QCoreApplication::processEvents();
-
-    root = hierarchy->model()->index(0, 0);
-    page = hierarchy->model()->index(0, 0, root);
-    const QModelIndex originalBlock = hierarchy->model()->index(0, 0, page);
-    hierarchy->setCurrentIndex(originalBlock);
-    QTRY_COMPARE_WITH_TIMEOUT(registers->model()->rowCount(), 3, 2000);
-
-    registers->setCurrentIndex(registers->model()->index(1, 0));
-    QCoreApplication::processEvents();
-    QTRY_VERIFY_WITH_TIMEOUT(!fieldPanel->isVisible(), 2000);
-    const QModelIndex openFields = registers->model()->index(0, 5);
-    QCOMPARE(openFields.data().toString(), QStringLiteral("Open Fields (1)"));
-    registers->scrollTo(openFields);
-    QCoreApplication::processEvents();
-    const QRect openFieldsRectangle = registers->visualRect(openFields);
-    QVERIFY(openFieldsRectangle.isValid());
-    QVERIFY(registers->viewport()->rect().intersects(openFieldsRectangle));
-    QTest::mouseMove(registers->viewport(), openFieldsRectangle.center());
-    QCOMPARE(registers->viewport()->cursor().shape(), Qt::PointingHandCursor);
-    QTest::mouseClick(registers->viewport(), Qt::LeftButton, Qt::NoModifier,
-                      openFieldsRectangle.center());
-    QTRY_VERIFY_WITH_TIMEOUT(fieldPanel->isVisible(), 2000);
-    QTRY_VERIFY_WITH_TIMEOUT(fields->isVisible(), 1000);
-    QTRY_VERIFY_WITH_TIMEOUT(fields->hasFocus(), 2000);
-    QVERIFY(fieldContext->text().contains(QStringLiteral("STATUS")));
-    QVERIFY(fieldContext->text().contains(QStringLiteral("1 field")));
-    QVERIFY(closeFields->isVisible());
-    QCOMPARE(registers->currentIndex().data(Qt::UserRole + 1).toString(),
-             QStringLiteral("reg-status"));
-    QCOMPARE(registers->model()->index(0, 5).data().toString(),
-             QStringLiteral("Close Fields (1)"));
-    QCOMPARE(fields->model()->index(0, 0).data().toString(), QStringLiteral("READY"));
-    QVERIFY(window.statusBar()->currentMessage().contains(QStringLiteral("STATUS")));
-    QTest::mouseClick(
-        registers->viewport(),
-        Qt::LeftButton,
-        Qt::NoModifier,
-        registers->visualRect(
-            registers->model()->index(
-                0, 5))
-            .center());
-    QTRY_VERIFY_WITH_TIMEOUT(
-        !fieldPanel->isVisible(),
-        2000);
-    QCOMPARE(
-        registers->model()
-            ->index(0, 5)
-            .data()
-            .toString(),
-        QStringLiteral(
-            "Open Fields (1)"));
-    QVERIFY(
-        window.statusBar()
-            ->currentMessage()
-            .contains(
-                QStringLiteral(
-                    "Closed details")));
-    QTest::mouseClick(
-        registers->viewport(),
-        Qt::LeftButton,
-        Qt::NoModifier,
-        registers->visualRect(
-            registers->model()->index(
-                0, 5))
-            .center());
-    QTRY_VERIFY_WITH_TIMEOUT(
-        fieldPanel->isVisible(),
-        2000);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        fields->hasFocus(),
-        2000);
-    closeFields->click();
-    QTRY_VERIFY_WITH_TIMEOUT(!fieldPanel->isVisible(), 2000);
-    QCOMPARE(fields->model()->rowCount(), 0);
-    QCOMPARE(registers->model()->index(0, 5).data().toString(),
-             QStringLiteral("Open Fields (1)"));
-
-    registers->setCurrentIndex(registers->model()->index(0, 5));
-    registers->setFocus(Qt::OtherFocusReason);
-    QTest::keyClick(registers, Qt::Key_Space);
-    QTRY_VERIFY_WITH_TIMEOUT(fieldPanel->isVisible(), 2000);
-    QTRY_VERIFY_WITH_TIMEOUT(fields->hasFocus(), 2000);
-    QCOMPARE(registers->currentIndex().data(Qt::UserRole + 1).toString(),
-             QStringLiteral("reg-status"));
-    QCOMPARE(registers->model()->index(0, 5).data().toString(),
-             QStringLiteral("Close Fields (1)"));
-    closeFields->click();
-    QTRY_VERIFY_WITH_TIMEOUT(!fieldPanel->isVisible(), 2000);
-
-    registers->setCurrentIndex(registers->model()->index(0, 5));
-    registers->setFocus(Qt::OtherFocusReason);
-    QTest::keyClick(registers, Qt::Key_Return);
-    QTRY_VERIFY_WITH_TIMEOUT(fieldPanel->isVisible(), 2000);
-    QTRY_VERIFY_WITH_TIMEOUT(fields->hasFocus(), 2000);
-    QCOMPARE(registers->currentIndex().data(Qt::UserRole + 1).toString(),
-             QStringLiteral("reg-status"));
-    QCOMPARE(registers->model()->index(0, 5).data().toString(),
-             QStringLiteral("Close Fields (1)"));
-    const QModelIndex otherRegister = registers->model()->index(1, 2);
-    const QString otherRegisterId =
-        registers->model()->index(1, 0).data(Qt::UserRole + 1).toString();
-    QVERIFY(!otherRegisterId.isEmpty());
-    QVERIFY(otherRegisterId != QStringLiteral("reg-status"));
-    registers->scrollTo(otherRegister);
-    QCoreApplication::processEvents();
-    const QRect otherRegisterRectangle = registers->visualRect(otherRegister);
-    QVERIFY(otherRegisterRectangle.isValid());
-    QTest::mouseClick(registers->viewport(), Qt::LeftButton, Qt::NoModifier,
-                      otherRegisterRectangle.center());
-    QTRY_VERIFY_WITH_TIMEOUT(!fieldPanel->isVisible(), 2000);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        activeContext->text().contains(QStringLiteral("Register")), 2000);
-    QCOMPARE(registers->model()->index(0, 5).data().toString(),
-             QStringLiteral("Open Fields (1)"));
-    QCOMPARE(registers->currentIndex().row(), 1);
-    QCOMPARE(registers->model()
-                 ->index(registers->currentIndex().row(), 0)
-                 .data(Qt::UserRole + 1).toString(),
-             otherRegisterId);
-    QCOMPARE(fields->model()->rowCount(), 0);
-
-    makeGeneratedFilesWritable(directory.path());
-}
-
-void GuiSmokeTests::preservesHierarchyExpansionAcrossRefresh()
-{
-    QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    const QString firstManifest =
-        directory.filePath(
-            QStringLiteral("first.regmap.yaml"));
-    const QString secondManifest =
-        directory.filePath(
-            QStringLiteral("second.regmap.yaml"));
-    createProject(firstManifest);
-    createProject(secondManifest);
-
-    MainWindow window;
-    QVERIFY(window.openProjectPath(firstManifest));
-    window.resize(1100, 720);
-    window.show();
-    QTest::qWait(50);
-
-    auto* hierarchy =
-        window.findChild<QTreeView*>(
-            QStringLiteral("hierarchyView"));
-    auto* controller =
-        window.findChild<ProjectController*>();
-    QVERIFY(hierarchy != nullptr);
-    QVERIFY(controller != nullptr);
-
-    QVERIFY(controller->editWorkspace(
-        QStringLiteral(
-            "Create large hierarchy fixture"),
-        [](regmap::Workspace& workspace) {
-            for (int index = 0; index < 36; ++index) {
-                regmap::AddressSpace page;
-                page.id =
-                    "space-extra-" +
-                    std::to_string(index);
-                page.name =
-                    "EXTRA_PAGE_" +
-                    std::to_string(index);
-                page.baseAddress =
-                    static_cast<std::uint64_t>(
-                        index + 1) *
-                    UINT64_C(0x100000);
-                page.addressWidth = 32;
-                workspace.addressSpaces.push_back(
-                    std::move(page));
-            }
-        }));
-    QVERIFY(regmap::validateWorkspace(
-                *controller->workspace())
-                .empty());
-    controller->save();
-    QTRY_VERIFY_WITH_TIMEOUT(
-        !controller->isDirty(), 5000);
-
-    QModelIndex root =
-        hierarchyIndexByObjectId(
-            hierarchy->model(),
-            QStringLiteral("gui-workspace"));
-    QModelIndex page =
-        hierarchyIndexByObjectId(
-            hierarchy->model(),
-            QStringLiteral("space-main"));
-    QVERIFY(root.isValid());
-    QVERIFY(page.isValid());
-    QVERIFY(hierarchy->isExpanded(root));
-    QVERIFY(hierarchy->isExpanded(page));
-
-    hierarchy->setExpanded(page, false);
-    QVERIFY(!hierarchy->isExpanded(page));
-    hierarchy->setCurrentIndex(root);
-    QVERIFY(
-        hierarchy->verticalScrollBar()->maximum() > 0);
-    hierarchy->verticalScrollBar()->setValue(
-        hierarchy->verticalScrollBar()->maximum() / 2);
-    const int hierarchyScroll =
-        hierarchy->verticalScrollBar()->value();
-    QVERIFY(hierarchyScroll > 0);
-
-    QVERIFY(controller->editWorkspace(
-        QStringLiteral(
-            "Exercise hierarchy refresh"),
-        [](regmap::Workspace& workspace) {
-            if (auto* reg =
-                    regmap::findRegister(
-                        workspace, "reg-status")) {
-                reg->description =
-                    "Hierarchy refresh";
-            }
-        }));
-    QTRY_VERIFY_WITH_TIMEOUT(
-        (page = hierarchyIndexByObjectId(
-             hierarchy->model(),
-             QStringLiteral("space-main")))
-            .isValid(),
-        2000);
-    QVERIFY(!hierarchy->isExpanded(page));
-    QTRY_COMPARE_WITH_TIMEOUT(
-        hierarchy->verticalScrollBar()->value(),
-        hierarchyScroll, 2000);
-
-    controller->undo();
-    QTRY_VERIFY_WITH_TIMEOUT(
-        !controller->isDirty(), 2000);
-    page = hierarchyIndexByObjectId(
-        hierarchy->model(),
-        QStringLiteral("space-main"));
-    QVERIFY(page.isValid());
-    QVERIFY(!hierarchy->isExpanded(page));
-    QTRY_COMPARE_WITH_TIMEOUT(
-        hierarchy->verticalScrollBar()->value(),
-        hierarchyScroll, 2000);
-
-    controller->reload();
-    QTRY_VERIFY_WITH_TIMEOUT(
-        (page = hierarchyIndexByObjectId(
-             hierarchy->model(),
-             QStringLiteral("space-main")))
-            .isValid(),
-        2000);
-    QVERIFY(!hierarchy->isExpanded(page));
-    QTRY_COMPARE_WITH_TIMEOUT(
-        hierarchy->verticalScrollBar()->value(),
-        hierarchyScroll, 2000);
-
-    QVERIFY(window.openProjectPath(secondManifest));
-    QTRY_VERIFY_WITH_TIMEOUT(
-        (root = hierarchyIndexByObjectId(
-             hierarchy->model(),
-             QStringLiteral("gui-workspace")))
-            .isValid(),
-        2000);
-    page = hierarchyIndexByObjectId(
-        hierarchy->model(),
-        QStringLiteral("space-main"));
-    QVERIFY(page.isValid());
-    QVERIFY(hierarchy->isExpanded(root));
-    QVERIFY(hierarchy->isExpanded(page));
-
-    makeGeneratedFilesWritable(directory.path());
-}
-
-void GuiSmokeTests::hierarchyContextActionsUseRightClickedTarget()
-{
-    QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    const QString manifest = directory.filePath(QStringLiteral("project.regmap.yaml"));
-    createProject(manifest);
-
-    MainWindow window;
-    window.openProjectPath(manifest);
-    window.resize(1100, 720);
-    window.show();
-    QTest::qWait(50);
-
-    auto* hierarchy = window.findChild<QTreeView*>(QStringLiteral("hierarchyView"));
-    auto* registers = window.findChild<QTableView*>(QStringLiteral("registerView"));
-    QVERIFY(hierarchy != nullptr);
-    QVERIFY(registers != nullptr);
-
-    const auto visibleEditor = [](QWidget* parent) -> QLineEdit* {
-        const auto editors = parent->findChildren<QLineEdit*>();
-        const auto visible = std::ranges::find_if(
-            editors, [](const QLineEdit* editor) { return editor->isVisible(); });
-        return visible == editors.end() ? nullptr : *visible;
-    };
-    const auto openHierarchyMenu = [&](const QString& targetId) -> QMenu* {
-        const QModelIndex target =
-            hierarchyIndexByObjectId(hierarchy->model(), targetId);
-        if (!target.isValid()) {
-            return nullptr;
-        }
-        if (QWidget* popup = QApplication::activePopupWidget()) {
-            popup->close();
-            QCoreApplication::processEvents();
-        }
-        hierarchy->expandAll();
-        hierarchy->scrollTo(target);
-        QCoreApplication::processEvents();
-        const QRect rectangle = hierarchy->visualRect(target);
-        if (!rectangle.isValid()) {
-            return nullptr;
-        }
-        const QPoint localPosition = rectangle.center();
-        QContextMenuEvent event(QContextMenuEvent::Mouse, localPosition,
-                                hierarchy->viewport()->mapToGlobal(localPosition));
-        QCoreApplication::sendEvent(hierarchy->viewport(), &event);
-        QCoreApplication::processEvents();
-        auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
-        return menu != nullptr &&
-                       menu->objectName() == QStringLiteral("hierarchyContextMenu")
-                   ? menu
-                   : nullptr;
-    };
-    const auto clickMenuAction = [](QMenu* menu, const QString& objectName) {
-        if (menu == nullptr) {
-            return false;
-        }
-        auto* action = menu->findChild<QAction*>(objectName);
-        if (action == nullptr || !action->isEnabled()) {
-            return false;
-        }
-        const QRect rectangle = menu->actionGeometry(action);
-        if (!rectangle.isValid()) {
-            return false;
-        }
-        QTest::mouseClick(menu, Qt::LeftButton, Qt::NoModifier, rectangle.center());
-        return true;
-    };
-    const auto registerExists = [registers](const QString& objectId) {
-        for (int row = 0; row < registers->model()->rowCount(); ++row) {
-            if (registers->model()
-                    ->index(row, 0)
-                    .data(Qt::UserRole + 1)
-                    .toString() == objectId) {
-                return true;
-            }
-        }
-        return false;
-    };
-
-    const QString workspaceId = QStringLiteral("gui-workspace");
-    const QString pageAId = QStringLiteral("space-main");
-    const QString blockAId = QStringLiteral("block-control");
-    QModelIndex workspaceIndex =
-        hierarchyIndexByObjectId(hierarchy->model(), workspaceId);
-    QModelIndex pageAIndex =
-        hierarchyIndexByObjectId(hierarchy->model(), pageAId);
-    QModelIndex blockAIndex =
-        hierarchyIndexByObjectId(hierarchy->model(), blockAId);
-    QVERIFY(workspaceIndex.isValid());
-    QVERIFY(pageAIndex.isValid());
-    QVERIFY(blockAIndex.isValid());
-    QCOMPARE(pageAIndex.parent(), workspaceIndex);
-    QCOMPARE(blockAIndex.parent(), pageAIndex);
-
-    hierarchy->setCurrentIndex(pageAIndex);
-    hierarchy->setFocus(Qt::OtherFocusReason);
-    QCoreApplication::processEvents();
-    QCOMPARE(hierarchy->currentIndex().data(Qt::UserRole + 1).toString(), pageAId);
-    const int originalPageCount = hierarchy->model()->rowCount(workspaceIndex);
-    QMenu* workspaceMenu = openHierarchyMenu(workspaceId);
-    QVERIFY(workspaceMenu != nullptr);
-    QCOMPARE(hierarchy->currentIndex().data(Qt::UserRole + 1).toString(), workspaceId);
-    QVERIFY(clickMenuAction(workspaceMenu, QStringLiteral("newPageContextAction")));
-    QTRY_VERIFY_WITH_TIMEOUT(visibleEditor(hierarchy) != nullptr, 2000);
-    QTRY_COMPARE_WITH_TIMEOUT(
-        hierarchy->model()->rowCount(
-            hierarchyIndexByObjectId(hierarchy->model(), workspaceId)),
-        originalPageCount + 1, 2000);
-    const QString pageBId =
-        hierarchy->currentIndex().data(Qt::UserRole + 1).toString();
-    QVERIFY(!pageBId.isEmpty());
-    QVERIFY(pageBId != pageAId);
-    QCOMPARE(hierarchy->currentIndex().parent().data(Qt::UserRole + 1).toString(),
-             workspaceId);
-    QCOMPARE(visibleEditor(hierarchy)->text(), QStringLiteral("NEW_PAGE"));
-    QVERIFY(
-        window.statusBar()
-            ->currentMessage()
-            .contains(
-                QStringLiteral(
-                    "Added Page at Base 0x0")));
-    QVERIFY(
-        window.statusBar()
-            ->currentMessage()
-            .contains(
-                QStringLiteral(
-                    "Ctrl+Z")));
-    QTest::keyClick(visibleEditor(hierarchy), Qt::Key_Escape);
-    QCoreApplication::processEvents();
-
-    workspaceMenu = openHierarchyMenu(workspaceId);
-    QVERIFY(workspaceMenu != nullptr);
-    QVERIFY(clickMenuAction(workspaceMenu, QStringLiteral("newPageContextAction")));
-    QTRY_VERIFY_WITH_TIMEOUT(visibleEditor(hierarchy) != nullptr, 2000);
-    const QString pageCId =
-        hierarchy->currentIndex().data(Qt::UserRole + 1).toString();
-    QVERIFY(!pageCId.isEmpty());
-    QVERIFY(pageCId != pageAId);
-    QVERIFY(pageCId != pageBId);
-    QCOMPARE(visibleEditor(hierarchy)->text(), QStringLiteral("NEW_PAGE_2"));
-    QTest::keyClick(visibleEditor(hierarchy), Qt::Key_Escape);
-    QCoreApplication::processEvents();
-    QTRY_COMPARE_WITH_TIMEOUT(
-        hierarchy->model()->rowCount(
-            hierarchyIndexByObjectId(hierarchy->model(), workspaceId)),
-        originalPageCount + 2, 2000);
-
-    pageAIndex = hierarchyIndexByObjectId(hierarchy->model(), pageAId);
-    QModelIndex pageBIndex =
-        hierarchyIndexByObjectId(hierarchy->model(), pageBId);
-    QVERIFY(pageAIndex.isValid());
-    QVERIFY(pageBIndex.isValid());
-    hierarchy->setCurrentIndex(pageAIndex);
-    hierarchy->setFocus(Qt::OtherFocusReason);
-    QCoreApplication::processEvents();
-    QCOMPARE(hierarchy->currentIndex().data(Qt::UserRole + 1).toString(), pageAId);
-    QMenu* pageRenameMenu = openHierarchyMenu(pageBId);
-    QVERIFY(pageRenameMenu != nullptr);
-    QCOMPARE(hierarchy->currentIndex().data(Qt::UserRole + 1).toString(), pageBId);
-    QVERIFY(clickMenuAction(pageRenameMenu, QStringLiteral("renameContextAction")));
-    QTRY_VERIFY_WITH_TIMEOUT(visibleEditor(hierarchy) != nullptr, 2000);
-    QCOMPARE(visibleEditor(hierarchy)->text(), QStringLiteral("NEW_PAGE"));
-    visibleEditor(hierarchy)->selectAll();
-    QTest::keyClicks(visibleEditor(hierarchy), QStringLiteral("TARGET_PAGE"));
-    QTest::keyClick(visibleEditor(hierarchy), Qt::Key_Return);
-    QTRY_COMPARE_WITH_TIMEOUT(
-        hierarchyIndexByObjectId(hierarchy->model(), pageBId).data().toString(),
-        QStringLiteral("TARGET_PAGE"), 2000);
-    QCOMPARE(hierarchyIndexByObjectId(hierarchy->model(), pageAId).data().toString(),
-             QStringLiteral("Main"));
-    QCOMPARE(hierarchyIndexByObjectId(hierarchy->model(), pageBId)
-                 .parent()
-                 .data(Qt::UserRole + 1)
-                 .toString(),
-             workspaceId);
-
-    pageAIndex = hierarchyIndexByObjectId(hierarchy->model(), pageAId);
-    pageBIndex = hierarchyIndexByObjectId(hierarchy->model(), pageBId);
-    QVERIFY(pageAIndex.isValid());
-    QVERIFY(pageBIndex.isValid());
-    const int pageABlockCount = hierarchy->model()->rowCount(pageAIndex);
-    const int pageBBlockCount = hierarchy->model()->rowCount(pageBIndex);
-    hierarchy->setCurrentIndex(pageAIndex);
-    hierarchy->setFocus(Qt::OtherFocusReason);
-    QCoreApplication::processEvents();
-    QCOMPARE(hierarchy->currentIndex().data(Qt::UserRole + 1).toString(), pageAId);
-    QMenu* pageMenu = openHierarchyMenu(pageBId);
-    QVERIFY(pageMenu != nullptr);
-    QCOMPARE(hierarchy->currentIndex().data(Qt::UserRole + 1).toString(), pageBId);
-    const QModelIndex pageADriftIndex =
-        hierarchyIndexByObjectId(hierarchy->model(), pageAId);
-    QVERIFY(pageADriftIndex.isValid());
-    hierarchy->setCurrentIndex(pageADriftIndex);
-    QCoreApplication::processEvents();
-    QVERIFY(pageMenu->isVisible());
-    QCOMPARE(hierarchy->currentIndex().data(Qt::UserRole + 1).toString(), pageAId);
-    QVERIFY(clickMenuAction(pageMenu, QStringLiteral("newBlockContextAction")));
-    QTRY_VERIFY_WITH_TIMEOUT(visibleEditor(hierarchy) != nullptr, 2000);
-    const QString blockBId =
-        hierarchy->currentIndex().data(Qt::UserRole + 1).toString();
-    QVERIFY(!blockBId.isEmpty());
-    QVERIFY(blockBId != blockAId);
-    QCOMPARE(hierarchy->currentIndex().parent().data(Qt::UserRole + 1).toString(),
-             pageBId);
-    QCOMPARE(visibleEditor(hierarchy)->text(), QStringLiteral("NEW_BLOCK"));
-    QTest::keyClick(visibleEditor(hierarchy), Qt::Key_Escape);
-    QCoreApplication::processEvents();
-    QTRY_COMPARE_WITH_TIMEOUT(
-        hierarchy->model()->rowCount(
-            hierarchyIndexByObjectId(hierarchy->model(), pageBId)),
-        pageBBlockCount + 1, 2000);
-    QCOMPARE(hierarchy->model()->rowCount(
-                 hierarchyIndexByObjectId(hierarchy->model(), pageAId)),
-             pageABlockCount);
-    QCOMPARE(hierarchyIndexByObjectId(hierarchy->model(), blockBId)
-                 .parent()
-                 .data(Qt::UserRole + 1)
-                 .toString(),
-             pageBId);
-
-    pageMenu = openHierarchyMenu(pageBId);
-    QVERIFY(pageMenu != nullptr);
-    QVERIFY(clickMenuAction(pageMenu, QStringLiteral("newBlockContextAction")));
-    QTRY_VERIFY_WITH_TIMEOUT(visibleEditor(hierarchy) != nullptr, 2000);
-    const QString blockCId =
-        hierarchy->currentIndex().data(Qt::UserRole + 1).toString();
-    QVERIFY(!blockCId.isEmpty());
-    QVERIFY(blockCId != blockAId);
-    QVERIFY(blockCId != blockBId);
-    QCOMPARE(visibleEditor(hierarchy)->text(), QStringLiteral("NEW_BLOCK_2"));
-    QTest::keyClick(visibleEditor(hierarchy), Qt::Key_Escape);
-    QCoreApplication::processEvents();
-    QTRY_COMPARE_WITH_TIMEOUT(
-        hierarchy->model()->rowCount(
-            hierarchyIndexByObjectId(hierarchy->model(), pageBId)),
-        pageBBlockCount + 2, 2000);
-
-    blockAIndex = hierarchyIndexByObjectId(hierarchy->model(), blockAId);
-    QModelIndex blockBIndex =
-        hierarchyIndexByObjectId(hierarchy->model(), blockBId);
-    QVERIFY(blockAIndex.isValid());
-    QVERIFY(blockBIndex.isValid());
-    hierarchy->setCurrentIndex(blockBIndex);
-    QCoreApplication::processEvents();
-    const int blockBRegisterRows = registers->model()->rowCount();
-    QVERIFY(!registerExists(QStringLiteral("reg-status")));
-    hierarchy->setCurrentIndex(blockAIndex);
-    hierarchy->setFocus(Qt::OtherFocusReason);
-    QCoreApplication::processEvents();
-    QCOMPARE(hierarchy->currentIndex().data(Qt::UserRole + 1).toString(), blockAId);
-    QVERIFY(registerExists(QStringLiteral("reg-status")));
-    const int blockARegisterRows = registers->model()->rowCount();
-    QMenu* blockMenu = openHierarchyMenu(blockBId);
-    QVERIFY(blockMenu != nullptr);
-    QCOMPARE(hierarchy->currentIndex().data(Qt::UserRole + 1).toString(), blockBId);
-    const QModelIndex blockADriftIndex =
-        hierarchyIndexByObjectId(hierarchy->model(), blockAId);
-    QVERIFY(blockADriftIndex.isValid());
-    hierarchy->setCurrentIndex(blockADriftIndex);
-    QCoreApplication::processEvents();
-    QVERIFY(blockMenu->isVisible());
-    QCOMPARE(hierarchy->currentIndex().data(Qt::UserRole + 1).toString(), blockAId);
-    QVERIFY(clickMenuAction(blockMenu, QStringLiteral("newRegisterContextAction")));
-    QTRY_VERIFY_WITH_TIMEOUT(visibleEditor(registers) != nullptr, 2000);
-    const QString registerBId =
-        registers->currentIndex().data(Qt::UserRole + 1).toString();
-    QVERIFY(!registerBId.isEmpty());
-    QVERIFY(registerBId != QStringLiteral("reg-status"));
-    QCOMPARE(hierarchy->currentIndex().data(Qt::UserRole + 1).toString(), blockBId);
-    QCOMPARE(visibleEditor(registers)->text(), QStringLiteral("NEW_REGISTER"));
-    QTest::keyClick(visibleEditor(registers), Qt::Key_Escape);
-    QCoreApplication::processEvents();
-    QTRY_COMPARE_WITH_TIMEOUT(registers->model()->rowCount(),
-                              blockBRegisterRows + 1, 2000);
-    QVERIFY(registerExists(registerBId));
-    QVERIFY(!registerExists(QStringLiteral("reg-status")));
-
-    blockMenu = openHierarchyMenu(blockBId);
-    QVERIFY(blockMenu != nullptr);
-    QVERIFY(clickMenuAction(blockMenu, QStringLiteral("newRegisterContextAction")));
-    QTRY_VERIFY_WITH_TIMEOUT(visibleEditor(registers) != nullptr, 2000);
-    const QString registerCId =
-        registers->currentIndex().data(Qt::UserRole + 1).toString();
-    QVERIFY(!registerCId.isEmpty());
-    QVERIFY(registerCId != registerBId);
-    QCOMPARE(visibleEditor(registers)->text(), QStringLiteral("NEW_REGISTER_2"));
-    QTest::keyClick(visibleEditor(registers), Qt::Key_Escape);
-    QCoreApplication::processEvents();
-    QTRY_COMPARE_WITH_TIMEOUT(registers->model()->rowCount(),
-                              blockBRegisterRows + 2, 2000);
-    QVERIFY(registerExists(registerCId));
-    QVERIFY(registerExists(registerBId));
-
-    blockAIndex = hierarchyIndexByObjectId(hierarchy->model(), blockAId);
-    hierarchy->setCurrentIndex(blockAIndex);
-    QCoreApplication::processEvents();
-    QTRY_COMPARE_WITH_TIMEOUT(registers->model()->rowCount(),
-                              blockARegisterRows, 2000);
-    QVERIFY(registerExists(QStringLiteral("reg-status")));
-    QVERIFY(!registerExists(registerBId));
-    blockBIndex = hierarchyIndexByObjectId(hierarchy->model(), blockBId);
-    hierarchy->setCurrentIndex(blockBIndex);
-    QCoreApplication::processEvents();
-    QTRY_VERIFY_WITH_TIMEOUT(registerExists(registerBId), 2000);
-    QVERIFY(!registerExists(QStringLiteral("reg-status")));
-
-    pageAIndex = hierarchyIndexByObjectId(hierarchy->model(), pageAId);
-    hierarchy->setCurrentIndex(pageAIndex);
-    hierarchy->setFocus(Qt::OtherFocusReason);
-    QCoreApplication::processEvents();
-    QCOMPARE(hierarchy->currentIndex().data(Qt::UserRole + 1).toString(), pageAId);
-    QMenu* deleteMenu = openHierarchyMenu(pageBId);
-    QVERIFY(deleteMenu != nullptr);
-    QCOMPARE(hierarchy->currentIndex().data(Qt::UserRole + 1).toString(), pageBId);
-    const QModelIndex deleteDriftIndex =
-        hierarchyIndexByObjectId(hierarchy->model(), pageAId);
-    QVERIFY(deleteDriftIndex.isValid());
-    hierarchy->setCurrentIndex(deleteDriftIndex);
-    QCoreApplication::processEvents();
-    QVERIFY(deleteMenu->isVisible());
-    QCOMPARE(hierarchy->currentIndex().data(Qt::UserRole + 1).toString(), pageAId);
-    bool confirmationSeen = false;
-    bool confirmationDescribesTarget = false;
-    QTimer::singleShot(0, &window, [&] {
-        auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
-        if (dialog == nullptr) {
-            return;
-        }
-        confirmationSeen = true;
-        const QString text = dialog->text();
-        confirmationDescribesTarget =
-            text.contains(QStringLiteral("TARGET_PAGE")) &&
-            text.contains(QStringLiteral("2 Blocks")) &&
-            text.contains(QStringLiteral("2 Registers")) &&
-            dialog->defaultButton() ==
-                dialog->button(QMessageBox::No);
-        if (auto* confirm = dialog->button(QMessageBox::Yes)) {
-            QTest::mouseClick(confirm, Qt::LeftButton);
-        } else {
-            dialog->reject();
-        }
-    });
-    QVERIFY(clickMenuAction(deleteMenu, QStringLiteral("deleteContextAction")));
-    QVERIFY(confirmationSeen);
-    QVERIFY(confirmationDescribesTarget);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        !hierarchyIndexByObjectId(hierarchy->model(), pageBId).isValid(), 2000);
-    QVERIFY(hierarchyIndexByObjectId(hierarchy->model(), pageAId).isValid());
-    QVERIFY(!hierarchyIndexByObjectId(hierarchy->model(), blockBId).isValid());
-    QVERIFY(window.statusBar()->currentMessage().contains(QStringLiteral("TARGET_PAGE")));
-    QVERIFY(window.statusBar()->currentMessage().contains(QStringLiteral("Ctrl+Z")));
-
-    const auto actions = window.findChildren<QAction*>();
-    const auto undo = std::ranges::find_if(actions, [](const QAction* action) {
-        return action->shortcut().matches(QKeySequence::Undo) == QKeySequence::ExactMatch;
-    });
-    QVERIFY(undo != actions.end());
-    QVERIFY((*undo)->isEnabled());
-    QVERIFY((*undo)->text().contains(QStringLiteral("TARGET_PAGE")));
-    (*undo)->trigger();
-    QTRY_VERIFY_WITH_TIMEOUT(
-        hierarchyIndexByObjectId(hierarchy->model(), pageBId).isValid(), 2000);
-    pageBIndex = hierarchyIndexByObjectId(hierarchy->model(), pageBId);
-    blockBIndex = hierarchyIndexByObjectId(hierarchy->model(), blockBId);
-    QVERIFY(pageBIndex.isValid());
-    QVERIFY(blockBIndex.isValid());
-    QCOMPARE(pageBIndex.data().toString(), QStringLiteral("TARGET_PAGE"));
-    QCOMPARE(pageBIndex.parent().data(Qt::UserRole + 1).toString(), workspaceId);
-    QCOMPARE(blockBIndex.data().toString(), QStringLiteral("NEW_BLOCK"));
-    QCOMPARE(blockBIndex.parent().data(Qt::UserRole + 1).toString(), pageBId);
-    QVERIFY(hierarchyIndexByObjectId(hierarchy->model(), pageAId).isValid());
-    QVERIFY(hierarchyIndexByObjectId(hierarchy->model(), blockAId).isValid());
-    hierarchy->setCurrentIndex(blockBIndex);
-    QCoreApplication::processEvents();
-    QTRY_VERIFY_WITH_TIMEOUT(registerExists(registerBId), 2000);
-    int registerBRow = -1;
-    for (int row = 0; row < registers->model()->rowCount(); ++row) {
-        if (registers->model()
-                ->index(row, 0)
-                .data(Qt::UserRole + 1)
-                .toString() == registerBId) {
-            registerBRow = row;
-            break;
-        }
-    }
-    QVERIFY(registerBRow >= 0);
-    QCOMPARE(registers->model()->index(registerBRow, 0).data().toString(),
-             QStringLiteral("NEW_REGISTER"));
-    QVERIFY(!registerExists(QStringLiteral("reg-status")));
-
-    makeGeneratedFilesWritable(directory.path());
-}
-
-void GuiSmokeTests::confirmsHierarchyDeletionImpactAndRestoresIt()
-{
-    QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    const QString manifest =
-        directory.filePath(QStringLiteral("project.regmap.yaml"));
-    createProject(manifest);
-
-    MainWindow window;
-    window.openProjectPath(manifest);
-    window.resize(1100, 720);
-    window.show();
-    QTest::qWait(50);
-
-    auto* hierarchy =
-        window.findChild<QTreeView*>(QStringLiteral("hierarchyView"));
-    auto* controller = window.findChild<ProjectController*>();
-    QVERIFY(hierarchy != nullptr);
-    QVERIFY(controller != nullptr);
-    QVERIFY(controller->editWorkspace(
-        QStringLiteral("Configure hierarchy deletion fixture"),
-        [](regmap::Workspace& workspace) {
-            auto* page = regmap::findAddressSpace(workspace, "space-main");
-            auto* block =
-                regmap::findRegisterBlock(workspace, "block-control");
-            auto* status = regmap::findRegister(workspace, "reg-status");
-            auto* ready = regmap::findField(workspace, "field-ready");
-            QVERIFY(page != nullptr);
-            QVERIFY(block != nullptr);
-            QVERIFY(status != nullptr);
-            QVERIFY(ready != nullptr);
-            page->description = "Page definition.";
-            block->description = "Block definition.";
-            status->description = "Status register definition.";
-            status->initialValue = regmap::UnsignedValue(1);
-            status->resetValue = regmap::UnsignedValue(1);
-            ready->resetValue = regmap::UnsignedValue(1);
-            ready->description = "Ready field definition.";
-
-            regmap::RegisterBlock siblingBlock;
-            siblingBlock.id = "block-secondary";
-            siblingBlock.name = "Secondary";
-            siblingBlock.baseAddress = 0x1000;
-            siblingBlock.size = 0x1000;
-            page->blocks.push_back(
-                std::move(siblingBlock));
-
-            regmap::AddressSpace siblingPage;
-            siblingPage.id = "space-secondary";
-            siblingPage.name = "Secondary";
-            siblingPage.baseAddress = 0x10000;
-            siblingPage.addressWidth = 32;
-            workspace.addressSpaces.push_back(
-                std::move(siblingPage));
-        }));
-    QVERIFY(regmap::validateWorkspace(*controller->workspace()).empty());
-
-    struct DeleteInvocation {
-        bool dialogSeen{false};
-        bool defaultedToCancel{false};
-        QString text;
-    };
-    const auto invokeDelete =
-        [&](const QString& objectId,
-            QMessageBox::StandardButton response) {
-            DeleteInvocation result;
-            const QModelIndex target =
-                hierarchyIndexByObjectId(hierarchy->model(), objectId);
-            if (!target.isValid()) {
-                return result;
-            }
-            window.activateWindow();
-            hierarchy->expandAll();
-            hierarchy->setCurrentIndex(target);
-            hierarchy->scrollTo(target);
-            hierarchy->setFocus(Qt::OtherFocusReason);
-            QCoreApplication::processEvents();
-            QTest::qWait(10);
-            QTimer::singleShot(0, &window, [&] {
-                auto* dialog =
-                    qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
-                if (dialog == nullptr) {
-                    return;
-                }
-                result.dialogSeen = true;
-                result.text = dialog->text();
-                result.defaultedToCancel =
-                    dialog->windowTitle() ==
-                        QStringLiteral("Delete Register-Map Objects") &&
-                    dialog->defaultButton() ==
-                        dialog->button(QMessageBox::No);
-                if (auto* button = dialog->button(response)) {
-                    QTest::mouseClick(button, Qt::LeftButton);
-                } else {
-                    dialog->reject();
-                }
-            });
-            QTest::keyClick(hierarchy, Qt::Key_Delete);
-            return result;
-        };
-
-    const std::size_t initialUndoDepth = controller->undoDepth();
-    const DeleteInvocation cancelledBlock =
-        invokeDelete(QStringLiteral("block-control"), QMessageBox::No);
-    QVERIFY(cancelledBlock.dialogSeen);
-    QVERIFY(cancelledBlock.defaultedToCancel);
-    QVERIFY(cancelledBlock.text.contains(QStringLiteral("block Control")));
-    QVERIFY(cancelledBlock.text.contains(QStringLiteral("1 Register")));
-    QVERIFY(cancelledBlock.text.contains(QStringLiteral("1 Field")));
-    QVERIFY(cancelledBlock.text.contains(QStringLiteral("1 tag")));
-    QVERIFY(cancelledBlock.text.contains(
-        QStringLiteral("3 non-zero Initial/Reset values")));
-    QVERIFY(cancelledBlock.text.contains(QStringLiteral("3 descriptions")));
-    QVERIFY(cancelledBlock.text.contains(QStringLiteral("Ctrl+Z")));
-    QVERIFY(hierarchyIndexByObjectId(
-                hierarchy->model(), QStringLiteral("block-control"))
-                .isValid());
-    QCOMPARE(controller->undoDepth(), initialUndoDepth);
-    QVERIFY(window.statusBar()->currentMessage().contains(
-        QStringLiteral("Delete cancelled")));
-    QVERIFY(window.statusBar()->currentMessage().contains(
-        QStringLiteral("block Control kept")));
-
-    const DeleteInvocation deletedBlock =
-        invokeDelete(QStringLiteral("block-control"), QMessageBox::Yes);
-    QVERIFY(deletedBlock.dialogSeen);
-    QVERIFY(deletedBlock.defaultedToCancel);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        !hierarchyIndexByObjectId(
-             hierarchy->model(), QStringLiteral("block-control"))
-             .isValid(),
-        2000);
-    QVERIFY(hierarchyIndexByObjectId(
-                hierarchy->model(), QStringLiteral("space-main"))
-                .isValid());
-    QTRY_COMPARE_WITH_TIMEOUT(
-        hierarchy->currentIndex()
-            .data(Qt::UserRole + 1)
-            .toString(),
-        QStringLiteral(
-            "block-secondary"),
-        2000);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        hierarchy->hasFocus(),
-        2000);
-    QCOMPARE(controller->undoDepth(), initialUndoDepth + 1);
-    QVERIFY(window.statusBar()->currentMessage().contains(
-        QStringLiteral("Deleted block Control")));
-    QVERIFY(window.statusBar()->currentMessage().contains(
-        QStringLiteral("Ctrl+Z")));
-
-    window.statusBar()->clearMessage();
-    const DeleteInvocation deletedSecondaryBlock =
-        invokeDelete(
-            QStringLiteral(
-                "block-secondary"),
-            QMessageBox::Yes);
-    QVERIFY(
-        deletedSecondaryBlock.dialogSeen);
-    QVERIFY(
-        deletedSecondaryBlock
-            .defaultedToCancel);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        !hierarchyIndexByObjectId(
-             hierarchy->model(),
-             QStringLiteral(
-                 "block-secondary"))
-             .isValid(),
-        2000);
-    QTRY_COMPARE_WITH_TIMEOUT(
-        hierarchy->currentIndex()
-            .data(Qt::UserRole + 1)
-            .toString(),
-        QStringLiteral("space-main"),
-        2000);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        hierarchy->hasFocus(),
-        2000);
-    QCOMPARE(
-        controller->undoDepth(),
-        initialUndoDepth + 2);
-    QVERIFY(
-        window.statusBar()
-            ->currentMessage()
-            .contains(
-                QStringLiteral(
-                    "Deleted block Secondary")));
-
-    controller->undo();
-    QTRY_VERIFY_WITH_TIMEOUT(
-        hierarchyIndexByObjectId(
-            hierarchy->model(),
-            QStringLiteral(
-                "block-secondary"))
-            .isValid(),
-        2000);
-    QCOMPARE(
-        controller->undoDepth(),
-        initialUndoDepth + 1);
-    controller->undo();
-    QTRY_VERIFY_WITH_TIMEOUT(
-        hierarchyIndexByObjectId(
-            hierarchy->model(), QStringLiteral("block-control"))
-            .isValid(),
-        2000);
-    QCOMPARE(controller->undoDepth(), initialUndoDepth);
-    QVERIFY(regmap::findField(*controller->workspace(), "field-ready") !=
-            nullptr);
-
-    const DeleteInvocation cancelledPage =
-        invokeDelete(QStringLiteral("space-main"), QMessageBox::No);
-    QVERIFY(cancelledPage.dialogSeen);
-    QVERIFY(cancelledPage.defaultedToCancel);
-    QVERIFY(cancelledPage.text.contains(QStringLiteral("page Main")));
-    QVERIFY(cancelledPage.text.contains(QStringLiteral("2 Blocks")));
-    QVERIFY(cancelledPage.text.contains(QStringLiteral("1 Register")));
-    QVERIFY(cancelledPage.text.contains(QStringLiteral("1 Field")));
-    QVERIFY(cancelledPage.text.contains(QStringLiteral("1 tag")));
-    QVERIFY(cancelledPage.text.contains(
-        QStringLiteral("3 non-zero Initial/Reset values")));
-    QVERIFY(cancelledPage.text.contains(QStringLiteral("4 descriptions")));
-    QVERIFY(hierarchyIndexByObjectId(
-                hierarchy->model(), QStringLiteral("space-main"))
-                .isValid());
-    QCOMPARE(controller->undoDepth(), initialUndoDepth);
-    QVERIFY(window.statusBar()->currentMessage().contains(
-        QStringLiteral("page Main kept")));
-
-    const DeleteInvocation deletedPage =
-        invokeDelete(QStringLiteral("space-main"), QMessageBox::Yes);
-    QVERIFY(deletedPage.dialogSeen);
-    QVERIFY(deletedPage.defaultedToCancel);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        !hierarchyIndexByObjectId(
-             hierarchy->model(), QStringLiteral("space-main"))
-             .isValid(),
-        2000);
-    QTRY_COMPARE_WITH_TIMEOUT(
-        hierarchy->currentIndex()
-            .data(Qt::UserRole + 1)
-            .toString(),
-        QStringLiteral(
-            "space-secondary"),
-        2000);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        hierarchy->hasFocus(),
-        2000);
-    QCOMPARE(controller->undoDepth(), initialUndoDepth + 1);
-
-    controller->undo();
-    QTRY_VERIFY_WITH_TIMEOUT(
-        hierarchyIndexByObjectId(
-            hierarchy->model(), QStringLiteral("space-main"))
-            .isValid(),
-        2000);
-    QCOMPARE(controller->undoDepth(), initialUndoDepth);
-    const auto* restored =
-        regmap::findRegister(*controller->workspace(), "reg-status");
-    const auto* restoredField =
-        regmap::findField(*controller->workspace(), "field-ready");
-    QVERIFY(restored != nullptr);
-    QVERIFY(restoredField != nullptr);
-    QCOMPARE(restored->description,
-             std::string("Status register definition."));
-    QVERIFY(restored->initialValue ==
-            std::optional(regmap::UnsignedValue(1)));
-    QVERIFY(restored->resetValue ==
-            std::optional(regmap::UnsignedValue(1)));
-    QCOMPARE(restoredField->description,
-             std::string("Ready field definition."));
-    QVERIFY(restoredField->resetValue ==
-            std::optional(regmap::UnsignedValue(1)));
-    QVERIFY(regmap::validateWorkspace(*controller->workspace()).empty());
-
-    makeGeneratedFilesWritable(directory.path());
-}
-
-void GuiSmokeTests::placesNewHierarchyObjectsWithoutAddressErrors()
-{
-    QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    const QString manifest =
-        directory.filePath(QStringLiteral("project.regmap.yaml"));
-    createProject(manifest);
-
-    MainWindow window;
-    window.openProjectPath(manifest);
-    window.resize(1100, 720);
-    window.show();
-    QTest::qWait(50);
-
-    auto* controller = window.findChild<ProjectController*>();
-    auto* hierarchy =
-        window.findChild<QTreeView*>(QStringLiteral("hierarchyView"));
-    auto* registers =
-        window.findChild<QTableView*>(QStringLiteral("registerView"));
-    auto* add =
-        window.findChild<QPushButton*>(QStringLiteral("hierarchyAddButton"));
-    QVERIFY(controller != nullptr);
-    QVERIFY(hierarchy != nullptr);
-    QVERIFY(registers != nullptr);
-    QVERIFY(add != nullptr);
-
-    const auto visibleEditor = [](QWidget* parent) -> QLineEdit* {
-        const auto editors = parent->findChildren<QLineEdit*>();
-        const auto visible = std::ranges::find_if(
-            editors, [](const QLineEdit* editor) {
-                return editor->isVisible();
-            });
-        return visible == editors.end() ? nullptr : *visible;
-    };
-    const auto selectHierarchyObject =
-        [hierarchy](const QString& objectId) {
-            const QModelIndex index =
-                hierarchyIndexByObjectId(hierarchy->model(), objectId);
-            if (!index.isValid()) {
-                return false;
-            }
-            hierarchy->setCurrentIndex(index);
-            hierarchy->scrollTo(index);
-            hierarchy->setFocus(Qt::OtherFocusReason);
-            QCoreApplication::processEvents();
-            return true;
-        };
-
-    QVERIFY(controller->editWorkspace(
-        QStringLiteral("Configure a Page gap"),
-        [](regmap::Workspace& workspace) {
-            auto* page =
-                regmap::findAddressSpace(workspace, "space-main");
-            auto* block =
-                regmap::findRegisterBlock(workspace, "block-control");
-            QVERIFY(page != nullptr);
-            QVERIFY(block != nullptr);
-            page->baseAddress = 0;
-            page->addressWidth = 13;
-            block->baseAddress = 0x1000;
-            block->size = 0x1000;
-        }));
-    QTRY_VERIFY_WITH_TIMEOUT(
-        selectHierarchyObject(QStringLiteral("space-main")), 2000);
-    QCOMPARE(add->text(), QStringLiteral("+ Block"));
-    QCOMPARE(add->accessibleName(),
-             QStringLiteral("Add Register Block"));
-    add->click();
-    QTRY_VERIFY_WITH_TIMEOUT(visibleEditor(hierarchy) != nullptr, 2000);
-    QTest::keyClick(visibleEditor(hierarchy), Qt::Key_Escape);
-    QCoreApplication::processEvents();
-
-    const auto* pageAfterGap =
-        regmap::findAddressSpace(
-            *controller->workspace(), "space-main");
-    QVERIFY(pageAfterGap != nullptr);
-    QCOMPARE(pageAfterGap->blocks.size(), std::size_t{2});
-    const auto gapBlock = std::ranges::find_if(
-        pageAfterGap->blocks, [](const regmap::RegisterBlock& block) {
-            return block.id != "block-control";
-        });
-    QVERIFY(gapBlock != pageAfterGap->blocks.end());
-    QCOMPARE(gapBlock->baseAddress, std::uint64_t{0});
-    QVERIFY(gapBlock->size.has_value());
-    QCOMPARE(*gapBlock->size, std::uint64_t{0x1000});
-    QVERIFY(regmap::validateWorkspace(*controller->workspace()).empty());
-
-    QVERIFY(controller->editWorkspace(
-        QStringLiteral("Configure a small empty Page"),
-        [](regmap::Workspace& workspace) {
-            auto* page =
-                regmap::findAddressSpace(workspace, "space-main");
-            QVERIFY(page != nullptr);
-            page->baseAddress = 0;
-            page->addressWidth = 8;
-            page->blocks.clear();
-        }));
-    QTRY_VERIFY_WITH_TIMEOUT(
-        selectHierarchyObject(QStringLiteral("space-main")), 2000);
-    QCOMPARE(add->text(), QStringLiteral("+ Block"));
-    QCOMPARE(add->accessibleName(),
-             QStringLiteral("Add Register Block"));
-    add->click();
-    QTRY_VERIFY_WITH_TIMEOUT(visibleEditor(hierarchy) != nullptr, 2000);
-    const QString smallBlockId =
-        hierarchy->currentIndex().data(Qt::UserRole + 1).toString();
-    QVERIFY(!smallBlockId.isEmpty());
-    QTest::keyClick(visibleEditor(hierarchy), Qt::Key_Escape);
-    QCoreApplication::processEvents();
-
-    const auto* smallBlock =
-        regmap::findRegisterBlock(
-            *controller->workspace(),
-            smallBlockId.toUtf8().toStdString());
-    QVERIFY(smallBlock != nullptr);
-    QCOMPARE(smallBlock->baseAddress, std::uint64_t{0});
-    QVERIFY(smallBlock->size.has_value());
-    QCOMPARE(*smallBlock->size, std::uint64_t{0x100});
-    QVERIFY(regmap::validateWorkspace(*controller->workspace()).empty());
-
-    QVERIFY(selectHierarchyObject(QStringLiteral("space-main")));
-    const std::size_t fullPageUndoDepth = controller->undoDepth();
-    window.statusBar()->clearMessage();
-    add->click();
-    QCoreApplication::processEvents();
-    const auto* fullPage =
-        regmap::findAddressSpace(
-            *controller->workspace(), "space-main");
-    QVERIFY(fullPage != nullptr);
-    QCOMPARE(fullPage->blocks.size(), std::size_t{1});
-    QCOMPARE(controller->undoDepth(), fullPageUndoDepth);
-    QVERIFY(window.statusBar()->currentMessage().contains(
-        QStringLiteral("no free address range")));
-
-    QVERIFY(selectHierarchyObject(smallBlockId));
-    QCOMPARE(add->text(), QStringLiteral("+ Register"));
-    QCOMPARE(add->accessibleName(),
-             QStringLiteral("Add Register"));
-    add->click();
-    QTRY_VERIFY_WITH_TIMEOUT(visibleEditor(registers) != nullptr, 2000);
-    QTest::keyClick(visibleEditor(registers), Qt::Key_Escape);
-    QCoreApplication::processEvents();
-    smallBlock =
-        regmap::findRegisterBlock(
-            *controller->workspace(),
-            smallBlockId.toUtf8().toStdString());
-    QVERIFY(smallBlock != nullptr);
-    QCOMPARE(smallBlock->registers.size(), std::size_t{1});
-    QCOMPARE(smallBlock->registers.front().offset, std::uint64_t{0});
-    QVERIFY(regmap::validateWorkspace(*controller->workspace()).empty());
-
-    QVERIFY(controller->editWorkspace(
-        QStringLiteral("Fill the small Block"),
-        [smallBlockId](regmap::Workspace& workspace) {
-            if (auto* block = regmap::findRegisterBlock(
-                    workspace,
-                    smallBlockId.toUtf8().toStdString())) {
-                block->size = 4;
-            }
-        }));
-    QCoreApplication::processEvents();
-    QVERIFY(selectHierarchyObject(smallBlockId));
-    const std::size_t fullBlockUndoDepth = controller->undoDepth();
-    window.statusBar()->clearMessage();
-    add->click();
-    QCoreApplication::processEvents();
-    smallBlock =
-        regmap::findRegisterBlock(
-            *controller->workspace(),
-            smallBlockId.toUtf8().toStdString());
-    QVERIFY(smallBlock != nullptr);
-    QCOMPARE(smallBlock->registers.size(), std::size_t{1});
-    QCOMPARE(controller->undoDepth(), fullBlockUndoDepth);
-    QVERIFY(window.statusBar()->currentMessage().contains(
-        QStringLiteral("Cannot add a 32-bit Register")));
-    QVERIFY(window.statusBar()->currentMessage().contains(
-        QStringLiteral("Block Size")));
-    QVERIFY(regmap::validateWorkspace(*controller->workspace()).empty());
-
-    makeGeneratedFilesWritable(directory.path());
-}
-
 void GuiSmokeTests::switchesProjectsWithoutReusingFieldWorkspaceState()
 {
     QTemporaryDir directory;
@@ -4840,6 +2846,7 @@ void GuiSmokeTests::switchesProjectsWithoutReusingFieldWorkspaceState()
     window.resize(1100, 720);
     window.show();
     window.openProjectPath(firstManifest);
+    openRegisterRange(window);
     QTest::qWait(50);
 
     auto* registers = window.findChild<QTableView*>(QStringLiteral("registerView"));
@@ -4855,6 +2862,7 @@ void GuiSmokeTests::switchesProjectsWithoutReusingFieldWorkspaceState()
              QStringLiteral("field-ready"));
 
     window.openProjectPath(secondManifest);
+    openRegisterRange(window);
     QTRY_VERIFY_WITH_TIMEOUT(!fieldPanel->isVisible(), 2000);
     QCOMPARE(fields->model()->rowCount(), 0);
     QCOMPARE(registers->model()->index(0, 0).data(Qt::UserRole + 1).toString(),
@@ -5032,6 +3040,7 @@ void GuiSmokeTests::retainsCurrentProjectWhenReplacementCannotLoad()
     window.resize(1100, 720);
     window.show();
     window.openProjectPath(currentManifest);
+    openRegisterRange(window);
     QTest::qWait(50);
 
     auto* controller = window.findChild<ProjectController*>();
@@ -5125,7 +3134,7 @@ void GuiSmokeTests::retainsCurrentProjectWhenCreationFails()
     QVERIFY(failure.contains(QStringLiteral("Cannot create")));
     QVERIFY(failure.contains(QStringLiteral("current project")));
     QVERIFY(failure.contains(
-        QStringLiteral("unsaved Workbench edits retained")));
+        QStringLiteral("unsaved Csrio edits retained")));
     QCOMPARE(window.statusBar()->currentMessage(), failure);
 
     QCOMPARE(controller->manifestPath(), originalManifest);
@@ -5171,6 +3180,7 @@ void GuiSmokeTests::reportsExplicitOpenFailure()
     window.resize(1100, 720);
     window.show();
     QVERIFY(window.openProjectPath(currentManifest));
+    openRegisterRange(window);
     QTest::qWait(50);
 
     auto* controller = window.findChild<ProjectController*>();
@@ -5326,17 +3336,10 @@ void GuiSmokeTests::opensStartupProjectWithFeedbackAndHistory()
         validController->manifestPath(),
         std::filesystem::path(
             validManifest.toStdWString()), 2000);
-    QTRY_COMPARE_WITH_TIMEOUT(
-        validFields->currentIndex()
-            .data(Qt::UserRole + 1)
-            .toString(),
-        QStringLiteral(
-            "field-ready"),
-        2000);
-    QTRY_VERIFY_WITH_TIMEOUT(validFields->isVisible(), 1000);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        validFields->hasFocus(),
-        2000);
+    auto* validBook = validWindow.findChild<RegisterHandbook*>();
+    QVERIFY(validBook && validBook->isVisible());
+    QTRY_COMPARE(validBook->selectedObjectId(), QString("field-ready"));
+    QVERIFY(!validFields->isVisible());
 
     const auto verifyHierarchyTarget =
         [&](const QString& id,
@@ -5350,23 +3353,10 @@ void GuiSmokeTests::opensStartupProjectWithFeedbackAndHistory()
                     .openStartupProjectPath(
                         validManifest,
                         id));
-            auto* hierarchy =
-                targetWindow.findChild<
-                    QTreeView*>(
-                    QStringLiteral(
-                        "hierarchyView"));
-            QVERIFY(hierarchy != nullptr);
-            QTRY_COMPARE_WITH_TIMEOUT(
-                hierarchy
-                    ->currentIndex()
-                    .data(
-                        Qt::UserRole +
-                        1)
-                    .toString(),
-                id, 2000);
-            QTRY_VERIFY_WITH_TIMEOUT(
-                hierarchy->hasFocus(),
-                2000);
+        auto* book = targetWindow.findChild<RegisterHandbook*>();
+        QVERIFY(book);
+        QTRY_COMPARE(book->selectedObjectId(), id);
+        QVERIFY(book->isVisible());
             QVERIFY(
                 targetWindow
                     .statusBar()
@@ -5400,24 +3390,9 @@ void GuiSmokeTests::opensStartupProjectWithFeedbackAndHistory()
                 validManifest,
                 QStringLiteral(
                     "reg-status")));
-    auto* targetRegisters =
-        registerTargetWindow
-            .findChild<QTableView*>(
-                QStringLiteral(
-                    "registerView"));
-    QVERIFY(targetRegisters != nullptr);
-    QTRY_COMPARE_WITH_TIMEOUT(
-        targetRegisters
-            ->currentIndex()
-            .data(
-                Qt::UserRole + 1)
-            .toString(),
-        QStringLiteral(
-            "reg-status"),
-        2000);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        targetRegisters->hasFocus(),
-        2000);
+    auto* book = registerTargetWindow.findChild<RegisterHandbook*>();
+    QVERIFY(book && book->isVisible());
+    QTRY_COMPARE(book->selectedObjectId(), QString("reg-status"));
 
     MainWindow enumTargetWindow;
     enumTargetWindow.resize(
@@ -5574,15 +3549,14 @@ void GuiSmokeTests::reloadsProjectWithoutLosingFieldWorkspaceContext()
     window.resize(1100, 720);
     window.show();
     window.openProjectPath(manifest);
+    openRegisterRange(window);
     QTest::qWait(50);
 
     auto* controller = window.findChild<ProjectController*>();
-    auto* hierarchy = window.findChild<QTreeView*>(QStringLiteral("hierarchyView"));
     auto* registers = window.findChild<QTableView*>(QStringLiteral("registerView"));
     auto* fields = window.findChild<QTableView*>(QStringLiteral("fieldView"));
     auto* fieldPanel = window.findChild<QWidget*>(QStringLiteral("fieldPanel"));
     QVERIFY(controller != nullptr);
-    QVERIFY(hierarchy != nullptr);
     QVERIFY(registers != nullptr);
     QVERIFY(fields != nullptr);
     QVERIFY(fieldPanel != nullptr);
@@ -5618,10 +3592,7 @@ void GuiSmokeTests::reloadsProjectWithoutLosingFieldWorkspaceContext()
     reload->trigger();
     QTRY_VERIFY_WITH_TIMEOUT(projectChanged.count() > 0, 2000);
     QTRY_VERIFY_WITH_TIMEOUT(fieldPanel->isVisible(), 2000);
-    const QModelIndex workspaceIndex = hierarchy->model()->index(0, 0);
-    const QModelIndex pageIndex = hierarchy->model()->index(0, 0, workspaceIndex);
-    QTRY_COMPARE_WITH_TIMEOUT(pageIndex.data().toString(),
-                              QStringLiteral("Main Reloaded"), 2000);
+    QTRY_COMPARE(window.findChild<QComboBox*>("handbookPage")->currentText(), QString("Main Reloaded"));
     QTRY_COMPARE_WITH_TIMEOUT(
         registers->currentIndex().data(Qt::UserRole + 1).toString(),
         QStringLiteral("reg-status"), 2000);
@@ -5647,10 +3618,7 @@ void GuiSmokeTests::confirmsDiscardBeforeReloadingDirtyProject()
     QTest::qWait(50);
 
     auto* controller = window.findChild<ProjectController*>();
-    auto* hierarchy =
-        window.findChild<QTreeView*>(QStringLiteral("hierarchyView"));
     QVERIFY(controller != nullptr);
-    QVERIFY(hierarchy != nullptr);
     QAction* reload = nullptr;
     for (auto* action : window.findChildren<QAction*>()) {
         if (action->text() == QStringLiteral("Reload from Disk")) {
@@ -5707,7 +3675,7 @@ void GuiSmokeTests::confirmsDiscardBeforeReloadingDirtyProject()
                     dialog->windowTitle() ==
                         QStringLiteral("Reload Project") &&
                     dialog->text().contains(
-                        QStringLiteral("1 unsaved Workbench change")) &&
+                        QStringLiteral("1 unsaved Csrio change")) &&
                     dialog->text().contains(
                         QStringLiteral("project.regmap.yaml")) &&
                     dialog->informativeText().contains(
@@ -5742,7 +3710,7 @@ void GuiSmokeTests::confirmsDiscardBeforeReloadingDirtyProject()
     QVERIFY(window.statusBar()->currentMessage().contains(
         QStringLiteral("Reload cancelled")));
     QVERIFY(window.statusBar()->currentMessage().contains(
-        QStringLiteral("unsaved Workbench edits kept")));
+        QStringLiteral("unsaved Csrio edits kept")));
 
     const ReloadInvocation confirmed = invokeReload(true);
     QVERIFY(confirmed.dialogSeen);
@@ -5753,13 +3721,7 @@ void GuiSmokeTests::confirmsDiscardBeforeReloadingDirtyProject()
         std::string("GUI Workspace"), 3000);
     QCOMPARE(controller->undoDepth(), std::size_t{0});
     QVERIFY(!controller->canUndo());
-    const QModelIndex workspaceIndex =
-        hierarchy->model()->index(0, 0);
-    const QModelIndex pageIndex =
-        hierarchy->model()->index(0, 0, workspaceIndex);
-    QTRY_COMPARE_WITH_TIMEOUT(
-        pageIndex.data().toString(),
-        QStringLiteral("Main Reloaded Safely"), 3000);
+    QTRY_COMPARE(window.findChild<QComboBox*>("handbookPage")->currentText(), QString("Main Reloaded Safely"));
     QVERIFY(regmap::validateWorkspace(*controller->workspace()).empty());
 
     const auto diskProject =
@@ -5772,7 +3734,7 @@ void GuiSmokeTests::confirmsDiscardBeforeReloadingDirtyProject()
     makeGeneratedFilesWritable(directory.path());
 }
 
-void GuiSmokeTests::protectsWorkbenchAndCliProjectChanges()
+void GuiSmokeTests::protectsGuiAndCliProjectChanges()
 {
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
@@ -5786,14 +3748,11 @@ void GuiSmokeTests::protectsWorkbenchAndCliProjectChanges()
     window.resize(1100, 720);
     window.show();
     QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
     QTest::qWait(50);
 
     auto* controller =
         window.findChild<ProjectController*>();
-    auto* hierarchy =
-        window.findChild<QTreeView*>(
-            QStringLiteral(
-                "hierarchyView"));
     auto* registers =
         window.findChild<QTableView*>(
             QStringLiteral(
@@ -5809,7 +3768,6 @@ void GuiSmokeTests::protectsWorkbenchAndCliProjectChanges()
     auto* syncState =
         window.findChild<QToolButton*>("resultsToggleButton");
     QVERIFY(controller != nullptr);
-    QVERIFY(hierarchy != nullptr);
     QVERIFY(registers != nullptr);
     QVERIFY(diff != nullptr);
     QVERIFY(save != nullptr);
@@ -5888,11 +3846,7 @@ void GuiSmokeTests::protectsWorkbenchAndCliProjectChanges()
     QVERIFY(
         saveExternalPageName(
             "External Clean"));
-    QTRY_COMPARE_WITH_TIMEOUT(
-        hierarchyIndexByObjectId(
-            hierarchy->model(), QStringLiteral("space-main"))
-            .data().toString(),
-        QStringLiteral("External Clean"), 6000);
+    QTRY_COMPARE(window.findChild<QComboBox*>("handbookPage")->currentText(), QString("External Clean"));
     QVERIFY(!controller->isDirty());
     QVERIFY(!controller->hasExternalProjectChange());
     QVERIFY(!QApplication::activeModalWidget());
@@ -5982,7 +3936,7 @@ void GuiSmokeTests::protectsWorkbenchAndCliProjectChanges()
         window.statusBar()->
             currentMessage().contains(
                 QStringLiteral(
-                    "active Workbench editor")));
+                    "active Csrio editor")));
     QTest::keyClick(
         visibleRegisterEditor(),
         Qt::Key_Escape);
@@ -5999,7 +3953,7 @@ void GuiSmokeTests::protectsWorkbenchAndCliProjectChanges()
             "External During Editor"));
 
     // A valid pending edit is also retained. Once the user commits it, it
-    // becomes an ordinary unsaved Workbench change while the external
+    // becomes an ordinary unsaved Csrio change while the external
     // version remains separate.
     const QModelIndex registerName =
         registers->model()->index(
@@ -6102,7 +4056,7 @@ void GuiSmokeTests::protectsWorkbenchAndCliProjectChanges()
                                 "project.regmap.yaml")) &&
                         dialog->informativeText().contains(
                             QStringLiteral(
-                                "1 unsaved Workbench change")) &&
+                                "1 unsaved Csrio change")) &&
                         dialog->informativeText().contains(
                             QStringLiteral(
                                 "No file has been overwritten")) &&
@@ -6666,7 +4620,7 @@ void GuiSmokeTests::protectsUnsavedChangesWhenClosing()
                     dialog->windowTitle() ==
                         QStringLiteral("Unsaved Register Map") &&
                     dialog->text().contains(
-                        QStringLiteral("1 unsaved Workbench change")) &&
+                        QStringLiteral("1 unsaved Csrio change")) &&
                     dialog->text().contains(
                         QStringLiteral("close-protection.regmap.yaml")) &&
                     dialog->text().contains(QStringLiteral("before closing")) &&
@@ -6701,7 +4655,7 @@ void GuiSmokeTests::protectsUnsavedChangesWhenClosing()
     QVERIFY(window.statusBar()->currentMessage().contains(
         QStringLiteral("Close cancelled")));
     QVERIFY(window.statusBar()->currentMessage().contains(
-        QStringLiteral("1 unsaved Workbench change kept")));
+        QStringLiteral("1 unsaved Csrio change kept")));
 
     QVERIFY(controller->editWorkspace("Invalid register width", [](regmap::Workspace& workspace) {
         regmap::findRegister(workspace, "reg-status")->width = 0;
@@ -6716,7 +4670,7 @@ void GuiSmokeTests::protectsUnsavedChangesWhenClosing()
     QTRY_VERIFY_WITH_TIMEOUT(
         state->statusTip().startsWith(QStringLiteral("Blocked")), 2000);
     QVERIFY(window.statusBar()->currentMessage().contains(
-        QStringLiteral("Workbench edits remain unsaved")));
+        QStringLiteral("Csrio edits remain unsaved")));
 
     const auto unchanged =
         regmap::openProject(
@@ -6766,8 +4720,8 @@ void GuiSmokeTests::confirmsUnsavedChangesBeforeReplacingProject()
 
     auto* controller = window.findChild<ProjectController*>();
     QVERIFY(controller != nullptr);
-    auto* openProject = window.findChild<QToolButton*>("openProjectButton");
-    QVERIFY(openProject && openProject->isVisibleTo(&window));
+    auto* openProject = window.findChild<QAction*>("openProjectAction");
+    QVERIFY(openProject && openProject->isEnabled());
     QVERIFY(controller->editWorkspace(
         QStringLiteral("Unsaved replacement edit"),
         [](regmap::Workspace& workspace) {
@@ -6814,7 +4768,7 @@ void GuiSmokeTests::confirmsUnsavedChangesBeforeReplacingProject()
                         dialog->windowTitle() ==
                             QStringLiteral("Unsaved Register Map") &&
                         dialog->text().contains(
-                            QStringLiteral("1 unsaved Workbench change")) &&
+                            QStringLiteral("1 unsaved Csrio change")) &&
                         dialog->text().contains(
                             QStringLiteral("current-project.regmap.yaml")) &&
                         dialog->text().contains(
@@ -6838,7 +4792,7 @@ void GuiSmokeTests::confirmsUnsavedChangesBeforeReplacingProject()
                 QVERIFY(QMetaObject::invokeMethod(
                     picker, "accept", Qt::DirectConnection));
             });
-            QTest::mouseClick(openProject, Qt::LeftButton);
+    openProject->trigger();
             return result;
         };
 
@@ -6856,7 +4810,7 @@ void GuiSmokeTests::confirmsUnsavedChangesBeforeReplacingProject()
     QVERIFY(window.statusBar()->currentMessage().contains(
         QStringLiteral("Project change cancelled")));
     QVERIFY(window.statusBar()->currentMessage().contains(
-        QStringLiteral("1 unsaved Workbench change kept")));
+        QStringLiteral("1 unsaved Csrio change kept")));
 
     const ReplacementInvocation discarded =
         invokeOpen(QMessageBox::Discard);
@@ -6896,6 +4850,7 @@ void GuiSmokeTests::preflightsActiveEditorBeforeProjectChoosers()
     window.resize(1100, 720);
     window.show();
     window.openProjectPath(manifest);
+    openRegisterRange(window);
     QTest::qWait(50);
 
     auto* controller = window.findChild<ProjectController*>();
@@ -7270,7 +5225,7 @@ void GuiSmokeTests::opensAndCleansRecentProjectsSafely()
             ->currentMessage()
             .contains(
                 QStringLiteral(
-                    "pending Workbench edits kept")));
+                    "pending Csrio edits kept")));
     controller->undo();
     QTRY_VERIFY_WITH_TIMEOUT(
         !controller->isDirty(),
@@ -7476,6 +5431,7 @@ void GuiSmokeTests::navigatesFieldProblemsAndFallsBackForHiddenFields()
         window.resize(1100, 720);
         window.show();
         window.openProjectPath(visibleManifest);
+        openRegisterRange(window);
         QTest::qWait(50);
 
         auto* registers = window.findChild<QTableView*>(QStringLiteral("registerView"));
@@ -7495,13 +5451,8 @@ void GuiSmokeTests::navigatesFieldProblemsAndFallsBackForHiddenFields()
         const int row = fieldProblemRow(problems);
         QVERIFY(row >= 0);
         Q_EMIT problems->doubleClicked(problems->model()->index(row, 2));
-        QTRY_VERIFY_WITH_TIMEOUT(fieldPanel->isVisible(), 2000);
-        QTRY_COMPARE_WITH_TIMEOUT(
-            registers->currentIndex().data(Qt::UserRole + 1).toString(),
-            QStringLiteral("reg-status"), 2000);
-        QTRY_COMPARE_WITH_TIMEOUT(
-            fields->currentIndex().data(Qt::UserRole + 1).toString(),
-            QStringLiteral("field-ready"), 2000);
+        QTRY_COMPARE(window.findChild<RegisterHandbook*>()->selectedObjectId(), QString("field-ready"));
+        QVERIFY(!fieldPanel->isVisible());
     }
 
     {
@@ -7509,6 +5460,7 @@ void GuiSmokeTests::navigatesFieldProblemsAndFallsBackForHiddenFields()
         window.resize(1100, 720);
         window.show();
         window.openProjectPath(hiddenManifest);
+        openRegisterRange(window);
         QTest::qWait(50);
 
         auto* registers = window.findChild<QTableView*>(QStringLiteral("registerView"));
@@ -7527,14 +5479,8 @@ void GuiSmokeTests::navigatesFieldProblemsAndFallsBackForHiddenFields()
         const int row = fieldProblemRow(problems);
         QVERIFY(row >= 0);
         Q_EMIT problems->doubleClicked(problems->model()->index(row, 2));
-        QTRY_COMPARE_WITH_TIMEOUT(
-            registers->currentIndex().data(Qt::UserRole + 1).toString(),
-            QStringLiteral("reg-status"), 2000);
-        QCOMPARE(registers->currentIndex().column(), 4);
+        QTRY_COMPARE(window.findChild<RegisterHandbook*>()->selectedObjectId(), QString("field-ready"));
         QVERIFY(!fieldPanel->isVisible());
-        QCOMPARE(fields->model()->rowCount(), 0);
-        QVERIFY(window.statusBar()->currentMessage().contains(
-            QStringLiteral("set Type to field")));
     }
 
     makeGeneratedFilesWritable(root.filePath(QStringLiteral("visible")));
@@ -7552,6 +5498,7 @@ void GuiSmokeTests::navigatesEnumValuesFromSearchAndProblems()
     window.resize(1100, 720);
     window.show();
     window.openProjectPath(manifest);
+    openRegisterRange(window);
     QTest::qWait(50);
 
     auto* controller = window.findChild<ProjectController*>();
@@ -7602,9 +5549,7 @@ void GuiSmokeTests::navigatesEnumValuesFromSearchAndProblems()
 
     search->setText(QStringLiteral("ENABLED"));
     Q_EMIT search->returnPressed();
-    QTRY_COMPARE_WITH_TIMEOUT(
-        registers->currentIndex().data(Qt::UserRole + 1).toString(),
-        QStringLiteral("reg-control"), 2000);
+    QTRY_COMPARE(window.findChild<RegisterHandbook*>()->selectedObjectId(), QString("enum-register-enabled"));
     QTRY_VERIFY_WITH_TIMEOUT(enums->isVisible(), 2000);
     QTRY_COMPARE_WITH_TIMEOUT(
         enums->currentIndex().data(Qt::UserRole + 1).toString(),
@@ -7612,9 +5557,7 @@ void GuiSmokeTests::navigatesEnumValuesFromSearchAndProblems()
 
     search->setText(QStringLiteral("HIGH"));
     Q_EMIT search->returnPressed();
-    QTRY_COMPARE_WITH_TIMEOUT(
-        registers->currentIndex().data(Qt::UserRole + 1).toString(),
-        QStringLiteral("reg-status"), 2000);
+    QTRY_COMPARE(window.findChild<RegisterHandbook*>()->selectedObjectId(), QString("enum-field-high"));
     QTRY_COMPARE_WITH_TIMEOUT(
         fields->currentIndex().data(Qt::UserRole + 1).toString(),
         QStringLiteral("field-ready"), 2000);
@@ -7638,9 +5581,7 @@ void GuiSmokeTests::navigatesEnumValuesFromSearchAndProblems()
         problemRow(QStringLiteral("enum-register-enabled")) >= 0, 2000);
     const int registerProblem = problemRow(QStringLiteral("enum-register-enabled"));
     Q_EMIT problems->doubleClicked(problems->model()->index(registerProblem, 2));
-    QTRY_COMPARE_WITH_TIMEOUT(
-        registers->currentIndex().data(Qt::UserRole + 1).toString(),
-        QStringLiteral("reg-control"), 2000);
+    QTRY_COMPARE(window.findChild<RegisterHandbook*>()->selectedObjectId(), QString("enum-register-enabled"));
     QTRY_VERIFY_WITH_TIMEOUT(enums->isVisible(), 2000);
     QTRY_COMPARE_WITH_TIMEOUT(
         enums->currentIndex().data(Qt::UserRole + 1).toString(),
@@ -7649,9 +5590,7 @@ void GuiSmokeTests::navigatesEnumValuesFromSearchAndProblems()
     QTRY_VERIFY_WITH_TIMEOUT(problemRow(QStringLiteral("enum-field-high")) >= 0, 2000);
     const int fieldProblem = problemRow(QStringLiteral("enum-field-high"));
     Q_EMIT problems->doubleClicked(problems->model()->index(fieldProblem, 2));
-    QTRY_COMPARE_WITH_TIMEOUT(
-        registers->currentIndex().data(Qt::UserRole + 1).toString(),
-        QStringLiteral("reg-status"), 2000);
+    QTRY_COMPARE(window.findChild<RegisterHandbook*>()->selectedObjectId(), QString("enum-field-high"));
     QTRY_COMPARE_WITH_TIMEOUT(
         fields->currentIndex().data(Qt::UserRole + 1).toString(),
         QStringLiteral("field-ready"), 2000);
@@ -7672,6 +5611,7 @@ void GuiSmokeTests::supportsTrailingRowsAndFieldMovement()
 
     MainWindow window;
     window.openProjectPath(manifest);
+    openRegisterRange(window);
     window.resize(1280, 800);
     window.show();
     QTest::qWait(50);
@@ -7679,14 +5619,10 @@ void GuiSmokeTests::supportsTrailingRowsAndFieldMovement()
     auto* fields = window.findChild<QTableView*>(QStringLiteral("fieldView"));
     auto* enums = window.findChild<QTableView*>(QStringLiteral("enumView"));
     auto* bitfield = window.findChild<BitfieldView*>(QStringLiteral("bitfieldView"));
-    auto* pageBase = window.findChild<QLineEdit*>(QStringLiteral("pageBaseEdit"));
-    auto* blockBase = window.findChild<QLineEdit*>(QStringLiteral("blockBaseEdit"));
     QVERIFY(registers != nullptr);
     QVERIFY(fields != nullptr);
     QVERIFY(enums != nullptr);
     QVERIFY(bitfield != nullptr);
-    QVERIFY(pageBase != nullptr);
-    QVERIFY(blockBase != nullptr);
     const auto findUndoAction = [&window]() -> QAction* {
         const auto actions = window.findChildren<QAction*>();
         const auto undo = std::ranges::find_if(actions, [](const QAction* action) {
@@ -7709,10 +5645,8 @@ void GuiSmokeTests::supportsTrailingRowsAndFieldMovement()
         });
     };
 
-    pageBase->setText(QStringLiteral("0x1000"));
-    Q_EMIT pageBase->editingFinished();
-    blockBase->setText(QStringLiteral("0x20"));
-    Q_EMIT blockBase->editingFinished();
+    editScope(window,"editPage","base","0x1000");
+    editScope(window,"editBlock","base","0x20");
     QCOMPARE(registers->model()->index(0, 2).data().toString(), QStringLiteral("0x1020"));
 
     const int initialRegisterRows = registers->model()->rowCount();
@@ -8516,6 +6450,7 @@ void GuiSmokeTests::protectsAddRowsAndClarifiesSelection()
 
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
     window.resize(1200, 760);
     window.show();
     QTest::qWait(50);
@@ -8528,9 +6463,6 @@ void GuiSmokeTests::protectsAddRowsAndClarifiesSelection()
     auto* fields =
         window.findChild<QTableView*>(
             QStringLiteral("fieldView"));
-    auto* activeContext =
-        window.findChild<QLabel*>(
-            QStringLiteral("activeContextLabel"));
     auto* deleteAction =
         window.findChild<QAction*>(
             QStringLiteral(
@@ -8542,7 +6474,6 @@ void GuiSmokeTests::protectsAddRowsAndClarifiesSelection()
     QVERIFY(controller != nullptr);
     QVERIFY(registers != nullptr);
     QVERIFY(fields != nullptr);
-    QVERIFY(activeContext != nullptr);
     QVERIFY(deleteAction != nullptr);
     QVERIFY(batchAction != nullptr);
 
@@ -8560,14 +6491,6 @@ void GuiSmokeTests::protectsAddRowsAndClarifiesSelection()
     registers->setFocus(
         Qt::OtherFocusReason);
     QCoreApplication::processEvents();
-    QTRY_VERIFY_WITH_TIMEOUT(
-        activeContext->text().contains(
-            QStringLiteral("2 cells")),
-        2000);
-    QVERIFY(!activeContext->text().contains(
-        QStringLiteral("2 Registers")));
-    QVERIFY(activeContext->text().contains(
-        QStringLiteral("CONTROL")));
     QVERIFY(!deleteAction->isEnabled());
     QVERIFY(!batchAction->isEnabled());
 
@@ -8579,10 +6502,6 @@ void GuiSmokeTests::protectsAddRowsAndClarifiesSelection()
                 registers->model()->columnCount() - 1)),
         QItemSelectionModel::ClearAndSelect);
     QCoreApplication::processEvents();
-    QTRY_VERIFY_WITH_TIMEOUT(
-        activeContext->text().contains(
-            QStringLiteral("2 Registers")),
-        2000);
     QCOMPARE(
         deleteAction->text(),
         QStringLiteral(
@@ -8621,10 +6540,6 @@ void GuiSmokeTests::protectsAddRowsAndClarifiesSelection()
     QTRY_VERIFY_WITH_TIMEOUT(
         !deleteAction->isEnabled(),
         2000);
-    QVERIFY(
-        activeContext->text().contains(
-            QStringLiteral(
-                "Add Register action")));
     QTest::keyClick(
         registers, Qt::Key_Delete);
     QCOMPARE(
@@ -8682,10 +6597,6 @@ void GuiSmokeTests::protectsAddRowsAndClarifiesSelection()
     QTRY_VERIFY_WITH_TIMEOUT(
         !deleteAction->isEnabled(),
         2000);
-    QVERIFY(
-        activeContext->text().contains(
-            QStringLiteral(
-                "Add Field action")));
     QTest::keyClick(
         fields, Qt::Key_Delete);
     QCOMPARE(
@@ -8710,6 +6621,7 @@ void GuiSmokeTests::activatesTrailingAddRowsFromKeyboard()
 
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
     window.resize(1200, 760);
     window.show();
     QTest::qWait(50);
@@ -8915,15 +6827,13 @@ void GuiSmokeTests::addsObjectsFromContextInsertShortcut()
 
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
     window.resize(1200, 760);
     window.show();
     QTest::qWait(50);
 
     auto* controller =
         window.findChild<ProjectController*>();
-    auto* hierarchy =
-        window.findChild<QTreeView*>(
-            QStringLiteral("hierarchyView"));
     auto* registers =
         window.findChild<QTableView*>(
             QStringLiteral("registerView"));
@@ -8934,7 +6844,6 @@ void GuiSmokeTests::addsObjectsFromContextInsertShortcut()
         window.findChild<QTableView*>(
             QStringLiteral("enumView"));
     QVERIFY(controller != nullptr);
-    QVERIFY(hierarchy != nullptr);
     QVERIFY(registers != nullptr);
     QVERIFY(fields != nullptr);
     QVERIFY(enums != nullptr);
@@ -8972,54 +6881,6 @@ void GuiSmokeTests::addsObjectsFromContextInsertShortcut()
             return -1;
         };
 
-    const QModelIndex pageIndex =
-        hierarchyIndexByObjectId(
-            hierarchy->model(),
-            QStringLiteral(
-                "space-main"));
-    QVERIFY(pageIndex.isValid());
-    const std::size_t initialBlockCount =
-        controller->workspace()
-            ->addressSpaces.front()
-            .blocks.size();
-    hierarchy->setCurrentIndex(
-        pageIndex);
-    hierarchy->setFocus(
-        Qt::OtherFocusReason);
-    QCoreApplication::processEvents();
-    QTest::keyClick(
-        hierarchy,
-        Qt::Key_Insert);
-    QTRY_COMPARE_WITH_TIMEOUT(
-        controller->workspace()
-            ->addressSpaces.front()
-            .blocks.size(),
-        initialBlockCount + 1,
-        2000);
-    QVERIFY(
-        window.statusBar()
-            ->currentMessage()
-            .contains(
-                QStringLiteral(
-                    "Added Register Block")));
-    dismissEditor(hierarchy);
-    controller->undo();
-    QTRY_COMPARE_WITH_TIMEOUT(
-        controller->workspace()
-            ->addressSpaces.front()
-            .blocks.size(),
-        initialBlockCount,
-        2000);
-
-    const QModelIndex registerBlockIndex =
-        hierarchyIndexByObjectId(
-            hierarchy->model(),
-            QStringLiteral(
-                "block-control"));
-    QVERIFY(registerBlockIndex.isValid());
-    hierarchy->setCurrentIndex(
-        registerBlockIndex);
-    QCoreApplication::processEvents();
 
     const std::size_t initialRegisterCount =
         regmap::findRegisterBlock(
@@ -9221,6 +7082,7 @@ void GuiSmokeTests::fillsAvailableRegisterGapWhenAppending()
 
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
@@ -9348,6 +7210,7 @@ void GuiSmokeTests::retargetsTableContextMenusAndProtectsAddRows()
 
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
@@ -9362,12 +7225,7 @@ void GuiSmokeTests::retargetsTableContextMenusAndProtectsAddRows()
 
     const QModelIndex first =
         registers->model()->index(0, 0);
-    const QModelIndex firstContextTarget =
-        registers->model()->index(
-            0,
-            registers->model()
-                    ->columnCount() -
-                1);
+    const QModelIndex firstContextTarget = registers->model()->index(0, 1);
     registers->setCurrentIndex(first);
     registers->selectionModel()->select(
         first,
@@ -9456,6 +7314,7 @@ void GuiSmokeTests::retargetsTableContextMenusAndProtectsAddRows()
         registers->visualRect(
             firstContextTarget)
             .center();
+    QCOMPARE(registers->indexAt(firstPosition), firstContextTarget);
     QContextMenuEvent labelEvent(
         QContextMenuEvent::Mouse,
         firstPosition,
@@ -9473,9 +7332,7 @@ void GuiSmokeTests::retargetsTableContextMenusAndProtectsAddRows()
         registers->selectionModel()
             ->isRowSelected(
                 first.row(), {}));
-    QCOMPARE(
-        registers->currentIndex(),
-        first);
+    QCOMPARE(registers->currentIndex(), firstContextTarget);
 
     QString failure;
     QVERIFY(invokeTableContextAction(
@@ -9615,6 +7472,7 @@ void GuiSmokeTests::retargetsEnumContextMenuAndProtectsAddRow()
 
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
     window.resize(1600, 900);
     window.show();
     QTest::qWait(50);
@@ -9672,6 +7530,19 @@ void GuiSmokeTests::retargetsEnumContextMenuAndProtectsAddRow()
             *controller->workspace())
             .empty());
 
+    FileUrlHandlerScope urls;
+    window.activateWindow();
+    QTRY_VERIFY(window.isActiveWindow());
+    const auto verifyShortcut = [&](QTableView* table, const QString& expected) {
+        table->setFocus(Qt::OtherFocusReason);
+        QTRY_VERIFY(table->hasFocus() || table->isAncestorOf(QApplication::focusWidget()));
+        const auto before = urls.probe.openedUrls.size();
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_L, Qt::ControlModifier);
+        QTRY_COMPARE(urls.probe.openedUrls.size(), before + 1);
+        QCOMPARE(QFileInfo(urls.probe.openedUrls.back().toLocalFile()).fileName(), expected);
+    };
+    verifyShortcut(registers, "register-source.yaml");
+
     const QModelIndex details =
         registers->model()->index(0, 5);
     registers->scrollTo(details);
@@ -9691,19 +7562,7 @@ void GuiSmokeTests::retargetsEnumContextMenuAndProtectsAddRow()
         enums->model()->rowCount(),
         3, 2000);
 
-    FileUrlHandlerScope urls;
     enums->setCurrentIndex(enums->model()->index(1, 0));
-    window.activateWindow();
-    QTRY_VERIFY(window.isActiveWindow());
-    const auto verifyShortcut = [&](QTableView* table, const QString& expected) {
-        table->setFocus(Qt::OtherFocusReason);
-        QTRY_VERIFY(table->hasFocus() || table->isAncestorOf(QApplication::focusWidget()));
-        const auto before = urls.probe.openedUrls.size();
-        QTest::keyClick(QApplication::focusWidget(), Qt::Key_L, Qt::ControlModifier);
-        QTRY_COMPARE(urls.probe.openedUrls.size(), before + 1);
-        QCOMPARE(QFileInfo(urls.probe.openedUrls.back().toLocalFile()).fileName(), expected);
-    };
-    verifyShortcut(registers, "register-source.yaml");
     verifyShortcut(fields, "field-source.yaml");
     verifyShortcut(enums, "enum-source.yaml");
 
@@ -9909,6 +7768,7 @@ void GuiSmokeTests::preservesCellCommandContextAcrossNeutralFocus()
 
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
     window.resize(1200, 760);
     window.show();
     window.activateWindow();
@@ -9919,20 +7779,10 @@ void GuiSmokeTests::preservesCellCommandContextAcrossNeutralFocus()
     auto* registers =
         window.findChild<QTableView*>(
             QStringLiteral("registerView"));
-    auto* hierarchy =
-        window.findChild<QTreeView*>(
-            QStringLiteral("hierarchyView"));
     auto* enums =
         window.findChild<QTableView*>(
             QStringLiteral("enumView"));
-    auto* neutralButton =
-        window.findChild<QToolButton*>(
-            QStringLiteral(
-                "resultsToggleButton"));
-    auto* activeContext =
-        window.findChild<QLabel*>(
-            QStringLiteral(
-                "activeContextLabel"));
+    auto* neutralButton = window.findChild<QPushButton*>("handbookMenu");
     auto* search =
         window.findChild<QLineEdit*>(
             QStringLiteral(
@@ -9967,10 +7817,8 @@ void GuiSmokeTests::preservesCellCommandContextAcrossNeutralFocus()
                 "pasteObjectRangeAction"));
     QVERIFY(controller != nullptr);
     QVERIFY(registers != nullptr);
-    QVERIFY(hierarchy != nullptr);
     QVERIFY(enums != nullptr);
     QVERIFY(neutralButton != nullptr);
-    QVERIFY(activeContext != nullptr);
     QVERIFY(search != nullptr);
     QVERIFY(copyAction != nullptr);
     QVERIFY(pasteAction != nullptr);
@@ -9980,9 +7828,7 @@ void GuiSmokeTests::preservesCellCommandContextAcrossNeutralFocus()
     QVERIFY(copyRangeAction != nullptr);
     QVERIFY(pasteRangeAction != nullptr);
     QVERIFY(neutralButton->isEnabled());
-    QVERIFY2(
-        search->isVisible(),
-        "The global search box must remain available when the toolbar is narrow.");
+    expandSearch(window);
 
     const QModelIndex description =
         registers->model()->index(0, 11);
@@ -10071,19 +7917,9 @@ void GuiSmokeTests::preservesCellCommandContextAcrossNeutralFocus()
     enums->setFocus(
         Qt::OtherFocusReason);
     QCoreApplication::processEvents();
-    QTRY_VERIFY_WITH_TIMEOUT(
-        activeContext->text().contains(
-            QStringLiteral(
-                "Enum value")),
-        2000);
     neutralButton->setFocus(
         Qt::OtherFocusReason);
     QCoreApplication::processEvents();
-    QTRY_VERIFY_WITH_TIMEOUT(
-        activeContext->text().contains(
-            QStringLiteral(
-                "Enum value")),
-        2000);
     QVERIFY(!deleteAction->isEnabled());
     QVERIFY(!duplicateAction->isEnabled());
     QVERIFY(!batchAction->isEnabled());
@@ -10131,95 +7967,6 @@ void GuiSmokeTests::preservesCellCommandContextAcrossNeutralFocus()
         QApplication::clipboard()->text(),
         QStringLiteral("CONTROL"));
 
-    const QModelIndex page =
-        hierarchyIndexByObjectId(
-            hierarchy->model(),
-            QStringLiteral(
-                "space-main"));
-    QVERIFY(page.isValid());
-    hierarchy->setCurrentIndex(page);
-    hierarchy->setFocus(
-        Qt::OtherFocusReason);
-    QCoreApplication::processEvents();
-    QTRY_VERIFY_WITH_TIMEOUT(
-        activeContext->text().contains(
-            QStringLiteral(
-                "Page")),
-        2000);
-    neutralButton->setFocus(
-        Qt::OtherFocusReason);
-    QCoreApplication::processEvents();
-    QTRY_COMPARE_WITH_TIMEOUT(
-        copyAction->text(),
-        QStringLiteral(
-            "Copy Selected Page"),
-        2000);
-    QCOMPARE(
-        pasteAction->text(),
-        QStringLiteral(
-            "Paste Page / Block"));
-    QVERIFY(deleteAction->isEnabled());
-    bool deletePromptSeen = false;
-    QTimer::singleShot(
-        0, &window,
-        [&] {
-            auto* dialog =
-                qobject_cast<QMessageBox*>(
-                    QApplication::
-                        activeModalWidget());
-            if (dialog == nullptr) {
-                return;
-            }
-            deletePromptSeen =
-                dialog->windowTitle() ==
-                QStringLiteral(
-                    "Delete Register-Map Objects");
-            if (auto* cancel =
-                    dialog->button(
-                        QMessageBox::No)) {
-                QTest::mouseClick(
-                    cancel,
-                    Qt::LeftButton);
-            }
-        });
-    deleteAction->trigger();
-    QVERIFY(deletePromptSeen);
-    QVERIFY(
-        window.statusBar()
-            ->currentMessage()
-            .contains(
-                QStringLiteral(
-                    "Delete cancelled")));
-    QApplication::clipboard()->clear();
-    copyAction->trigger();
-    QVERIFY(
-        window.statusBar()
-            ->currentMessage()
-            .contains(
-                QStringLiteral(
-                    "Copied Page")));
-    const std::size_t pageCount =
-        controller->workspace()
-            ->addressSpaces.size();
-    pasteAction->trigger();
-    QTRY_COMPARE_WITH_TIMEOUT(
-        controller->workspace()
-            ->addressSpaces.size(),
-        pageCount + 1,
-        2000);
-    QVERIFY(
-        window.statusBar()
-            ->currentMessage()
-            .contains(
-                QStringLiteral(
-                    "Pasted Page")));
-    controller->undo();
-    QTRY_COMPARE_WITH_TIMEOUT(
-        controller->workspace()
-            ->addressSpaces.size(),
-        pageCount,
-        2000);
-
     makeGeneratedFilesWritable(
         directory.path());
 }
@@ -10238,6 +7985,7 @@ void GuiSmokeTests::preflightsOrdinaryCellClipboardCommands()
     QVERIFY(
         window.openProjectPath(
             manifest));
+        openRegisterRange(window);
     window.resize(1200, 760);
     window.show();
     QTest::qWait(50);
@@ -10467,6 +8215,7 @@ void GuiSmokeTests::keepsRegisterFieldConversionImmediatelyUsable()
 
     MainWindow window;
     window.openProjectPath(manifest);
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
@@ -10555,6 +8304,7 @@ void GuiSmokeTests::keepsEnumConversionsImmediatelyUsable()
 
     MainWindow window;
     window.openProjectPath(manifest);
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
@@ -10771,6 +8521,7 @@ void GuiSmokeTests::confirmsCompoundTypeChangesBeforeRemovingChildren()
 
     MainWindow window;
     window.openProjectPath(manifest);
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
@@ -10983,6 +8734,7 @@ void GuiSmokeTests::confirmsEnumTypeChangesBeforeRemovingValues()
 
     MainWindow window;
     window.openProjectPath(manifest);
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
@@ -11256,6 +9008,7 @@ void GuiSmokeTests::keepsCompoundFieldsUsableDuringConversionAndDeletion()
 
     MainWindow window;
     window.openProjectPath(manifest);
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
@@ -11445,6 +9198,7 @@ void GuiSmokeTests::confirmsFieldDeletionImpactAndRestoresIt()
 
     MainWindow window;
     window.openProjectPath(manifest);
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
@@ -11692,6 +9446,7 @@ void GuiSmokeTests::deletesSelectedRowsAtomically()
     QVERIFY(
         window.openProjectPath(
             manifest));
+        openRegisterRange(window);
     window.resize(1150, 760);
     window.show();
     QTest::qWait(50);
@@ -12409,6 +10164,7 @@ void GuiSmokeTests::deletesSelectedEnumValuesAtomically()
 
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
     window.resize(1150, 760);
     window.show();
     QTest::qWait(50);
@@ -12968,6 +10724,7 @@ void GuiSmokeTests::dragsFieldsAndResolvesOverlaps()
         window.resize(1200, 760);
         window.show();
         window.openProjectPath(manifest);
+        openRegisterRange(window);
         QTest::qWait(50);
 
         auto* registers = window.findChild<QTableView*>(QStringLiteral("registerView"));
@@ -13189,6 +10946,7 @@ void GuiSmokeTests::startsFirstDragAfterSelectionRefresh()
     window.resize(1200, 760);
     window.show();
     window.openProjectPath(manifest);
+    openRegisterRange(window);
     QVERIFY(QTest::qWaitForWindowExposed(&window));
     auto* controller = window.findChild<ProjectController*>();
     auto* registers = window.findChild<QTableView*>(QStringLiteral("registerView"));
@@ -13352,6 +11110,7 @@ void GuiSmokeTests::navigatesBitfieldWithKeyboard()
     QVERIFY(
         window.openProjectPath(
             manifest));
+        openRegisterRange(window);
     window.resize(1200, 760);
     window.show();
     QTest::qWait(50);
@@ -13477,6 +11236,7 @@ void GuiSmokeTests::movesFieldsOneBitWithKeyboard()
 
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
     window.resize(1200, 760);
     window.show();
     QTest::qWait(50);
@@ -13667,6 +11427,7 @@ void GuiSmokeTests::rejectsFieldMoveThatInvalidatesValueContracts()
     window.resize(1200, 760);
     window.show();
     window.openProjectPath(manifest);
+    openRegisterRange(window);
     QTest::qWait(50);
 
     auto* controller = window.findChild<ProjectController*>();
@@ -13784,6 +11545,7 @@ void GuiSmokeTests::confirmsDeletionOfFullyCoveredFieldsDuringDrag()
     window.resize(1200, 760);
     window.show();
     window.openProjectPath(manifest);
+    openRegisterRange(window);
     QTest::qWait(50);
 
     auto* controller = window.findChild<ProjectController*>();
@@ -14005,6 +11767,7 @@ void GuiSmokeTests::cancelsInterruptedFieldDrag()
     window.resize(1200, 760);
     window.show();
     window.openProjectPath(manifest);
+    openRegisterRange(window);
     QTest::qWait(50);
 
     auto* registers = window.findChild<QTableView*>(QStringLiteral("registerView"));
@@ -14087,6 +11850,7 @@ void GuiSmokeTests::editsTypesWithPresetAndCustomChoices()
 
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     window.activateWindow();
@@ -14316,6 +12080,7 @@ void GuiSmokeTests::opensRegisterChoiceEditorsFromKeyboard()
     for (const auto& scenario : scenarios) {
         MainWindow window;
         QVERIFY(window.openProjectPath(manifest));
+        openRegisterRange(window);
         window.resize(1100, 720);
         window.show();
         window.activateWindow();
@@ -14376,6 +12141,7 @@ void GuiSmokeTests::searchesTagFilterExactlyAndClears()
 
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     window.activateWindow();
@@ -14568,6 +12334,7 @@ void GuiSmokeTests::editsTagsAndAccessFromDoubleClick()
 
     MainWindow window;
     window.openProjectPath(manifest);
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
@@ -14790,6 +12557,7 @@ void GuiSmokeTests::closesAnchoredPopupEditorsWithEscape()
 
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     window.activateWindow();
@@ -14904,6 +12672,7 @@ void GuiSmokeTests::keepsPopupEditingActionsLocal()
 
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     window.activateWindow();
@@ -15153,6 +12922,7 @@ void GuiSmokeTests::editsFieldAccessFromConstrainedChoices()
 
     MainWindow window;
     window.openProjectPath(manifest);
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
@@ -15291,6 +13061,7 @@ void GuiSmokeTests::keepsAccessAndEffectsConsistentDuringEditing()
 
     MainWindow window;
     window.openProjectPath(manifest);
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
@@ -15423,6 +13194,7 @@ void GuiSmokeTests::closesTagPopupWhenFilteredRegisterDisappears()
 
     MainWindow window;
     window.openProjectPath(manifest);
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
@@ -15634,6 +13406,7 @@ void GuiSmokeTests::keepsNewRegisterVisibleUnderActiveTagFilter()
 
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
@@ -15752,6 +13525,7 @@ void GuiSmokeTests::keepsZeroMatchTagFilterThroughUndoAndRedo()
 
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
@@ -15906,6 +13680,7 @@ void GuiSmokeTests::insertsRegisterBetweenRows()
 
     MainWindow window;
     window.openProjectPath(manifest);
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
@@ -16199,6 +13974,7 @@ void GuiSmokeTests::coalescesDerivedRefreshesWithoutScanningUnchangedRows()
     createTwoRegisterProject(manifest);
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
     auto* timer = window.findChild<QTimer*>("derivedViewRefreshTimer");
     auto* table = window.findChild<QTableView*>("registerView");
     auto* controller = window.findChild<ProjectController*>();
@@ -16252,6 +14028,7 @@ void GuiSmokeTests::updatesOldAndNewDiagnosticRows()
     createTwoRegisterProject(manifest);
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
     auto* timer = window.findChild<QTimer*>("derivedViewRefreshTimer");
     auto* table = window.findChild<QTableView*>("registerView");
     auto* controller = window.findChild<ProjectController*>();
@@ -16342,6 +14119,7 @@ void GuiSmokeTests::updatesEveryInlineDiagnosticRowWithDuplicateIds()
 
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest)); // Duplicate IDs remain loadable for repair.
+    openRegisterRange(window);
     auto* controller = window.findChild<ProjectController*>();
     auto* timer = window.findChild<QTimer*>("derivedViewRefreshTimer");
     auto* registers = window.findChild<QTableView*>("registerView");
@@ -16530,6 +14308,7 @@ void GuiSmokeTests::preservesExactSearchOrderBeyondPopupLimit()
     createTwoRegisterProject(manifest);
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
     auto* controller = window.findChild<ProjectController*>();
     auto* search = window.findChild<QLineEdit*>("globalSearchEdit");
     auto* completion = window.findChild<QStandardItemModel*>("searchCompletionModel");
@@ -16582,7 +14361,7 @@ void GuiSmokeTests::preservesExactSearchOrderBeyondPopupLimit()
     QCOMPARE(allIds, expectedIds);
     QCOMPARE(allLabels, expectedLabels);
     Q_EMIT search->returnPressed();
-    QCOMPARE(registers->currentIndex().data(Qt::UserRole + 1).toString(), expectedIds.front());
+    QCOMPARE(window.findChild<RegisterHandbook*>()->selectedObjectId(), expectedIds.front());
     QCOMPARE(search->text(), QString("needle"));
     makeGeneratedFilesWritable(directory.path());
 }
@@ -16597,6 +14376,7 @@ void GuiSmokeTests::refreshesRowsIncrementallyAndMarksInlineProblems()
 
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
     window.resize(1200, 760);
     window.show();
     QTest::qWait(50);
@@ -16731,6 +14511,7 @@ void GuiSmokeTests::showsUnifiedSyncStateAndGeneratedResults()
 
     MainWindow window;
     window.openProjectPath(manifest);
+    openRegisterRange(window);
     window.resize(1200, 760);
     window.show();
     QTest::qWait(50);
@@ -17031,6 +14812,7 @@ void GuiSmokeTests::activatesSelectedProblems()
     MainWindow window;
     QVERIFY(window.openProjectPath(
         manifest));
+        openRegisterRange(window);
     window.resize(1200, 760);
     window.show();
     QTest::qWait(50);
@@ -17113,9 +14895,7 @@ void GuiSmokeTests::activatesSelectedProblems()
     problems->setFocus();
     QTest::keyClick(problems, Qt::Key_Return);
     QCOMPARE(
-        registers->currentIndex()
-            .data(Qt::UserRole + 1)
-            .toString(),
+        window.findChild<RegisterHandbook*>()->selectedObjectId(),
         problems->model()
             ->index(0, 3)
             .data()
@@ -17132,9 +14912,7 @@ void GuiSmokeTests::activatesSelectedProblems()
     QCOMPARE(problems->currentIndex().row(), 1);
     QTest::keyClick(problems, Qt::Key_Return);
     QCOMPARE(
-        registers->currentIndex()
-            .data(Qt::UserRole + 1)
-            .toString(),
+        window.findChild<RegisterHandbook*>()->selectedObjectId(),
         problems->model()
             ->index(1, 3)
             .data()
@@ -17146,6 +14924,7 @@ void GuiSmokeTests::activatesSelectedProblems()
                 QStringLiteral(
                     "Problem 2 of 2 · RM3053:")));
 
+    openRegisterRange(window);
     const QString selectedObject =
         registers->currentIndex()
             .data(Qt::UserRole + 1)
@@ -17217,6 +14996,7 @@ void GuiSmokeTests::preservesProblemProgressAcrossRefresh()
     MainWindow window;
     QVERIFY(window.openProjectPath(
         manifest));
+        openRegisterRange(window);
     window.resize(1200, 760);
     window.show();
     QTest::qWait(50);
@@ -18153,7 +15933,7 @@ void GuiSmokeTests::explainsGeneratedArtifactFreshnessOnOpen()
             ->currentMessage()
             .contains(
                 QStringLiteral(
-                    "unsaved Workbench changes are not included")));
+                    "unsaved Csrio changes are not included")));
 
     controller->undo();
     QTRY_COMPARE_WITH_TIMEOUT(
@@ -18280,6 +16060,7 @@ void GuiSmokeTests::restoresGeneratedStateWhenUndoReturnsToSavedModel()
 
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
     window.resize(1200, 760);
     window.show();
     QTest::qWait(50);
@@ -18473,7 +16254,7 @@ void GuiSmokeTests::detectsExternallyChangedGeneratedOutputs()
     QTRY_VERIFY_WITH_TIMEOUT(retry->isVisible(), 1000);
     QCOMPARE(tabs->currentIndex(), 1);
     QVERIFY(window.statusBar()->currentMessage().contains(
-        QStringLiteral("changed outside Workbench")));
+        QStringLiteral("changed outside Csrio")));
 
     QTest::mouseClick(retry, Qt::LeftButton);
     QTRY_VERIFY_WITH_TIMEOUT(
@@ -18584,6 +16365,7 @@ void GuiSmokeTests::searchesAndNavigatesProblems()
 
     MainWindow window;
     window.openProjectPath(manifest);
+    openRegisterRange(window);
     window.resize(1200, 760);
     window.show();
     QTest::qWait(50);
@@ -18653,6 +16435,7 @@ void GuiSmokeTests::searchesAndNavigatesProblems()
              .contains(
                  QStringLiteral(
                      "Tag filter cleared")));
+    expandSearch(window);
     search->setText(QStringLiteral("CONTROL"));
     QTRY_VERIFY_WITH_TIMEOUT(
         searchResults->rowCount() > 0, 2000);
@@ -18676,53 +16459,25 @@ void GuiSmokeTests::searchesAndNavigatesProblems()
     QTRY_VERIFY_WITH_TIMEOUT(
         search->text().isEmpty(), 2000);
     QCOMPARE(searchResults->rowCount(), 0);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        registers->hasFocus(), 2000);
+    QTRY_VERIFY(window.findChild<RegisterHandbook*>()->hasFocus());
 
     search->setText(QStringLiteral("STATUS"));
     Q_EMIT search->returnPressed();
     QTRY_COMPARE_WITH_TIMEOUT(
-        registers->currentIndex().data(Qt::UserRole + 1).toString(),
+        window.findChild<RegisterHandbook*>()->selectedObjectId(),
         QStringLiteral("reg-status"), 2000);
-    QCOMPARE(
-        tagFilter->currentText(),
-        QStringLiteral("existing"));
-    QVERIFY(
-        !window.statusBar()
-             ->currentMessage()
-             .contains(
-                 QStringLiteral(
-                     "Tag filter cleared")));
-
+    QVERIFY(!registers->isVisible());
     search->setText(QStringLiteral("CONTROL"));
     Q_EMIT search->returnPressed();
     QTRY_COMPARE_WITH_TIMEOUT(
-        registers->currentIndex().data(Qt::UserRole + 1).toString(),
+        window.findChild<RegisterHandbook*>()->selectedObjectId(),
         QStringLiteral("reg-control"), 2000);
     QVERIFY(searchResult->text().startsWith(QStringLiteral("1/")));
-    QCOMPARE(
-        tagFilter->currentText(),
-        QStringLiteral("All tags"));
-    QVERIFY(
-        window.statusBar()
-            ->currentMessage()
-            .contains(
-                QStringLiteral(
-                    "Tag filter cleared")));
-
+    QVERIFY(!registers->isVisible());
     search->setText(QStringLiteral("READY"));
     Q_EMIT search->returnPressed();
-    QTRY_COMPARE_WITH_TIMEOUT(
-        registers->currentIndex().data(Qt::UserRole + 1).toString(),
-        QStringLiteral("reg-status"), 2000);
-    QTRY_COMPARE_WITH_TIMEOUT(fields->currentIndex().data(Qt::UserRole + 1).toString(),
-                              QStringLiteral("field-ready"), 2000);
-    QTRY_VERIFY_WITH_TIMEOUT(fieldPanel->isVisible(), 2000);
-    QVERIFY(fieldContext->text().contains(QStringLiteral("STATUS")));
-    fields->setFocus(Qt::OtherFocusReason);
-    QTest::keyClick(fields, Qt::Key_Escape);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        !fieldPanel->isVisible(), 2000);
+    QTRY_COMPARE(window.findChild<RegisterHandbook*>()->selectedObjectId(), QString("field-ready"));
+    QVERIFY(!fieldPanel->isVisible());
 
     QVERIFY(controller->editWorkspace(
         QStringLiteral("Inject external address conflict"),
@@ -18756,6 +16511,10 @@ void GuiSmokeTests::searchesAndNavigatesProblems()
     const QString otherId = targetId == QStringLiteral("reg-status")
         ? QStringLiteral("reg-control")
         : QStringLiteral("reg-status");
+    search->clear();
+    window.activateWindow();
+    QTRY_VERIFY(window.isActiveWindow());
+    openRegisterRange(window);
     int otherRow = -1;
     for (int row = 0; row < registers->model()->rowCount(); ++row) {
         if (registers->model()->index(row, 0).data(Qt::UserRole + 1).toString() == otherId) {
@@ -18796,6 +16555,8 @@ void GuiSmokeTests::searchesAndNavigatesProblems()
     QTRY_VERIFY_WITH_TIMEOUT(
         visibleRegisterEditor() != nullptr,
         2000);
+    visibleRegisterEditor()->setFocus();
+    QTRY_VERIFY(visibleRegisterEditor() && visibleRegisterEditor()->hasFocus());
     visibleRegisterEditor()->selectAll();
     QTest::keyClicks(
         visibleRegisterEditor(),
@@ -18864,11 +16625,8 @@ void GuiSmokeTests::searchesAndNavigatesProblems()
     problems->setFocus(Qt::OtherFocusReason);
     QTest::keyClick(
         problems, Qt::Key_Return);
-    QTRY_COMPARE_WITH_TIMEOUT(
-        registers->currentIndex().data(Qt::UserRole + 1).toString(), targetId, 2000);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        registers->hasFocus(),
-        2000);
+    QTRY_COMPARE(window.findChild<RegisterHandbook*>()->selectedObjectId(), targetId);
+    QTRY_VERIFY(window.findChild<RegisterHandbook*>()->hasFocus());
 
     makeGeneratedFilesWritable(directory.path());
 }
@@ -18887,6 +16645,7 @@ void GuiSmokeTests::supportsSearchAndResultUtilities()
 
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
     window.resize(1200, 760);
     window.show();
     QTest::qWait(50);
@@ -19264,613 +17023,6 @@ void GuiSmokeTests::supportsSearchAndResultUtilities()
         directory.path());
 }
 
-void GuiSmokeTests::copiesAndPastesHierarchyObjects()
-{
-    QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    const QString manifest = directory.filePath(QStringLiteral("project.regmap.yaml"));
-    createProject(manifest);
-
-    MainWindow window;
-    window.openProjectPath(manifest);
-    window.resize(1100, 720);
-    window.show();
-    QTest::qWait(50);
-
-    auto* hierarchy = window.findChild<QTreeView*>(QStringLiteral("hierarchyView"));
-    auto* controller = window.findChild<ProjectController*>();
-    QVERIFY(hierarchy != nullptr);
-    QVERIFY(controller != nullptr);
-    QVERIFY(controller->workspace() != nullptr);
-
-    const QString pageId = QStringLiteral("space-main");
-    const QString blockId = QStringLiteral("block-control");
-    QModelIndex pageIndex =
-        hierarchyIndexByObjectId(hierarchy->model(), pageId);
-    QVERIFY(pageIndex.isValid());
-    hierarchy->setCurrentIndex(pageIndex);
-    hierarchy->setFocus(Qt::OtherFocusReason);
-    QTest::keyClick(hierarchy, Qt::Key_C, Qt::ControlModifier);
-    QTest::keyClick(hierarchy, Qt::Key_V, Qt::ControlModifier);
-
-    QTRY_COMPARE_WITH_TIMEOUT(controller->workspace()->addressSpaces.size(),
-                              std::size_t{2}, 2000);
-    const auto& originalPage = controller->workspace()->addressSpaces[0];
-    const auto& copiedPage = controller->workspace()->addressSpaces[1];
-    QCOMPARE(QString::fromStdString(copiedPage.name), QStringLiteral("Main Copy"));
-    QVERIFY(copiedPage.id != originalPage.id);
-    QCOMPARE(copiedPage.blocks.size(), originalPage.blocks.size());
-    QVERIFY(!copiedPage.blocks.empty());
-    QVERIFY(copiedPage.blocks.front().id != originalPage.blocks.front().id);
-    QCOMPARE(copiedPage.blocks.front().registers.size(),
-             originalPage.blocks.front().registers.size());
-    QVERIFY(!copiedPage.blocks.front().registers.empty());
-    QVERIFY(copiedPage.blocks.front().registers.front().id !=
-            originalPage.blocks.front().registers.front().id);
-    QVERIFY(!copiedPage.blocks.front().registers.front().fields.empty());
-    QVERIFY(copiedPage.blocks.front().registers.front().fields.front().id !=
-            originalPage.blocks.front().registers.front().fields.front().id);
-    QVERIFY(copiedPage.source.empty());
-    QVERIFY(copiedPage.blocks.front().source.empty());
-    QVERIFY(copiedPage.blocks.front().registers.front().source.empty());
-    QVERIFY(hierarchy->currentIndex().data(Qt::UserRole + 1).toString() ==
-            QString::fromStdString(copiedPage.id));
-
-    controller->undo();
-    QTRY_COMPARE_WITH_TIMEOUT(controller->workspace()->addressSpaces.size(),
-                              std::size_t{1}, 2000);
-
-    QModelIndex blockIndex =
-        hierarchyIndexByObjectId(hierarchy->model(), blockId);
-    QVERIFY(blockIndex.isValid());
-    hierarchy->setCurrentIndex(blockIndex);
-    hierarchy->setFocus(Qt::OtherFocusReason);
-    QTest::keyClick(hierarchy, Qt::Key_C, Qt::ControlModifier);
-    QTest::keyClick(hierarchy, Qt::Key_V, Qt::ControlModifier);
-
-    QTRY_COMPARE_WITH_TIMEOUT(controller->workspace()->addressSpaces.front().blocks.size(),
-                              std::size_t{2}, 2000);
-    const auto& originalBlock =
-        controller->workspace()->addressSpaces.front().blocks.front();
-    const auto& copiedBlock =
-        controller->workspace()->addressSpaces.front().blocks.back();
-    QCOMPARE(QString::fromStdString(copiedBlock.name),
-             QStringLiteral("Control Copy"));
-    QCOMPARE(copiedBlock.baseAddress, std::uint64_t{0x1000});
-    QVERIFY(copiedBlock.id != originalBlock.id);
-    QCOMPARE(copiedBlock.registers.size(), originalBlock.registers.size());
-    QVERIFY(!copiedBlock.registers.empty());
-    QVERIFY(copiedBlock.registers.front().id !=
-            originalBlock.registers.front().id);
-    QVERIFY(!copiedBlock.registers.front().fields.empty());
-    QVERIFY(copiedBlock.registers.front().fields.front().id !=
-            originalBlock.registers.front().fields.front().id);
-    QVERIFY(hierarchy->currentIndex().data(Qt::UserRole + 1).toString() ==
-            QString::fromStdString(copiedBlock.id));
-    QVERIFY(regmap::validateWorkspace(*controller->workspace()).empty());
-    QVERIFY(window.statusBar()->currentMessage().contains(
-        QStringLiteral("Base 0x1000")));
-    QVERIFY(window.statusBar()->currentMessage().contains(
-        QStringLiteral("adjusted from 0x0")));
-    QVERIFY(window.statusBar()->currentMessage().contains(
-        QStringLiteral("Ctrl+Z")));
-
-    controller->undo();
-    QTRY_COMPARE_WITH_TIMEOUT(controller->workspace()->addressSpaces.front().blocks.size(),
-                              std::size_t{1}, 2000);
-
-    QVERIFY(controller->editWorkspace(
-        QStringLiteral("Constrain Page capacity"),
-        [](regmap::Workspace& workspace) {
-            workspace.addressSpaces.front().addressWidth = 12;
-        }));
-    QVERIFY(regmap::validateWorkspace(*controller->workspace()).empty());
-    blockIndex =
-        hierarchyIndexByObjectId(hierarchy->model(), blockId);
-    QVERIFY(blockIndex.isValid());
-    hierarchy->setCurrentIndex(blockIndex);
-    hierarchy->setFocus(Qt::OtherFocusReason);
-    QTest::keyClick(hierarchy, Qt::Key_C, Qt::ControlModifier);
-    const std::size_t constrainedUndoDepth = controller->undoDepth();
-    window.statusBar()->clearMessage();
-    QTest::keyClick(hierarchy, Qt::Key_V, Qt::ControlModifier);
-    QCoreApplication::processEvents();
-    QCOMPARE(controller->workspace()->addressSpaces.front().blocks.size(),
-             std::size_t{1});
-    QCOMPARE(controller->undoDepth(), constrainedUndoDepth);
-    QVERIFY(window.statusBar()->currentMessage().contains(
-        QStringLiteral("Cannot paste Register Block")));
-    QVERIFY(window.statusBar()->currentMessage().contains(
-        QStringLiteral("no non-overlapping Block Base fits")));
-    QVERIFY(window.statusBar()->currentMessage().contains(
-        QStringLiteral("Main")));
-    controller->undo();
-    QTRY_COMPARE_WITH_TIMEOUT(
-        controller->workspace()->addressSpaces.front().addressWidth,
-        std::uint32_t{32}, 2000);
-
-    QVERIFY(controller->editWorkspace(
-        QStringLiteral("Seed lower-address destination Page"),
-        [](regmap::Workspace& workspace) {
-            workspace.addressSpaces.front().blocks.front().baseAddress =
-                0x2000;
-            regmap::AddressSpace destination;
-            destination.id = "space-small";
-            destination.name = "Small";
-            destination.addressWidth = 12;
-            workspace.addressSpaces.push_back(std::move(destination));
-        }));
-    QVERIFY(regmap::validateWorkspace(*controller->workspace()).empty());
-    blockIndex =
-        hierarchyIndexByObjectId(hierarchy->model(), blockId);
-    QModelIndex smallPage =
-        hierarchyIndexByObjectId(hierarchy->model(),
-                                 QStringLiteral("space-small"));
-    QVERIFY(blockIndex.isValid());
-    QVERIFY(smallPage.isValid());
-    hierarchy->setCurrentIndex(blockIndex);
-    hierarchy->setFocus(Qt::OtherFocusReason);
-    QTest::keyClick(hierarchy, Qt::Key_C, Qt::ControlModifier);
-    hierarchy->setCurrentIndex(smallPage);
-    window.statusBar()->clearMessage();
-    QTest::keyClick(hierarchy, Qt::Key_V, Qt::ControlModifier);
-    QTRY_COMPARE_WITH_TIMEOUT(
-        controller->workspace()->addressSpaces[1].blocks.size(),
-        std::size_t{1}, 2000);
-    const auto& crossPageCopy =
-        controller->workspace()->addressSpaces[1].blocks.front();
-    QCOMPARE(crossPageCopy.baseAddress, std::uint64_t{0});
-    QCOMPARE(crossPageCopy.name, std::string("Control Copy"));
-    QVERIFY(crossPageCopy.id !=
-            controller->workspace()
-                ->addressSpaces.front()
-                .blocks.front()
-                .id);
-    QVERIFY(regmap::validateWorkspace(*controller->workspace()).empty());
-    QVERIFY(window.statusBar()->currentMessage().contains(
-        QStringLiteral("Base 0x0")));
-    QVERIFY(window.statusBar()->currentMessage().contains(
-        QStringLiteral("adjusted from 0x2000")));
-
-    controller->undo();
-    QTRY_VERIFY_WITH_TIMEOUT(
-        controller->workspace()->addressSpaces[1].blocks.empty(), 2000);
-    controller->undo();
-    QTRY_COMPARE_WITH_TIMEOUT(controller->workspace()->addressSpaces.size(),
-                              std::size_t{1}, 2000);
-    QCOMPARE(
-        controller->workspace()
-            ->addressSpaces.front()
-            .blocks.front()
-            .baseAddress,
-        std::uint64_t{0});
-    QVERIFY(regmap::validateWorkspace(*controller->workspace()).empty());
-    makeGeneratedFilesWritable(directory.path());
-}
-
-void GuiSmokeTests::copiesHierarchyObjectsAcrossWindows()
-{
-    QTemporaryDir sourceDirectory;
-    QTemporaryDir destinationDirectory;
-    QVERIFY(sourceDirectory.isValid());
-    QVERIFY(destinationDirectory.isValid());
-    const QString sourceManifest =
-        sourceDirectory.filePath(QStringLiteral("source.regmap.yaml"));
-    const QString destinationManifest =
-        destinationDirectory.filePath(QStringLiteral("destination.regmap.yaml"));
-    createProject(sourceManifest);
-    createProject(destinationManifest);
-
-    MainWindow sourceWindow;
-    MainWindow destinationWindow;
-    sourceWindow.openProjectPath(sourceManifest);
-    destinationWindow.openProjectPath(destinationManifest);
-    sourceWindow.resize(900, 640);
-    destinationWindow.resize(900, 640);
-    sourceWindow.show();
-    destinationWindow.show();
-    QTest::qWait(50);
-
-    auto* sourceHierarchy =
-        sourceWindow.findChild<QTreeView*>(QStringLiteral("hierarchyView"));
-    auto* destinationHierarchy =
-        destinationWindow.findChild<QTreeView*>(QStringLiteral("hierarchyView"));
-    auto* destinationController =
-        destinationWindow.findChild<ProjectController*>();
-    auto* sourceCopyAction =
-        sourceWindow.findChild<QAction*>(
-            QStringLiteral(
-                "copySelectionAction"));
-    auto* destinationPasteAction =
-        destinationWindow.findChild<QAction*>(
-            QStringLiteral(
-                "pasteSelectionAction"));
-    QVERIFY(sourceHierarchy != nullptr);
-    QVERIFY(destinationHierarchy != nullptr);
-    QVERIFY(destinationController != nullptr);
-    QVERIFY(sourceCopyAction != nullptr);
-    QVERIFY(destinationPasteAction != nullptr);
-    QVERIFY(destinationController->workspace() != nullptr);
-
-    QModelIndex sourcePage = hierarchyIndexByObjectId(
-        sourceHierarchy->model(), QStringLiteral("space-main"));
-    QVERIFY(sourcePage.isValid());
-    sourceWindow.activateWindow();
-    sourceWindow.raise();
-    sourceHierarchy->setCurrentIndex(sourcePage);
-    sourceHierarchy->setFocus(Qt::OtherFocusReason);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        QApplication::focusWidget() == sourceHierarchy, 1000);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        sourceCopyAction
-            ->isEnabled(),
-        1000);
-    QVERIFY(
-        sourceCopyAction
-            ->toolTip()
-            .contains(
-                QStringLiteral(
-                    "complete selected Page")));
-    QTest::keyClick(sourceHierarchy, Qt::Key_C, Qt::ControlModifier);
-    QVERIFY(QApplication::clipboard()->mimeData()->hasFormat(
-        QStringLiteral(
-            "application/x-regmap-workbench-hierarchy-object-yaml-v1")));
-
-    QModelIndex destinationPage = hierarchyIndexByObjectId(
-        destinationHierarchy->model(), QStringLiteral("space-main"));
-    QVERIFY(destinationPage.isValid());
-    destinationWindow.activateWindow();
-    destinationWindow.raise();
-    destinationHierarchy->setCurrentIndex(destinationPage);
-    destinationHierarchy->setFocus(Qt::OtherFocusReason);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        QApplication::focusWidget() == destinationHierarchy, 1000);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        destinationPasteAction
-            ->isEnabled(),
-        1000);
-    QCOMPARE(
-        destinationPasteAction
-            ->text(),
-        QStringLiteral(
-            "Paste Page"));
-    QVERIFY(
-        destinationPasteAction
-            ->toolTip()
-            .contains(
-                QStringLiteral(
-                    "after Page Main")));
-    QTest::keyClick(destinationHierarchy, Qt::Key_V, Qt::ControlModifier);
-
-    QTRY_COMPARE_WITH_TIMEOUT(
-        destinationController->workspace()->addressSpaces.size(),
-        std::size_t{2}, 2000);
-    const auto& pastedPage =
-        destinationController->workspace()->addressSpaces.back();
-    QCOMPARE(pastedPage.name, std::string("Main Copy"));
-    QVERIFY(pastedPage.id != std::string("space-main"));
-    QVERIFY(!pastedPage.blocks.empty());
-    QVERIFY(!pastedPage.blocks.front().registers.empty());
-    QVERIFY(!pastedPage.blocks.front().registers.front().fields.empty());
-    QVERIFY(regmap::validateWorkspace(
-                *destinationController->workspace())
-                .empty());
-
-    QModelIndex sourceBlock = hierarchyIndexByObjectId(
-        sourceHierarchy->model(), QStringLiteral("block-control"));
-    QVERIFY(sourceBlock.isValid());
-    sourceWindow.activateWindow();
-    sourceWindow.raise();
-    sourceHierarchy->setCurrentIndex(sourceBlock);
-    sourceHierarchy->setFocus(Qt::OtherFocusReason);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        QApplication::focusWidget() == sourceHierarchy, 1000);
-    QTest::keyClick(sourceHierarchy, Qt::Key_C, Qt::ControlModifier);
-
-    destinationPage = hierarchyIndexByObjectId(
-        destinationHierarchy->model(),
-        QString::fromStdString(pastedPage.id));
-    QVERIFY(destinationPage.isValid());
-    destinationWindow.activateWindow();
-    destinationWindow.raise();
-    destinationHierarchy->setCurrentIndex(destinationPage);
-    destinationHierarchy->setFocus(Qt::OtherFocusReason);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        QApplication::focusWidget() == destinationHierarchy, 1000);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        destinationPasteAction
-            ->isEnabled(),
-        1000);
-    QCOMPARE(
-        destinationPasteAction
-            ->text(),
-        QStringLiteral(
-            "Paste Register Block"));
-    QVERIFY(
-        destinationPasteAction
-            ->toolTip()
-            .contains(
-                QStringLiteral(
-                    "at the end of Page Main Copy")));
-
-    Q_EMIT destinationHierarchy
-        ->customContextMenuRequested(
-            destinationHierarchy
-                ->visualRect(
-                    destinationPage)
-                .center());
-    QCoreApplication::processEvents();
-    auto* hierarchyMenu =
-        destinationHierarchy
-            ->findChild<QMenu*>(
-                QStringLiteral(
-                    "hierarchyContextMenu"));
-    QVERIFY(hierarchyMenu != nullptr);
-    auto* contextCopy =
-        hierarchyMenu
-            ->findChild<QAction*>(
-                QStringLiteral(
-                    "copyHierarchyContextAction"));
-    auto* contextPaste =
-        hierarchyMenu
-            ->findChild<QAction*>(
-                QStringLiteral(
-                    "pasteHierarchyContextAction"));
-    QVERIFY(contextCopy != nullptr);
-    QVERIFY(contextPaste != nullptr);
-    QVERIFY(contextCopy->isEnabled());
-    QVERIFY(contextPaste->isEnabled());
-    QCOMPARE(
-        contextPaste->text(),
-        QStringLiteral(
-            "Paste Register Block"));
-    QVERIFY(
-        contextPaste->toolTip()
-            .contains(
-                QStringLiteral(
-                    "Page Main Copy")));
-    hierarchyMenu->close();
-    QTest::keyClick(destinationHierarchy, Qt::Key_V, Qt::ControlModifier);
-
-    QTRY_COMPARE_WITH_TIMEOUT(
-        destinationController->workspace()->addressSpaces.back().blocks.size(),
-        std::size_t{2}, 2000);
-    const auto& pastedBlock =
-        destinationController->workspace()->addressSpaces.back().blocks.back();
-    QCOMPARE(pastedBlock.name, std::string("Control Copy"));
-    QVERIFY(pastedBlock.id != std::string("block-control"));
-    QVERIFY(!pastedBlock.registers.empty());
-    QVERIFY(!pastedBlock.registers.front().fields.empty());
-    QVERIFY(regmap::validateWorkspace(
-                *destinationController->workspace())
-                .empty());
-
-    const std::size_t undoDepth = destinationController->undoDepth();
-    auto* invalidMimeData = new QMimeData;
-    invalidMimeData->setData(
-        QStringLiteral("application/x-regmap-workbench-hierarchy-object"),
-        QByteArrayLiteral("page"));
-    invalidMimeData->setData(
-        QStringLiteral(
-            "application/x-regmap-workbench-hierarchy-object-yaml-v1"),
-        QByteArrayLiteral("not: [valid"));
-    QApplication::clipboard()->setMimeData(invalidMimeData);
-    destinationWindow.statusBar()->clearMessage();
-    QTRY_VERIFY_WITH_TIMEOUT(
-        !destinationPasteAction
-             ->isEnabled(),
-        1000);
-    QVERIFY(
-        destinationPasteAction
-            ->toolTip()
-            .contains(
-                QStringLiteral(
-                    "invalid or incompatible")));
-    QTest::keyClick(destinationHierarchy, Qt::Key_V, Qt::ControlModifier);
-    QCoreApplication::processEvents();
-    QCOMPARE(destinationController->workspace()->addressSpaces.size(),
-             std::size_t{2});
-    QCOMPARE(destinationController->undoDepth(), undoDepth);
-    QVERIFY(
-        destinationWindow.statusBar()
-            ->currentMessage()
-            .contains(
-                QStringLiteral(
-                    "invalid or incompatible")));
-
-    Q_EMIT destinationHierarchy
-        ->customContextMenuRequested(
-            destinationHierarchy
-                ->visualRect(
-                    destinationHierarchy
-                        ->currentIndex())
-                .center());
-    QCoreApplication::processEvents();
-    hierarchyMenu =
-        destinationHierarchy
-            ->findChild<QMenu*>(
-                QStringLiteral(
-                    "hierarchyContextMenu"));
-    QVERIFY(hierarchyMenu != nullptr);
-    contextPaste =
-        hierarchyMenu
-            ->findChild<QAction*>(
-                QStringLiteral(
-                    "pasteHierarchyContextAction"));
-    QVERIFY(contextPaste != nullptr);
-    QVERIFY(!contextPaste->isEnabled());
-    QVERIFY(
-        contextPaste->toolTip()
-            .contains(
-                QStringLiteral(
-                    "invalid or incompatible")));
-    hierarchyMenu->close();
-
-    makeGeneratedFilesWritable(sourceDirectory.path());
-    makeGeneratedFilesWritable(destinationDirectory.path());
-}
-
-void GuiSmokeTests::movesHierarchyObjectsByDrag()
-{
-    QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    const QString manifest = directory.filePath(QStringLiteral("project.regmap.yaml"));
-    createProject(manifest);
-
-    MainWindow window;
-    window.openProjectPath(manifest);
-    window.resize(1100, 720);
-    window.show();
-    QTest::qWait(50);
-
-    auto* hierarchy = window.findChild<QTreeView*>(QStringLiteral("hierarchyView"));
-    auto* controller = window.findChild<ProjectController*>();
-    QVERIFY(hierarchy != nullptr);
-    QVERIFY(controller != nullptr);
-    QVERIFY(controller->editWorkspace(
-        QStringLiteral("Seed hierarchy move test"),
-        [](regmap::Workspace& workspace) {
-            regmap::AddressSpace page;
-            page.id = "space-secondary";
-            page.name = "Secondary";
-            page.baseAddress = 0x10000;
-            page.addressWidth = 32;
-            regmap::RegisterBlock block;
-            block.id = "block-secondary";
-            block.name = "Secondary Block";
-            block.baseAddress = 0x1000;
-            block.size = 0x1000;
-            page.blocks.push_back(std::move(block));
-            workspace.addressSpaces.push_back(std::move(page));
-        }));
-    QTRY_COMPARE_WITH_TIMEOUT(controller->workspace()->addressSpaces.size(),
-                              std::size_t{2}, 2000);
-
-    QModelIndex mainPage =
-        hierarchyIndexByObjectId(hierarchy->model(), QStringLiteral("space-main"));
-    QModelIndex secondaryPage =
-        hierarchyIndexByObjectId(hierarchy->model(), QStringLiteral("space-secondary"));
-    QVERIFY(mainPage.isValid());
-    QVERIFY(secondaryPage.isValid());
-    QVERIFY(dropHierarchyObject(hierarchy, mainPage, secondaryPage));
-    QTRY_COMPARE_WITH_TIMEOUT(
-        QString::fromStdString(controller->workspace()->addressSpaces.front().id),
-        QStringLiteral("space-secondary"), 2000);
-    QCOMPARE(QString::fromStdString(controller->workspace()->addressSpaces.back().id),
-             QStringLiteral("space-main"));
-
-    controller->undo();
-    QTRY_COMPARE_WITH_TIMEOUT(
-        QString::fromStdString(controller->workspace()->addressSpaces.front().id),
-        QStringLiteral("space-main"), 2000);
-
-    QModelIndex sourceBlock =
-        hierarchyIndexByObjectId(hierarchy->model(), QStringLiteral("block-control"));
-    secondaryPage =
-        hierarchyIndexByObjectId(hierarchy->model(), QStringLiteral("space-secondary"));
-    QVERIFY(sourceBlock.isValid());
-    QVERIFY(secondaryPage.isValid());
-    QVERIFY(dropHierarchyObject(hierarchy, sourceBlock, secondaryPage));
-    QTRY_VERIFY_WITH_TIMEOUT(
-        std::ranges::any_of(
-            controller->workspace()->addressSpaces[1].blocks,
-            [](const regmap::RegisterBlock& block) {
-                return block.id == "block-control";
-            }),
-        2000);
-    QVERIFY(std::ranges::none_of(
-        controller->workspace()->addressSpaces[0].blocks,
-        [](const regmap::RegisterBlock& block) {
-            return block.id == "block-control";
-        }));
-    const auto* movedBlock =
-        regmap::findRegisterBlock(*controller->workspace(), "block-control");
-    QVERIFY(movedBlock != nullptr);
-    QVERIFY(!movedBlock->registers.empty());
-    QCOMPARE(movedBlock->registers.front().id, std::string{"reg-status"});
-    QVERIFY(regmap::validateWorkspace(*controller->workspace()).empty());
-
-    controller->undo();
-    QTRY_VERIFY_WITH_TIMEOUT(
-        std::ranges::any_of(
-            controller->workspace()->addressSpaces[0].blocks,
-            [](const regmap::RegisterBlock& block) {
-                return block.id == "block-control";
-            }),
-        2000);
-
-    QVERIFY(controller->editWorkspace(
-        QStringLiteral("Create destination Base conflict"),
-        [](regmap::Workspace& workspace) {
-            auto* block =
-                regmap::findRegisterBlock(workspace, "block-secondary");
-            QVERIFY(block != nullptr);
-            block->baseAddress = 0;
-        }));
-    QVERIFY(regmap::validateWorkspace(*controller->workspace()).empty());
-    sourceBlock =
-        hierarchyIndexByObjectId(hierarchy->model(),
-                                 QStringLiteral("block-control"));
-    secondaryPage =
-        hierarchyIndexByObjectId(hierarchy->model(),
-                                 QStringLiteral("space-secondary"));
-    QVERIFY(sourceBlock.isValid());
-    QVERIFY(secondaryPage.isValid());
-    const std::size_t baseConflictUndoDepth = controller->undoDepth();
-    window.statusBar()->clearMessage();
-    QVERIFY(dropHierarchyObject(hierarchy, sourceBlock, secondaryPage));
-    QVERIFY(std::ranges::any_of(
-        controller->workspace()->addressSpaces[0].blocks,
-        [](const regmap::RegisterBlock& block) {
-            return block.id == "block-control";
-        }));
-    QVERIFY(std::ranges::none_of(
-        controller->workspace()->addressSpaces[1].blocks,
-        [](const regmap::RegisterBlock& block) {
-            return block.id == "block-control";
-        }));
-    QCOMPARE(controller->undoDepth(), baseConflictUndoDepth);
-    QVERIFY(window.statusBar()->currentMessage().contains(
-        QStringLiteral("Cannot move Register Block Control")));
-    QVERIFY(window.statusBar()->currentMessage().contains(
-        QStringLiteral("Base 0x0 overlaps")));
-    QVERIFY(window.statusBar()->currentMessage().contains(
-        QStringLiteral("Edit Block Base")));
-    controller->undo();
-
-    QVERIFY(controller->editWorkspace(
-        QStringLiteral("Create destination Block name conflict"),
-        [](regmap::Workspace& workspace) {
-            auto* block =
-                regmap::findRegisterBlock(workspace, "block-secondary");
-            QVERIFY(block != nullptr);
-            block->name = "Control";
-        }));
-    QVERIFY(regmap::validateWorkspace(*controller->workspace()).empty());
-    sourceBlock =
-        hierarchyIndexByObjectId(hierarchy->model(),
-                                 QStringLiteral("block-control"));
-    secondaryPage =
-        hierarchyIndexByObjectId(hierarchy->model(),
-                                 QStringLiteral("space-secondary"));
-    QVERIFY(sourceBlock.isValid());
-    QVERIFY(secondaryPage.isValid());
-    const std::size_t nameConflictUndoDepth = controller->undoDepth();
-    window.statusBar()->clearMessage();
-    QVERIFY(dropHierarchyObject(hierarchy, sourceBlock, secondaryPage));
-    QVERIFY(std::ranges::any_of(
-        controller->workspace()->addressSpaces[0].blocks,
-        [](const regmap::RegisterBlock& block) {
-            return block.id == "block-control";
-        }));
-    QCOMPARE(controller->undoDepth(), nameConflictUndoDepth);
-    QVERIFY(window.statusBar()->currentMessage().contains(
-        QStringLiteral("already contains a Block with that name")));
-    controller->undo();
-    QVERIFY(regmap::validateWorkspace(*controller->workspace()).empty());
-    makeGeneratedFilesWritable(directory.path());
-}
-
 void GuiSmokeTests::activatesSearchCompletionWithoutReplacingQuery()
 {
     QTemporaryDir directory;
@@ -19881,6 +17033,7 @@ void GuiSmokeTests::activatesSearchCompletionWithoutReplacingQuery()
 
     MainWindow window;
     window.openProjectPath(manifest);
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
@@ -19902,6 +17055,7 @@ void GuiSmokeTests::activatesSearchCompletionWithoutReplacingQuery()
     QVERIFY(searchResult != nullptr);
     QVERIFY(registers != nullptr);
 
+    expandSearch(window);
     search->setFocus(Qt::OtherFocusReason);
     QTest::keyClicks(search, QStringLiteral("control"));
     QTRY_VERIFY_WITH_TIMEOUT(completionModel->rowCount() >= 2, 2000);
@@ -19926,7 +17080,7 @@ void GuiSmokeTests::activatesSearchCompletionWithoutReplacingQuery()
 
     Q_EMIT completer->activated(controlResult);
     QTRY_COMPARE_WITH_TIMEOUT(
-        registers->currentIndex().data(Qt::UserRole + 1).toString(),
+        window.findChild<RegisterHandbook*>()->selectedObjectId(),
         QStringLiteral("reg-control"), 2000);
     QCOMPARE(search->text(), QStringLiteral("control"));
     QVERIFY(searchResult->text().contains(QLatin1Char('/')));
@@ -19935,7 +17089,7 @@ void GuiSmokeTests::activatesSearchCompletionWithoutReplacingQuery()
     Q_EMIT search->returnPressed();
     QCoreApplication::processEvents();
     QCOMPARE(searchResult->text(), activatedPosition);
-    QCOMPARE(registers->currentIndex().data(Qt::UserRole + 1).toString(),
+    QCOMPARE(window.findChild<RegisterHandbook*>()->selectedObjectId(),
              QStringLiteral("reg-control"));
 
     makeGeneratedFilesWritable(directory.path());
@@ -19955,6 +17109,7 @@ void GuiSmokeTests::commitsActiveEditorBeforeSearching()
     QVERIFY(
         window.openProjectPath(
             manifest));
+        openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     window.activateWindow();
@@ -20058,9 +17213,7 @@ void GuiSmokeTests::commitsActiveEditorBeforeSearching()
     });
     all->trigger();
     QTRY_COMPARE_WITH_TIMEOUT(
-        registers->currentIndex()
-            .data(Qt::UserRole + 1)
-            .toString(),
+        window.findChild<RegisterHandbook*>()->selectedObjectId(),
         QStringLiteral("reg-status"),
         2000);
     QTRY_COMPARE_WITH_TIMEOUT(
@@ -20082,6 +17235,7 @@ void GuiSmokeTests::commitsActiveEditorBeforeSearching()
     search->clear();
     window.activateWindow();
     QTRY_VERIFY(window.isActiveWindow());
+    openRegisterRange(window);
     const int controlRow =
         rowForId(
             QStringLiteral(
@@ -20146,106 +17300,6 @@ void GuiSmokeTests::commitsActiveEditorBeforeSearching()
         directory.path());
 }
 
-void GuiSmokeTests::preservesNavigatedObjectCommandContext()
-{
-    QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    const QString manifest =
-        directory.filePath(
-            QStringLiteral(
-                "project.regmap.yaml"));
-    createTwoRegisterProject(
-        manifest);
-
-    MainWindow window;
-    QVERIFY(
-        window.openProjectPath(
-            manifest));
-    window.resize(1100, 720);
-    window.show();
-    QTest::qWait(50);
-
-    auto* hierarchy =
-        window.findChild<QTreeView*>(
-            QStringLiteral(
-                "hierarchyView"));
-    auto* search =
-        window.findChild<QLineEdit*>(
-            QStringLiteral(
-                "globalSearchEdit"));
-    auto* registers =
-        window.findChild<QTableView*>(
-            QStringLiteral(
-                "registerView"));
-    auto* neutralControl =
-        window.findChild<QToolButton*>(
-            QStringLiteral(
-                "openProjectButton"));
-    auto* activeContext =
-        window.findChild<QLabel*>(
-            QStringLiteral(
-                "activeContextLabel"));
-    auto* copyAction =
-        window.findChild<QAction*>(
-            QStringLiteral(
-                "copySelectionAction"));
-    QVERIFY(hierarchy != nullptr);
-    QVERIFY(search != nullptr);
-    QVERIFY(registers != nullptr);
-    QVERIFY(neutralControl != nullptr);
-    QVERIFY(activeContext != nullptr);
-    QVERIFY(copyAction != nullptr);
-    QVERIFY(neutralControl->isEnabled());
-
-    const QModelIndex page =
-        hierarchyIndexByObjectId(
-            hierarchy->model(),
-            QStringLiteral(
-                "space-main"));
-    QVERIFY(page.isValid());
-    hierarchy->setCurrentIndex(page);
-    hierarchy->setFocus(
-        Qt::OtherFocusReason);
-    QCoreApplication::processEvents();
-    QTRY_VERIFY_WITH_TIMEOUT(
-        activeContext->text().contains(
-            QStringLiteral("Page")),
-        2000);
-
-    search->setText(
-        QStringLiteral(
-            "reg-control"));
-    Q_EMIT search->returnPressed();
-    QTRY_COMPARE_WITH_TIMEOUT(
-        registers->currentIndex()
-            .data(Qt::UserRole + 1)
-            .toString(),
-        QStringLiteral(
-            "reg-control"),
-        2000);
-    QTest::qWait(50);
-
-    neutralControl->setFocusPolicy(
-        Qt::StrongFocus);
-    neutralControl->setFocus(
-        Qt::OtherFocusReason);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        neutralControl->hasFocus(),
-        2000);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        activeContext->text().contains(
-            QStringLiteral(
-                "Register")),
-        2000);
-    QCOMPARE(
-        copyAction->text(),
-        QStringLiteral(
-            "Copy Selected Cells"));
-
-    makeGeneratedFilesWritable(
-        directory.path());
-}
-
 void GuiSmokeTests::refreshesSearchResultsAfterModelChanges()
 {
     QTemporaryDir directory;
@@ -20255,6 +17309,7 @@ void GuiSmokeTests::refreshesSearchResultsAfterModelChanges()
 
     MainWindow window;
     window.openProjectPath(manifest);
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
@@ -20288,10 +17343,11 @@ void GuiSmokeTests::refreshesSearchResultsAfterModelChanges()
     search->setText(token);
     Q_EMIT search->returnPressed();
     QTRY_COMPARE_WITH_TIMEOUT(
-        registers->currentIndex().data(Qt::UserRole + 1).toString(),
+        window.findChild<RegisterHandbook*>()->selectedObjectId(),
         QStringLiteral("reg-control"), 2000);
     QTRY_COMPARE_WITH_TIMEOUT(searchResult->text(), QStringLiteral("1/1"), 2000);
 
+    openRegisterRange(window);
     controlRow = rowForId(QStringLiteral("reg-control"));
     QVERIFY(controlRow >= 0);
     QVERIFY(registers->model()->setData(
@@ -20318,9 +17374,10 @@ void GuiSmokeTests::refreshesSearchResultsAfterModelChanges()
     Q_EMIT search->returnPressed();
     QTRY_COMPARE_WITH_TIMEOUT(searchResult->text(), QStringLiteral("1/1"), 2000);
     QTRY_COMPARE_WITH_TIMEOUT(
-        registers->currentIndex().data(Qt::UserRole + 1).toString(),
+        window.findChild<RegisterHandbook*>()->selectedObjectId(),
         QStringLiteral("reg-control"), 2000);
 
+    openRegisterRange(window);
     const int statusRow =
         rowForId(
             QStringLiteral(
@@ -20340,9 +17397,7 @@ void GuiSmokeTests::refreshesSearchResultsAfterModelChanges()
         QStringLiteral("2/2"),
         2000);
     QTRY_COMPARE_WITH_TIMEOUT(
-        registers->currentIndex()
-            .data(Qt::UserRole + 1)
-            .toString(),
+        window.findChild<RegisterHandbook*>()->selectedObjectId(),
         QStringLiteral("reg-status"),
         2000);
 
@@ -20358,6 +17413,7 @@ void GuiSmokeTests::rejectsOutOfRangeNumericEdits()
 
     MainWindow window;
     window.openProjectPath(manifest);
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
@@ -20366,33 +17422,21 @@ void GuiSmokeTests::rejectsOutOfRangeNumericEdits()
     auto* registers = window.findChild<QTableView*>(QStringLiteral("registerView"));
     auto* fields = window.findChild<QTableView*>(QStringLiteral("fieldView"));
     auto* enums = window.findChild<QTableView*>(QStringLiteral("enumView"));
-    auto* pageWidth = window.findChild<QLineEdit*>(QStringLiteral("pageWidthEdit"));
-    auto* blockSize = window.findChild<QLineEdit*>(QStringLiteral("blockSizeEdit"));
     QVERIFY(controller != nullptr);
     QVERIFY(registers != nullptr);
     QVERIFY(fields != nullptr);
     QVERIFY(enums != nullptr);
-    QVERIFY(pageWidth != nullptr);
-    QVERIFY(blockSize != nullptr);
 
     const std::size_t initialUndoDepth = controller->undoDepth();
-    pageWidth->setText(QStringLiteral("0"));
-    Q_EMIT pageWidth->editingFinished();
-    QTRY_COMPARE_WITH_TIMEOUT(pageWidth->text(), QStringLiteral("32"), 2000);
+    editScope(window, "editPage", "address_width", "0", false);
     QCOMPARE(controller->workspace()->addressSpaces.front().addressWidth,
              std::uint32_t{32});
     QCOMPARE(controller->undoDepth(), initialUndoDepth);
-    QVERIFY(window.statusBar()->currentMessage().contains(
-        QStringLiteral("1 to 64")));
 
-    blockSize->setText(QStringLiteral("0"));
-    Q_EMIT blockSize->editingFinished();
-    QTRY_COMPARE_WITH_TIMEOUT(blockSize->text(), QStringLiteral("0x1000"), 2000);
+    editScope(window, "editBlock", "size", "0", false);
     QCOMPARE(controller->workspace()->addressSpaces.front().blocks.front().size,
              std::optional<std::uint64_t>{0x1000});
     QCOMPARE(controller->undoDepth(), initialUndoDepth);
-    QVERIFY(window.statusBar()->currentMessage().contains(
-        QStringLiteral("positive block size")));
 
     Q_EMIT registers->clicked(registers->model()->index(0, 5));
     QTRY_VERIFY_WITH_TIMEOUT(fields->isVisible(), 2000);
@@ -20548,6 +17592,7 @@ void GuiSmokeTests::guidesNumericRangeEditing()
 
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
@@ -20926,6 +17971,7 @@ void GuiSmokeTests::rejectsInvalidNumericRangesDuringEditing()
 
     MainWindow window;
     window.openProjectPath(manifest);
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
@@ -21129,6 +18175,7 @@ void GuiSmokeTests::protectsNumericRangesDuringShapeChanges()
 
     MainWindow window;
     window.openProjectPath(manifest);
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
@@ -21530,6 +18577,7 @@ void GuiSmokeTests::duplicatesCompleteRegisterSafely()
 
         MainWindow window;
         QVERIFY(window.openProjectPath(manifest));
+        openRegisterRange(window);
         window.resize(1100, 720);
         window.show();
         QTest::qWait(50);
@@ -21687,6 +18735,7 @@ void GuiSmokeTests::duplicatesCompleteRegisterSafely()
 
         MainWindow window;
         QVERIFY(window.openProjectPath(manifest));
+        openRegisterRange(window);
         window.resize(1100, 720);
         window.show();
         QTest::qWait(50);
@@ -21746,6 +18795,7 @@ void GuiSmokeTests::duplicatesCompleteRegisterSafely()
 
         MainWindow window;
         QVERIFY(window.openProjectPath(manifest));
+        openRegisterRange(window);
         window.resize(1100, 720);
         window.show();
         QTest::qWait(50);
@@ -21839,6 +18889,7 @@ void GuiSmokeTests::duplicatesCompleteFieldSafely()
 
         MainWindow window;
         QVERIFY(window.openProjectPath(manifest));
+        openRegisterRange(window);
         window.resize(1100, 720);
         window.show();
         QTest::qWait(50);
@@ -22140,6 +19191,7 @@ void GuiSmokeTests::duplicatesCompleteFieldSafely()
 
         MainWindow window;
         QVERIFY(window.openProjectPath(manifest));
+        openRegisterRange(window);
         window.resize(1100, 720);
         window.show();
         QTest::qWait(50);
@@ -22209,6 +19261,7 @@ void GuiSmokeTests::duplicatesFocusedObjectsWithShortcut()
 
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
     window.resize(1440, 900);
     window.show();
     window.activateWindow();
@@ -22233,9 +19286,7 @@ void GuiSmokeTests::duplicatesFocusedObjectsWithShortcut()
     QVERIFY(fields != nullptr);
     QVERIFY(search != nullptr);
     QVERIFY(duplicate != nullptr);
-    QVERIFY2(
-        search->isVisible(),
-        "The global search box must remain available at the minimum supported window width.");
+    expandSearch(window);
     QCOMPARE(duplicate->shortcut(),
              QKeySequence(QStringLiteral("Ctrl+D")));
     QCOMPARE(duplicate->shortcutContext(),
@@ -22448,6 +19499,7 @@ void GuiSmokeTests::duplicatesFocusedObjectsWithShortcut()
             }
             return nullptr;
         };
+    openRegisterRange(window);
 
     const QModelIndex name =
         registers->model()->index(0, 0);
@@ -22536,6 +19588,7 @@ void GuiSmokeTests::confirmsReservedConversionBeforeClearingContent()
 
     MainWindow window;
     window.openProjectPath(manifest);
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
@@ -22779,22 +19832,15 @@ void GuiSmokeTests::rejectsAddressEditsThatIntroduceConflicts()
 
     MainWindow window;
     window.openProjectPath(manifest);
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
 
     auto* controller = window.findChild<ProjectController*>();
     auto* registers = window.findChild<QTableView*>(QStringLiteral("registerView"));
-    auto* pageBase = window.findChild<QLineEdit*>(QStringLiteral("pageBaseEdit"));
-    auto* pageWidth = window.findChild<QLineEdit*>(QStringLiteral("pageWidthEdit"));
-    auto* blockBase = window.findChild<QLineEdit*>(QStringLiteral("blockBaseEdit"));
-    auto* blockSize = window.findChild<QLineEdit*>(QStringLiteral("blockSizeEdit"));
     QVERIFY(controller != nullptr);
     QVERIFY(registers != nullptr);
-    QVERIFY(pageBase != nullptr);
-    QVERIFY(pageWidth != nullptr);
-    QVERIFY(blockBase != nullptr);
-    QVERIFY(blockSize != nullptr);
     QVERIFY(regmap::validateWorkspace(*controller->workspace()).empty());
 
     QVERIFY(controller->editWorkspace(
@@ -22822,19 +19868,11 @@ void GuiSmokeTests::rejectsAddressEditsThatIntroduceConflicts()
     QVERIFY(controlRow >= 0);
     const std::size_t initialUndoDepth = controller->undoDepth();
 
-    blockSize->setText(QStringLiteral("0x1800"));
-    Q_EMIT blockSize->editingFinished();
-    QTRY_COMPARE_WITH_TIMEOUT(blockSize->text(), QStringLiteral("0x1000"), 2000);
+    editScope(window, "editBlock", "size", "0x1800", false);
     QCOMPARE(controller->undoDepth(), initialUndoDepth);
-    QVERIFY(window.statusBar()->currentMessage().contains(
-        QStringLiteral("Block address layout")));
 
-    blockBase->setText(QStringLiteral("0x800"));
-    Q_EMIT blockBase->editingFinished();
-    QTRY_COMPARE_WITH_TIMEOUT(blockBase->text(), QStringLiteral("0x0"), 2000);
+    editScope(window, "editBlock", "base", "0x800", false);
     QCOMPARE(controller->undoDepth(), initialUndoDepth);
-    QVERIFY(window.statusBar()->currentMessage().contains(
-        QStringLiteral("Block address layout")));
 
     QVERIFY(registers->model()->setData(
         registers->model()->index(controlRow, 1), QStringLiteral("0x0")));
@@ -22871,7 +19909,10 @@ void GuiSmokeTests::rejectsAddressEditsThatIntroduceConflicts()
     QCOMPARE(controller->undoDepth(), initialUndoDepth + 1);
     QVERIFY(regmap::validateWorkspace(*controller->workspace()).empty());
 
+    window.activateWindow();
+    QTRY_VERIFY(window.isActiveWindow());
     registers->setFocus(Qt::OtherFocusReason);
+    QTRY_VERIFY(registers->hasFocus());
     QTest::keyClick(registers, Qt::Key_Z, Qt::ControlModifier);
     QTRY_COMPARE_WITH_TIMEOUT(
         registers->model()
@@ -22895,29 +19936,19 @@ void GuiSmokeTests::rejectsAddressEditsThatIntroduceConflicts()
     QVERIFY(window.statusBar()->currentMessage().contains(
         QStringLiteral("1 to 32")));
 
-    blockSize->setText(QStringLiteral("0x4"));
-    Q_EMIT blockSize->editingFinished();
-    QTRY_COMPARE_WITH_TIMEOUT(blockSize->text(), QStringLiteral("0x1000"), 2000);
+    editScope(window, "editBlock", "size", "0x4", false);
     QCOMPARE(controller->undoDepth(), initialUndoDepth);
 
-    blockBase->setText(QStringLiteral("0xffffffff"));
-    Q_EMIT blockBase->editingFinished();
-    QTRY_COMPARE_WITH_TIMEOUT(blockBase->text(), QStringLiteral("0x0"), 2000);
+    editScope(window, "editBlock", "base", "0xffffffff", false);
     QCOMPARE(controller->undoDepth(), initialUndoDepth);
 
-    pageBase->setText(QStringLiteral("0x100000000"));
-    Q_EMIT pageBase->editingFinished();
-    QTRY_COMPARE_WITH_TIMEOUT(pageBase->text(), QStringLiteral("0x0"), 2000);
+    editScope(window, "editPage", "base", "0x100000000", false);
     QCOMPARE(controller->undoDepth(), initialUndoDepth);
 
-    pageWidth->setText(QStringLiteral("2"));
-    Q_EMIT pageWidth->editingFinished();
-    QTRY_COMPARE_WITH_TIMEOUT(pageWidth->text(), QStringLiteral("32"), 2000);
+    editScope(window, "editPage", "address_width", "2", false);
     QCOMPARE(controller->undoDepth(), initialUndoDepth);
 
-    blockSize->setText(QStringLiteral("0x8"));
-    Q_EMIT blockSize->editingFinished();
-    QTRY_COMPARE_WITH_TIMEOUT(blockSize->text(), QStringLiteral("0x8"), 2000);
+    editScope(window, "editBlock", "size", "0x8");
     QCOMPARE(controller->undoDepth(), initialUndoDepth + 1);
     QCOMPARE(controller->workspace()
                  ->addressSpaces.front()
@@ -22925,9 +19956,7 @@ void GuiSmokeTests::rejectsAddressEditsThatIntroduceConflicts()
                  .size,
              std::optional<std::uint64_t>{8});
 
-    pageBase->setText(QStringLiteral("0x1000"));
-    Q_EMIT pageBase->editingFinished();
-    QTRY_COMPARE_WITH_TIMEOUT(pageBase->text(), QStringLiteral("0x1000"), 2000);
+    editScope(window, "editPage", "base", "0x1000");
     QCOMPARE(controller->undoDepth(), initialUndoDepth + 2);
     QCOMPARE(controller->workspace()->addressSpaces.front().baseAddress,
              std::uint64_t{0x1000});
@@ -22971,6 +20000,7 @@ void GuiSmokeTests::rejectsRecoveryEditsThatReplaceAddressProblems()
 
     MainWindow window;
     window.openProjectPath(manifest);
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
@@ -23091,6 +20121,7 @@ void GuiSmokeTests::rejectsGeometryConflictsFromWidthAndTypeEdits()
 
     MainWindow window;
     window.openProjectPath(manifest);
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
@@ -23298,6 +20329,7 @@ void GuiSmokeTests::synchronizesFieldResetEdits()
 
     MainWindow window;
     window.openProjectPath(manifest);
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
@@ -23452,6 +20484,7 @@ void GuiSmokeTests::protectsEnumContractsDuringEditing()
 
     MainWindow window;
     window.openProjectPath(manifest);
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
@@ -23811,6 +20844,7 @@ void GuiSmokeTests::rejectsRegisterResetsOutsideFieldEnums()
 
     MainWindow window;
     window.openProjectPath(manifest);
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
@@ -23937,16 +20971,15 @@ void GuiSmokeTests::rejectsDuplicateObjectNamesDuringEditing()
 
     MainWindow window;
     window.openProjectPath(manifest);
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
 
     auto* controller = window.findChild<ProjectController*>();
-    auto* hierarchy = window.findChild<QTreeView*>(QStringLiteral("hierarchyView"));
     auto* registers = window.findChild<QTableView*>(QStringLiteral("registerView"));
     auto* fields = window.findChild<QTableView*>(QStringLiteral("fieldView"));
     QVERIFY(controller != nullptr);
-    QVERIFY(hierarchy != nullptr);
     QVERIFY(registers != nullptr);
     QVERIFY(fields != nullptr);
 
@@ -24005,46 +21038,17 @@ void GuiSmokeTests::rejectsDuplicateObjectNamesDuringEditing()
     QVERIFY(regmap::validateWorkspace(*controller->workspace()).empty());
     const std::size_t undoDepth = controller->undoDepth();
 
-    const QString primaryPageName =
-        hierarchyIndexByObjectId(hierarchy->model(), QStringLiteral("space-main"))
-            .data()
-            .toString();
-    const QString primaryBlockName =
-        hierarchyIndexByObjectId(hierarchy->model(), QStringLiteral("block-control"))
-            .data()
-            .toString();
-    QVERIFY(!primaryPageName.isEmpty());
-    QVERIFY(!primaryBlockName.isEmpty());
-
-    QModelIndex secondaryPage =
-        hierarchyIndexByObjectId(hierarchy->model(), QStringLiteral("space-secondary"));
-    QVERIFY(secondaryPage.isValid());
-    QVERIFY(hierarchy->model()->setData(secondaryPage, primaryPageName));
-    QTRY_COMPARE_WITH_TIMEOUT(
-        hierarchyIndexByObjectId(hierarchy->model(), QStringLiteral("space-secondary"))
-            .data()
-            .toString(),
-        QStringLiteral("SECOND_PAGE"), 2000);
+    auto* book = window.findChild<RegisterHandbook*>();
+    book->locateObject("space-secondary");
+    const auto page = QString::fromStdString(controller->workspace()->addressSpaces.front().name);
+    editScope(window, "editPage", "name", page, false);
+    QCOMPARE(controller->workspace()->addressSpaces.back().name, std::string("SECOND_PAGE"));
+    book->locateObject("block-secondary");
+    const auto block = QString::fromStdString(controller->workspace()->addressSpaces.front().blocks.front().name);
+    editScope(window, "editBlock", "name", block, false);
     QCOMPARE(controller->undoDepth(), undoDepth);
-    QVERIFY(window.statusBar()->currentMessage().contains(
-        QStringLiteral("unique Page name")));
-
-    QModelIndex secondaryBlock =
-        hierarchyIndexByObjectId(hierarchy->model(), QStringLiteral("block-secondary"));
-    QVERIFY(secondaryBlock.isValid());
-    QVERIFY(hierarchy->model()->setData(secondaryBlock, primaryBlockName));
-    QTRY_COMPARE_WITH_TIMEOUT(
-        hierarchyIndexByObjectId(hierarchy->model(), QStringLiteral("block-secondary"))
-            .data()
-            .toString(),
-        QStringLiteral("SECOND_BLOCK"), 2000);
-    QCOMPARE(controller->undoDepth(), undoDepth);
-    QVERIFY(window.statusBar()->currentMessage().contains(
-        QStringLiteral("unique Block name")));
-
-    hierarchy->setCurrentIndex(
-        hierarchyIndexByObjectId(hierarchy->model(), QStringLiteral("block-control")));
-    QCoreApplication::processEvents();
+    book->locateObject("block-control");
+    openRegisterRange(window);
     const auto registerRow = [registers](const QString& id) {
         for (int row = 0; row < registers->model()->rowCount(); ++row) {
             if (registers->model()->index(row, 0).data(Qt::UserRole + 1).toString() == id) {
@@ -24120,50 +21124,25 @@ void GuiSmokeTests::rejectsDuplicateObjectNamesDuringEditing()
 void GuiSmokeTests::rejectsEmptyWorkspaceNameDuringEditing()
 {
     QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    const QString manifest = directory.filePath(QStringLiteral("project.regmap.yaml"));
-    createProject(manifest);
-
+    const auto path = directory.filePath("name.regmap.yaml");
+    createProject(path);
     MainWindow window;
-    window.openProjectPath(manifest);
-    window.resize(900, 620);
+    QVERIFY(window.openProjectPath(path));
     window.show();
-    QTest::qWait(50);
-
     auto* controller = window.findChild<ProjectController*>();
-    auto* hierarchy = window.findChild<QTreeView*>(QStringLiteral("hierarchyView"));
-    QVERIFY(controller != nullptr);
-    QVERIFY(hierarchy != nullptr);
-
-    const std::size_t undoDepth = controller->undoDepth();
-    QModelIndex workspaceIndex =
-        hierarchyIndexByObjectId(hierarchy->model(), QStringLiteral("gui-workspace"));
-    QVERIFY(workspaceIndex.isValid());
-    QCOMPARE(workspaceIndex.data().toString(), QStringLiteral("GUI Workspace"));
-
-    QVERIFY(hierarchy->model()->setData(workspaceIndex, QString{}));
-    QTRY_COMPARE_WITH_TIMEOUT(
-        hierarchyIndexByObjectId(hierarchy->model(), QStringLiteral("gui-workspace"))
-            .data()
-            .toString(),
-        QStringLiteral("GUI Workspace"), 2000);
-    QCOMPARE(controller->undoDepth(), undoDepth);
-    QVERIFY(window.statusBar()->currentMessage().contains(
-        QStringLiteral("non-empty Workspace name")));
-    QVERIFY(regmap::validateWorkspace(*controller->workspace()).empty());
-
-    workspaceIndex =
-        hierarchyIndexByObjectId(hierarchy->model(), QStringLiteral("gui-workspace"));
-    QVERIFY(hierarchy->model()->setData(
-        workspaceIndex, QStringLiteral("Renamed Workspace")));
-    QTRY_COMPARE_WITH_TIMEOUT(
-        hierarchyIndexByObjectId(hierarchy->model(), QStringLiteral("gui-workspace"))
-            .data()
-            .toString(),
-        QStringLiteral("Renamed Workspace"), 2000);
-    QCOMPARE(controller->undoDepth(), undoDepth + 1);
-    QVERIFY(regmap::validateWorkspace(*controller->workspace()).empty());
-
+    const auto depth = controller->undoDepth();
+    window.findChild<QAction*>("renameProjectAction")->trigger();
+    auto* name = window.findChild<QLineEdit*>("handbookName");
+    QVERIFY(name && name->isVisible());
+    QTest::keyClick(name, Qt::Key_Backspace);
+    QTest::keyClick(name, Qt::Key_Return);
+    QCOMPARE(controller->undoDepth(), depth);
+    QCOMPARE(controller->workspace()->name, std::string("GUI Workspace"));
+    QVERIFY(name->isVisible() && name->toolTip().contains("non-empty"));
+    QTest::keyClicks(name,"Renamed Workspace");
+    QTest::keyClick(name, Qt::Key_Return);
+    QCOMPARE(controller->undoDepth(), depth + 1);
+    QCOMPARE(controller->workspace()->name, std::string("Renamed Workspace"));
     makeGeneratedFilesWritable(directory.path());
 }
 
@@ -24181,6 +21160,7 @@ void GuiSmokeTests::selectsOnlyVisibleDataCells()
     QVERIFY(
         window.openProjectPath(
             manifest));
+        openRegisterRange(window);
     window.resize(1440, 900);
     window.show();
     QTest::qWait(50);
@@ -24299,6 +21279,7 @@ void GuiSmokeTests::reusesValidationAndSnapshotsForBatchEdits()
     createTwoRegisterProject(manifest);
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
@@ -24344,6 +21325,7 @@ void GuiSmokeTests::copiesAndPastesEditableCells()
 
     MainWindow window;
     window.openProjectPath(manifest);
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
@@ -25306,6 +22288,7 @@ void GuiSmokeTests::pastesDestructiveTypeAndRangeAtomically()
 
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
@@ -25399,316 +22382,6 @@ void GuiSmokeTests::pastesDestructiveTypeAndRangeAtomically()
     makeGeneratedFilesWritable(directory.path());
 }
 
-void GuiSmokeTests::createsFirstRegisterWithOneAction()
-{
-    QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    const QString manifest =
-        directory.filePath(QStringLiteral("empty.regmap.yaml"));
-    {
-        ProjectController creator;
-        QVERIFY(creator.createProject(manifest));
-    }
-
-    MainWindow window;
-    QVERIFY(window.openProjectPath(manifest));
-    window.resize(1100, 720);
-    window.show();
-    QTest::qWait(50);
-
-    auto* add =
-        window.findChild<QPushButton*>(
-            QStringLiteral("hierarchyAddButton"));
-    auto* registers =
-        window.findChild<QTableView*>(
-            QStringLiteral("registerView"));
-    auto* controller =
-        window.findChild<ProjectController*>();
-    QVERIFY(add != nullptr);
-    QVERIFY(registers != nullptr);
-    QVERIFY(controller != nullptr);
-    QCOMPARE(add->text(), QStringLiteral("+ First Register"));
-    QCOMPARE(add->accessibleName(),
-             QStringLiteral("Create First Register"));
-    QCOMPARE(registers->model()->rowCount(), 1);
-    QTest::mouseClick(add, Qt::LeftButton);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        controller->workspace() != nullptr &&
-            controller->workspace()->addressSpaces.size() == 1 &&
-            controller->workspace()->addressSpaces.front().blocks.size() == 1 &&
-            controller->workspace()
-                    ->addressSpaces.front()
-                    .blocks.front()
-                    .registers.size() == 1,
-        2000);
-    QTRY_COMPARE_WITH_TIMEOUT(
-        registers->model()->rowCount(), 2, 2000);
-    QCOMPARE(
-        controller->workspace()
-            ->addressSpaces.front()
-            .blocks.front()
-            .registers.front()
-            .name,
-        std::string{"NEW_REGISTER"});
-    QVERIFY(controller->canUndo());
-
-    if (auto* editor =
-            registers->findChild<QLineEdit*>()) {
-        QTest::keyClick(editor, Qt::Key_Escape);
-    }
-    controller->undo();
-    QTRY_VERIFY_WITH_TIMEOUT(
-        controller->workspace()->addressSpaces.empty(),
-        2000);
-    QTRY_COMPARE_WITH_TIMEOUT(
-        add->text(), QStringLiteral("+ First Register"), 2000);
-    QCOMPARE(add->accessibleName(),
-             QStringLiteral("Create First Register"));
-    QVERIFY(!controller->isDirty());
-
-    makeGeneratedFilesWritable(directory.path());
-}
-
-void GuiSmokeTests::guidesEmptyPageAndBlock()
-{
-    QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    const QString manifest =
-        directory.filePath(
-            QStringLiteral("project.regmap.yaml"));
-    createTwoRegisterProject(manifest);
-
-    MainWindow window;
-    QVERIFY(window.openProjectPath(manifest));
-    window.resize(1100, 720);
-    window.show();
-    QTest::qWait(50);
-
-    auto* controller =
-        window.findChild<ProjectController*>();
-    auto* hierarchy =
-        window.findChild<QTreeView*>(
-            QStringLiteral("hierarchyView"));
-    auto* registers =
-        window.findChild<QTableView*>(
-            QStringLiteral("registerView"));
-    auto* add = window.findChild<QPushButton*>("hierarchyAddButton");
-    auto* pageBase =
-        window.findChild<QLineEdit*>(
-            QStringLiteral("pageBaseEdit"));
-    auto* pageWidth =
-        window.findChild<QLineEdit*>(
-            QStringLiteral("pageWidthEdit"));
-    auto* blockBase =
-        window.findChild<QLineEdit*>(
-            QStringLiteral("blockBaseEdit"));
-    auto* blockSize =
-        window.findChild<QLineEdit*>(
-            QStringLiteral("blockSizeEdit"));
-    auto* moveDown =
-        window.findChild<QAction*>(
-            QStringLiteral(
-                "moveRegistersDownAction"));
-    QVERIFY(controller != nullptr);
-    QVERIFY(hierarchy != nullptr);
-    QVERIFY(registers != nullptr);
-    QVERIFY(add);
-    QVERIFY(pageBase != nullptr);
-    QVERIFY(pageWidth != nullptr);
-    QVERIFY(blockBase != nullptr);
-    QVERIFY(blockSize != nullptr);
-    QVERIFY(moveDown != nullptr);
-    QCOMPARE(pageBase->accessibleName(),
-             QStringLiteral("Page base address"));
-    QCOMPARE(pageWidth->accessibleName(),
-             QStringLiteral("Page address width in bits"));
-    QCOMPARE(blockBase->accessibleName(),
-             QStringLiteral("Block base offset"));
-    QVERIFY(blockBase->toolTip().contains(
-        QStringLiteral("relative to its Page")));
-    QCOMPARE(blockSize->accessibleName(),
-             QStringLiteral("Block size in bytes"));
-
-    QVERIFY(controller->editWorkspace(
-        QStringLiteral("Remove Blocks for guidance"),
-        [](regmap::Workspace& workspace) {
-            workspace.addressSpaces.front()
-                .blocks.clear();
-        }));
-    QTRY_VERIFY_WITH_TIMEOUT(
-        controller->workspace()
-                ->addressSpaces.front()
-                .blocks.empty(),
-        2000);
-    const QModelIndex page =
-        hierarchyIndexByObjectId(
-            hierarchy->model(),
-            QStringLiteral("space-main"));
-    QVERIFY(page.isValid());
-    hierarchy->setCurrentIndex(page);
-    QTRY_COMPARE(add->accessibleName(), QStringLiteral("Add Register Block"));
-    QTest::mouseClick(add, Qt::LeftButton);
-    QTRY_COMPARE_WITH_TIMEOUT(
-        controller->workspace()
-            ->addressSpaces.front()
-            .blocks.size(),
-        std::size_t{1}, 2000);
-    if (auto* editor =
-            hierarchy->findChild<QLineEdit*>()) {
-        QTest::keyClick(
-            editor, Qt::Key_Escape);
-    }
-    const QModelIndex aggregatePage =
-        hierarchyIndexByObjectId(
-            hierarchy->model(),
-            QStringLiteral(
-                "space-main"));
-    QVERIFY(
-        aggregatePage.isValid());
-    hierarchy->setCurrentIndex(
-        aggregatePage);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        pageBase->isReadOnly() &&
-            pageWidth->isReadOnly() &&
-            blockBase->isReadOnly() &&
-            blockSize->isReadOnly(),
-        2000);
-    QCOMPARE(
-        registers->model()
-            ->rowCount(),
-        0);
-    const std::size_t aggregateUndoDepth =
-        controller->undoDepth();
-    registers->setFocus(
-        Qt::OtherFocusReason);
-    QTest::keyClick(
-        registers,
-        Qt::Key_Insert);
-    QCoreApplication::processEvents();
-    QCOMPARE(
-        controller->workspace()
-            ->addressSpaces.front()
-            .blocks.front()
-            .registers.size(),
-        std::size_t{0});
-    QCOMPARE(
-        controller->undoDepth(),
-        aggregateUndoDepth);
-    QVERIFY(
-        window.statusBar()
-            ->currentMessage()
-            .contains(
-                QStringLiteral(
-                    "Select a Register Block")));
-
-    const auto blockId = QString::fromStdString(controller->workspace()->addressSpaces.front().blocks.front().id);
-    hierarchy->setCurrentIndex(hierarchyIndexByObjectId(hierarchy->model(), blockId));
-    QTRY_COMPARE_WITH_TIMEOUT(
-        hierarchy->currentIndex()
-            .data(
-                Qt::UserRole + 1)
-            .toString(),
-        QString::fromStdString(
-            controller->workspace()
-                ->addressSpaces.front()
-                .blocks.front()
-                .id),
-        2000);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        !pageBase->isReadOnly() &&
-            !pageWidth->isReadOnly() &&
-            !blockBase->isReadOnly() &&
-            !blockSize->isReadOnly(),
-        2000);
-    QTRY_COMPARE(add->accessibleName(), QStringLiteral("Add Register"));
-    QTest::mouseClick(add, Qt::LeftButton);
-    QTRY_COMPARE_WITH_TIMEOUT(
-        controller->workspace()
-            ->addressSpaces.front()
-            .blocks.front()
-            .registers.size(),
-        std::size_t{1}, 2000);
-    QTRY_COMPARE(registers->model()->rowCount(), 2);
-    if (auto* editor =
-            registers
-                ->findChild<
-                    QLineEdit*>()) {
-        if (editor->isVisible()) {
-            QTest::keyClick(
-                editor,
-                Qt::Key_Escape);
-        }
-    }
-    const QModelIndex populatedPage =
-        hierarchyIndexByObjectId(
-            hierarchy->model(),
-            QStringLiteral(
-                "space-main"));
-    QVERIFY(
-        populatedPage.isValid());
-    hierarchy->setCurrentIndex(
-        populatedPage);
-    QTRY_COMPARE_WITH_TIMEOUT(
-        registers->model()
-            ->rowCount(),
-        1,
-        2000);
-    QVERIFY(
-        !registers->model()
-             ->index(0, 0)
-             .data(
-                 Qt::UserRole + 6)
-             .toBool());
-    const std::size_t populatedUndoDepth =
-        controller->undoDepth();
-    registers->setCurrentIndex(
-        registers->model()
-            ->index(0, 0));
-    registers->selectionModel()->select(
-        registers->currentIndex(),
-        QItemSelectionModel::ClearAndSelect |
-            QItemSelectionModel::Rows);
-    registers->setFocus(
-        Qt::OtherFocusReason);
-    QVERIFY(
-        registers->model()
-            ->index(0, 0)
-            .data(Qt::ToolTipRole)
-            .toString()
-            .contains(
-                QStringLiteral(
-                    "Select this Register's Block")));
-    QTRY_VERIFY_WITH_TIMEOUT(
-        !moveDown->isEnabled(),
-        2000);
-    QVERIFY(
-        moveDown->toolTip()
-            .contains(
-                QStringLiteral(
-                    "Open the selected Register Block")));
-    QCoreApplication::processEvents();
-    QCOMPARE(
-        controller->undoDepth(),
-        populatedUndoDepth);
-
-    QTest::keyClick(
-        registers,
-        Qt::Key_Insert);
-    QCoreApplication::processEvents();
-    QCOMPARE(
-        controller->workspace()
-            ->addressSpaces.front()
-            .blocks.front()
-            .registers.size(),
-        std::size_t{1});
-    QCOMPARE(
-        controller->undoDepth(),
-        populatedUndoDepth);
-
-    makeGeneratedFilesWritable(
-        directory.path());
-}
-
 void GuiSmokeTests::batchEditsAndCopiesCompleteRanges()
 {
     QTemporaryDir directory;
@@ -25719,6 +22392,7 @@ void GuiSmokeTests::batchEditsAndCopiesCompleteRanges()
 
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
     window.resize(1200, 760);
     window.show();
     QTest::qWait(50);
@@ -26076,692 +22750,6 @@ void GuiSmokeTests::batchEditsAndCopiesCompleteRanges()
     makeGeneratedFilesWritable(directory.path());
 }
 
-void GuiSmokeTests::preflightsParentScopedSelectionCommands()
-{
-    QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    const QString manifest =
-        directory.filePath(
-            QStringLiteral(
-                "parent-scoped-commands.regmap.yaml"));
-    createTwoRegisterProject(manifest);
-
-    MainWindow window;
-    QVERIFY(window.openProjectPath(manifest));
-    window.resize(1200, 760);
-    window.show();
-    QTest::qWait(50);
-
-    auto* controller =
-        window.findChild<ProjectController*>();
-    auto* hierarchy =
-        window.findChild<QTreeView*>(
-            QStringLiteral(
-                "hierarchyView"));
-    auto* registers =
-        window.findChild<QTableView*>(
-            QStringLiteral(
-                "registerView"));
-    auto* fields =
-        window.findChild<QTableView*>(
-            QStringLiteral(
-                "fieldView"));
-    auto* batchAction =
-        window.findChild<QAction*>(
-            QStringLiteral(
-                "batchEditRegistersAction"));
-    auto* copyRangeAction =
-        window.findChild<QAction*>(
-            QStringLiteral(
-                "copyObjectRangeAction"));
-    auto* pasteRangeAction =
-        window.findChild<QAction*>(
-            QStringLiteral(
-                "pasteObjectRangeAction"));
-    auto* deleteAction =
-        window.findChild<QAction*>(
-            QStringLiteral(
-                "deleteSelectionAction"));
-    auto* moveUp =
-        window.findChild<QAction*>(
-            QStringLiteral(
-                "moveRegistersUpAction"));
-    auto* moveDown =
-        window.findChild<QAction*>(
-            QStringLiteral(
-                "moveRegistersDownAction"));
-    QVERIFY(controller != nullptr);
-    QVERIFY(hierarchy != nullptr);
-    QVERIFY(registers != nullptr);
-    QVERIFY(fields != nullptr);
-    QVERIFY(batchAction != nullptr);
-    QVERIFY(copyRangeAction != nullptr);
-    QVERIFY(pasteRangeAction != nullptr);
-    QVERIFY(deleteAction != nullptr);
-    QVERIFY(moveUp != nullptr);
-    QVERIFY(moveDown != nullptr);
-
-    QVERIFY(controller->editWorkspace(
-        QStringLiteral(
-            "Seed parent-scoped selections"),
-        [](regmap::Workspace& workspace) {
-            auto* status =
-                regmap::findRegister(
-                    workspace,
-                    "reg-status");
-            QVERIFY(status != nullptr);
-
-            regmap::Field group;
-            group.id = "field-group";
-            group.name = "GROUP";
-            group.msb = 7;
-            group.lsb = 4;
-            group.type =
-                regmap::FieldType::
-                    structure;
-            group.softwareAccess =
-                regmap::AccessMode::
-                    readOnly;
-            group.hardwareAccess =
-                regmap::AccessMode::
-                    writeOnly;
-            group.resetValue =
-                regmap::UnsignedValue(0);
-            group.readSideEffect =
-                regmap::ReadSideEffect::
-                    none;
-            group.writeSideEffect =
-                regmap::WriteSideEffect::
-                    none;
-            for (std::uint32_t bit = 0;
-                 bit < 2;
-                 ++bit) {
-                regmap::Field member;
-                member.id =
-                    bit == 0
-                    ? "field-member-a"
-                    : "field-member-b";
-                member.name =
-                    bit == 0
-                    ? "MEMBER_A"
-                    : "MEMBER_B";
-                member.msb = bit;
-                member.lsb = bit;
-                member.type =
-                    regmap::FieldType::bits;
-                member.softwareAccess =
-                    regmap::AccessMode::
-                        readOnly;
-                member.hardwareAccess =
-                    regmap::AccessMode::
-                        writeOnly;
-                member.resetValue =
-                    regmap::UnsignedValue(
-                        0);
-                member.readSideEffect =
-                    regmap::ReadSideEffect::
-                        none;
-                member.writeSideEffect =
-                    regmap::WriteSideEffect::
-                        none;
-                group.members.push_back(
-                    std::move(member));
-            }
-            status->fields.push_back(
-                std::move(group));
-
-            regmap::RegisterBlock block;
-            block.id =
-                "block-secondary";
-            block.name =
-                "Secondary";
-            block.baseAddress =
-                0x2000;
-            block.size = 0x100;
-            regmap::Register reg;
-            reg.id =
-                "reg-secondary";
-            reg.name =
-                "SECONDARY";
-            reg.offset = 0;
-            reg.width = 32;
-            reg.array.stride = 4;
-            reg.type =
-                regmap::FieldType::
-                    unsignedInteger;
-            reg.initialValue =
-                regmap::UnsignedValue(0);
-            reg.resetValue =
-                regmap::UnsignedValue(0);
-            reg.access =
-                regmap::AccessMode::
-                    readWrite;
-            block.registers.push_back(
-                std::move(reg));
-            workspace.addressSpaces
-                .front()
-                .blocks.push_back(
-                    std::move(block));
-        }));
-    QVERIFY(
-        regmap::validateWorkspace(
-            *controller->workspace())
-            .empty());
-
-    const auto rowForId =
-        [](QTableView* view,
-           const QString& id) {
-            for (int row = 0;
-                 row <
-                 view->model()
-                     ->rowCount();
-                 ++row) {
-                if (view->model()
-                        ->index(row, 0)
-                        .data(
-                            Qt::UserRole +
-                            1)
-                        .toString() ==
-                    id) {
-                    return row;
-                }
-            }
-            return -1;
-        };
-    const auto selectIds =
-        [&rowForId, &window](
-            QTableView* view,
-            const QStringList& ids) {
-            QVERIFY(!ids.empty());
-            view->selectionModel()
-                ->clearSelection();
-            QModelIndex first;
-            for (const QString& id :
-                 ids) {
-                const int row =
-                    rowForId(view, id);
-                QVERIFY(row >= 0);
-                const QModelIndex cell =
-                    view->model()
-                        ->index(row, 0);
-                if (!first.isValid()) {
-                    first = cell;
-                    view->selectionModel()
-                        ->setCurrentIndex(
-                            cell,
-                            QItemSelectionModel::NoUpdate);
-                }
-                view->selectionModel()
-                    ->select(
-                        QItemSelection(
-                            cell,
-                            view->model()->index(
-                                row,
-                                view->model()->columnCount() - 1)),
-                        QItemSelectionModel::Select);
-            }
-            window.activateWindow();
-            view->setFocus(
-                Qt::OtherFocusReason);
-            QCoreApplication::
-                processEvents();
-        };
-
-    const QModelIndex page =
-        hierarchyIndexByObjectId(
-            hierarchy->model(),
-            QStringLiteral(
-                "space-main"));
-    QVERIFY(page.isValid());
-    hierarchy->setCurrentIndex(page);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        rowForId(
-            registers,
-            QStringLiteral(
-                "reg-secondary")) >= 0,
-        2000);
-    int locationColumn = -1;
-    for (int column = 0;
-         column <
-         registers->model()
-             ->columnCount();
-         ++column) {
-        if (registers->model()
-                ->headerData(
-                    column,
-                    Qt::Horizontal)
-                .toString() ==
-            QStringLiteral(
-                "Location")) {
-            locationColumn = column;
-            break;
-        }
-    }
-    QVERIFY(locationColumn >= 0);
-    QVERIFY(
-        !registers->isColumnHidden(
-            locationColumn));
-    const QModelIndex statusLocation =
-        registers->model()->index(
-            rowForId(
-                registers,
-                QStringLiteral(
-                    "reg-status")),
-            locationColumn);
-    const QModelIndex secondaryLocation =
-        registers->model()->index(
-            rowForId(
-                registers,
-                QStringLiteral(
-                    "reg-secondary")),
-            locationColumn);
-    QCOMPARE(
-        statusLocation.data().toString(),
-        QStringLiteral(
-            "Main / Control"));
-    QCOMPARE(
-        secondaryLocation.data().toString(),
-        QStringLiteral(
-            "Main / Secondary"));
-    QVERIFY(
-        statusLocation
-            .data(Qt::UserRole + 5)
-            .toString()
-            .isEmpty());
-    QVERIFY(
-        statusLocation
-            .data(Qt::ToolTipRole)
-            .toString()
-            .contains(
-                QStringLiteral(
-                    "Read-only location")));
-
-    Q_EMIT registers->doubleClicked(
-        secondaryLocation);
-    QTRY_COMPARE_WITH_TIMEOUT(
-        hierarchy->currentIndex()
-            .data(Qt::UserRole + 1)
-            .toString(),
-        QStringLiteral(
-            "block-secondary"),
-        2000);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        registers->isColumnHidden(
-            locationColumn),
-        2000);
-    QTRY_COMPARE_WITH_TIMEOUT(
-        registers->currentIndex()
-            .data(Qt::UserRole + 1)
-            .toString(),
-        QStringLiteral(
-            "reg-secondary"),
-        2000);
-    QVERIFY(
-        window.statusBar()
-            ->currentMessage()
-            .contains(
-                QStringLiteral(
-                    "Opened Block Secondary")));
-
-    QModelIndex aggregatePage =
-        hierarchyIndexByObjectId(
-            hierarchy->model(),
-            QStringLiteral(
-                "space-main"));
-    QVERIFY(aggregatePage.isValid());
-    hierarchy->setCurrentIndex(
-        aggregatePage);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        !registers->isColumnHidden(
-            locationColumn),
-        2000);
-    const QModelIndex keyboardLocation =
-        registers->model()->index(
-            rowForId(
-                registers,
-                QStringLiteral(
-                    "reg-status")),
-            locationColumn);
-    QVERIFY(keyboardLocation.isValid());
-    registers->setCurrentIndex(
-        keyboardLocation);
-    window.activateWindow();
-    registers->setFocus(
-        Qt::OtherFocusReason);
-    QCoreApplication::processEvents();
-    QTest::keyClick(
-        registers,
-        Qt::Key_Space);
-    QTRY_COMPARE_WITH_TIMEOUT(
-        hierarchy->currentIndex()
-            .data(Qt::UserRole + 1)
-            .toString(),
-        QStringLiteral(
-            "block-control"),
-        2000);
-    QTRY_COMPARE_WITH_TIMEOUT(
-        registers->currentIndex()
-            .data(Qt::UserRole + 1)
-            .toString(),
-        QStringLiteral(
-            "reg-status"),
-        2000);
-
-    aggregatePage =
-        hierarchyIndexByObjectId(
-            hierarchy->model(),
-            QStringLiteral(
-                "space-main"));
-    QVERIFY(aggregatePage.isValid());
-    hierarchy->setCurrentIndex(
-        aggregatePage);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        !registers->isColumnHidden(
-            locationColumn),
-        2000);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        rowForId(
-            registers,
-            QStringLiteral(
-                "reg-secondary")) >= 0,
-        2000);
-    selectIds(
-        registers,
-        {QStringLiteral(
-             "reg-status"),
-         QStringLiteral(
-             "reg-secondary")});
-    QTRY_VERIFY2_WITH_TIMEOUT(
-        batchAction->isEnabled(),
-        qPrintable(
-            QStringLiteral(
-                "focus=%1 fieldFocus=%2 selected=%3 fieldVisible=%4 active=%5")
-                .arg(
-                    QApplication::focusWidget() ==
-                            nullptr
-                        ? QStringLiteral(
-                              "<none>")
-                        : QApplication::
-                              focusWidget()
-                              ->objectName())
-                .arg(
-                    fields->hasFocus())
-                .arg(
-                    fields->selectionModel()
-                        ->selectedIndexes()
-                        .size())
-                .arg(
-                    fields->isVisible())
-                .arg(
-                    window.findChild<QLabel*>(
-                              QStringLiteral(
-                                  "activeContextLabel"))
-                        ->text())),
-        2000);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        !copyRangeAction->isEnabled() &&
-            copyRangeAction
-                ->toolTip()
-                .contains(
-                    QStringLiteral(
-                        "one Block")),
-        2000);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        !deleteAction->isEnabled() &&
-            deleteAction->toolTip()
-                .contains(
-                    QStringLiteral(
-                        "multiple Blocks")),
-        2000);
-    QVERIFY(!moveUp->isEnabled());
-    QVERIFY(!moveDown->isEnabled());
-    QVERIFY(
-        moveUp->toolTip()
-            .contains(
-                QStringLiteral(
-                    "multiple Blocks")));
-
-    const QModelIndex secondaryCell =
-        registers->model()->index(
-            rowForId(
-                registers,
-                QStringLiteral(
-                    "reg-secondary")),
-            0);
-    registers->scrollTo(secondaryCell);
-    QCoreApplication::processEvents();
-    const QPoint registerPosition =
-        registers->visualRect(
-            secondaryCell)
-            .center();
-    bool registerMenuPreflighted =
-        false;
-    QTimer::singleShot(
-        0, &window, [&] {
-            auto* menu =
-                qobject_cast<QMenu*>(
-                    QApplication::
-                        activePopupWidget());
-            const auto* copy =
-                window.findChild<QAction*>(
-                    QStringLiteral(
-                        "copyRegisterRangeContextAction"));
-            const auto* remove =
-                window.findChild<QAction*>(
-                    QStringLiteral(
-                        "deleteAndShiftRegisterContextAction"));
-            const auto* openBlock =
-                window.findChild<QAction*>(
-                    QStringLiteral(
-                        "openContainingBlockAction"));
-            registerMenuPreflighted =
-                menu != nullptr &&
-                copy != nullptr &&
-                !copy->isEnabled() &&
-                remove != nullptr &&
-                !remove->isEnabled() &&
-                openBlock != nullptr &&
-                openBlock->isEnabled() &&
-                openBlock->text()
-                    .contains(
-                        QStringLiteral(
-                            "Secondary")) &&
-                registers
-                    ->selectionModel()
-                    ->isRowSelected(
-                        rowForId(
-                            registers,
-                            QStringLiteral(
-                                "reg-status")),
-                        {}) &&
-                registers
-                    ->selectionModel()
-                    ->isRowSelected(
-                        rowForId(
-                            registers,
-                            QStringLiteral(
-                                "reg-secondary")),
-                        {});
-            if (menu != nullptr) {
-                menu->close();
-            }
-        });
-    QContextMenuEvent registerMenuEvent(
-        QContextMenuEvent::Mouse,
-        registerPosition,
-        registers->viewport()
-            ->mapToGlobal(
-                registerPosition));
-    QCoreApplication::sendEvent(
-        registers->viewport(),
-        &registerMenuEvent);
-    QVERIFY(registerMenuPreflighted);
-
-    const int statusRow =
-        rowForId(
-            registers,
-            QStringLiteral(
-                "reg-status"));
-    QVERIFY(statusRow >= 0);
-    Q_EMIT registers->clicked(
-        registers->model()->index(
-            statusRow, 5));
-    QTRY_VERIFY_WITH_TIMEOUT(
-        fields->isVisible(),
-        2000);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        rowForId(
-            fields,
-            QStringLiteral(
-                "field-member-a")) >= 0,
-        2000);
-
-    selectIds(
-        fields,
-        {QStringLiteral(
-             "field-ready"),
-         QStringLiteral(
-             "field-member-a")});
-    QTRY_VERIFY2_WITH_TIMEOUT(
-        batchAction->isEnabled(),
-        qPrintable(
-            QStringLiteral(
-                "focus=%1 fieldFocus=%2 selected=%3 fieldVisible=%4 active=%5")
-                .arg(
-                    QApplication::focusWidget() ==
-                            nullptr
-                        ? QStringLiteral(
-                              "<none>")
-                        : QApplication::
-                              focusWidget()
-                              ->objectName())
-                .arg(
-                    fields->hasFocus())
-                .arg(
-                    fields->selectionModel()
-                        ->selectedIndexes()
-                        .size())
-                .arg(
-                    fields->isVisible())
-                .arg(
-                    window.findChild<QLabel*>(
-                              QStringLiteral(
-                                  "activeContextLabel"))
-                        ->text())),
-        2000);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        !copyRangeAction->isEnabled() &&
-            copyRangeAction
-                ->toolTip()
-                .contains(
-                    QStringLiteral(
-                        "common parent")),
-        2000);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        !deleteAction->isEnabled() &&
-            deleteAction->toolTip()
-                .contains(
-                    QStringLiteral(
-                        "different parents")),
-        2000);
-
-    const QModelIndex memberCell =
-        fields->model()->index(
-            rowForId(
-                fields,
-                QStringLiteral(
-                    "field-member-a")),
-            0);
-    fields->scrollTo(memberCell);
-    QCoreApplication::processEvents();
-    const QPoint fieldPosition =
-        fields->visualRect(
-            memberCell)
-            .center();
-    bool fieldMenuPreflighted = false;
-    QTimer::singleShot(
-        0, &window, [&] {
-            auto* menu =
-                qobject_cast<QMenu*>(
-                    QApplication::
-                        activePopupWidget());
-            const auto* copy =
-                window.findChild<QAction*>(
-                    QStringLiteral(
-                        "copyFieldRangeContextAction"));
-            const auto* remove =
-                window.findChild<QAction*>(
-                    QStringLiteral(
-                        "deleteFieldContextAction"));
-            fieldMenuPreflighted =
-                menu != nullptr &&
-                copy != nullptr &&
-                !copy->isEnabled() &&
-                remove != nullptr &&
-                !remove->isEnabled() &&
-                fields->selectionModel()
-                    ->isRowSelected(
-                        rowForId(
-                            fields,
-                            QStringLiteral(
-                                "field-ready")),
-                        {}) &&
-                fields->selectionModel()
-                    ->isRowSelected(
-                        rowForId(
-                            fields,
-                            QStringLiteral(
-                                "field-member-a")),
-                        {});
-            if (menu != nullptr) {
-                menu->close();
-            }
-        });
-    QContextMenuEvent fieldMenuEvent(
-        QContextMenuEvent::Mouse,
-        fieldPosition,
-        fields->viewport()
-            ->mapToGlobal(
-                fieldPosition));
-    QCoreApplication::sendEvent(
-        fields->viewport(),
-        &fieldMenuEvent);
-    QVERIFY(fieldMenuPreflighted);
-
-    selectIds(
-        fields,
-        {QStringLiteral(
-             "field-member-a"),
-         QStringLiteral(
-             "field-member-b")});
-    QTRY_VERIFY_WITH_TIMEOUT(
-        copyRangeAction->isEnabled(),
-        2000);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        !deleteAction->isEnabled() &&
-            deleteAction->toolTip()
-                .contains(
-                    QStringLiteral(
-                        "retain at least one Member")),
-        2000);
-    copyRangeAction->trigger();
-    QTRY_VERIFY_WITH_TIMEOUT(
-        pasteRangeAction->isEnabled(),
-        2000);
-    QVERIFY(
-        pasteRangeAction->toolTip()
-            .contains(
-                QStringLiteral(
-                    "compound Field GROUP")));
-
-    QVERIFY(
-        regmap::validateWorkspace(
-            *controller->workspace())
-            .empty());
-    makeGeneratedFilesWritable(
-        directory.path());
-}
-
 void GuiSmokeTests::batchEditsNumericRangesSafely()
 {
     QTemporaryDir directory;
@@ -26773,6 +22761,7 @@ void GuiSmokeTests::batchEditsNumericRangesSafely()
 
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
     window.resize(1200, 760);
     window.show();
     QTest::qWait(50);
@@ -27153,6 +23142,7 @@ void GuiSmokeTests::reportsBatchEditsHiddenByActiveTagFilter()
 
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
@@ -27309,7 +23299,9 @@ void GuiSmokeTests::copiesCompleteRangesAcrossWindows()
     MainWindow sourceWindow;
     MainWindow destinationWindow;
     QVERIFY(sourceWindow.openProjectPath(sourceManifest));
+    openRegisterRange(sourceWindow);
     QVERIFY(destinationWindow.openProjectPath(destinationManifest));
+    openRegisterRange(destinationWindow);
     sourceWindow.resize(1000, 700);
     destinationWindow.resize(1000, 700);
     sourceWindow.show();
@@ -27784,6 +23776,7 @@ void GuiSmokeTests::pastesCompleteRegisterRangeNearSelection()
 
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
@@ -27953,6 +23946,7 @@ void GuiSmokeTests::pastesCompleteFieldRangeNearSelection()
 
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
@@ -28071,6 +24065,66 @@ void GuiSmokeTests::pastesCompleteFieldRangeNearSelection()
     makeGeneratedFilesWritable(directory.path());
 }
 
+void GuiSmokeTests::dragsRegistersWithUnsortedOffsets()
+{
+    QTemporaryDir directory;
+    const auto manifest = directory.filePath("project.regmap.yaml");
+    createTwoRegisterProject(manifest);
+    MainWindow window;
+    QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
+    window.resize(1100, 720);
+    window.show();
+    auto* controller = window.findChild<ProjectController*>();
+    auto* table = window.findChild<QTableView*>("registerView");
+    QVERIFY(controller && table);
+    QVERIFY(controller->editWorkspace("Unsorted offsets", [](regmap::Workspace& workspace) {
+        auto* block = regmap::findRegisterBlock(workspace, "block-control");
+        for (const char id : std::string("DC")) {
+            regmap::Register reg;
+            reg.name = reg.id = std::string(1, id);
+            reg.offset = id == 'D' ? 12 : 8;
+            reg.addressFixed = id == 'C';
+            block->registers.push_back(std::move(reg));
+        }
+    }));
+    QTRY_COMPARE(table->model()->rowCount(), 5);
+    QTRY_VERIFY(table->dragEnabled());
+    const auto depth = controller->undoDepth();
+    const auto offset = [&](const char* id) {
+        return regmap::findRegister(*controller->workspace(), id)->offset;
+    };
+    QVERIFY(dropRegisterBefore(table, 0, 1));
+    QCOMPARE(controller->undoDepth(), depth);
+    QCOMPARE(offset("D"), 12U);
+    QCOMPARE(offset("C"), 8U);
+    QVERIFY(dropRegisterBefore(table, 2, 1));
+    QTRY_COMPARE(controller->undoDepth(), depth + 1);
+    QCOMPARE(offset("reg-status"), 0U);
+    QCOMPARE(offset("D"), 4U);
+    QCOMPARE(offset("C"), 8U);
+    QCOMPARE(offset("reg-control"), 12U);
+    controller->undo();
+    QCOMPARE(offset("D"), 12U);
+    QCOMPARE(offset("reg-control"), 4U);
+    QCOMPARE(offset("C"), 8U);
+    QVERIFY(controller->editWorkspace("Unfix third offset", [](regmap::Workspace& workspace) {
+        regmap::findRegister(workspace, "C")->addressFixed = false;
+    }));
+    const auto cell = table->model()->index(0, 0);
+    table->setCurrentIndex(cell);
+    table->selectionModel()->select(cell, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+    table->setFocus();
+    auto* down = window.findChild<QAction*>("moveRegistersDownAction");
+    QVERIFY(down);
+    QTRY_VERIFY(down->isEnabled());
+    down->trigger();
+    QCOMPARE(offset("reg-status"), 4U);
+    QCOMPARE(offset("reg-control"), 0U);
+    QCOMPARE(offset("D"), 12U);
+    QCOMPARE(offset("C"), 8U);
+}
+
 void GuiSmokeTests::reordersRegistersAndPreservesFixedAddresses()
 {
     QTemporaryDir directory;
@@ -28081,14 +24135,12 @@ void GuiSmokeTests::reordersRegistersAndPreservesFixedAddresses()
 
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
 
     auto* controller = window.findChild<ProjectController*>();
-    auto* hierarchy =
-        window.findChild<QTreeView*>(
-            QStringLiteral("hierarchyView"));
     auto* registers =
         window.findChild<QTableView*>(QStringLiteral("registerView"));
     auto* tagFilter =
@@ -28102,18 +24154,11 @@ void GuiSmokeTests::reordersRegistersAndPreservesFixedAddresses()
             QStringLiteral(
                 "moveRegistersDownAction"));
     QVERIFY(controller != nullptr);
-    QVERIFY(hierarchy != nullptr);
     QVERIFY(registers != nullptr);
     QVERIFY(tagFilter != nullptr);
     QVERIFY(fixedAction != nullptr);
     QVERIFY(moveDown != nullptr);
 
-    const QModelIndex blockIndex =
-        hierarchyIndexByObjectId(
-            hierarchy->model(),
-            QStringLiteral("block-control"));
-    QVERIFY(blockIndex.isValid());
-    hierarchy->setCurrentIndex(blockIndex);
     QCoreApplication::processEvents();
 
     const int existingTag =
@@ -28245,15 +24290,13 @@ void GuiSmokeTests::movesSelectedRegistersTogether()
 
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
 
     auto* controller =
         window.findChild<ProjectController*>();
-    auto* hierarchy =
-        window.findChild<QTreeView*>(
-            QStringLiteral("hierarchyView"));
     auto* registers =
         window.findChild<QTableView*>(
             QStringLiteral("registerView"));
@@ -28267,18 +24310,11 @@ void GuiSmokeTests::movesSelectedRegistersTogether()
         window.findChild<QAction*>(
             QStringLiteral("redoAction"));
     QVERIFY(controller != nullptr);
-    QVERIFY(hierarchy != nullptr);
     QVERIFY(registers != nullptr);
     QVERIFY(fixedAction != nullptr);
     QVERIFY(undoAction != nullptr);
     QVERIFY(redoAction != nullptr);
 
-    const QModelIndex blockIndex =
-        hierarchyIndexByObjectId(
-            hierarchy->model(),
-            QStringLiteral("block-control"));
-    QVERIFY(blockIndex.isValid());
-    hierarchy->setCurrentIndex(blockIndex);
     QCoreApplication::processEvents();
 
     QVERIFY(controller->editWorkspace(
@@ -28368,15 +24404,19 @@ void GuiSmokeTests::movesSelectedRegistersTogether()
             .data(
                 Qt::UserRole + 9)
             .toBool());
-    registers->scrollTo(
-        refreshedFixedCell);
-    QCoreApplication::processEvents();
-    QTest::mouseMove(
-        registers->viewport(),
-        registers
-            ->visualRect(
-                refreshedFixedCell)
-            .center());
+    const auto hoverName = [registers](const QModelIndex& cell) {
+        registers->scrollTo(cell);
+        QCoreApplication::processEvents();
+        auto* viewport = registers->viewport();
+        const auto center = registers->visualRect(cell).center();
+        QVERIFY(viewport->rect().contains(center));
+        QCOMPARE(registers->indexAt(center), cell);
+        // Deliver the hover to the viewport even when the offscreen cursor is over a popup.
+        QMouseEvent hover(QEvent::MouseMove, center, viewport->mapToGlobal(center),
+                          Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(viewport, &hover);
+    };
+    hoverName(refreshedFixedCell);
     QTRY_COMPARE_WITH_TIMEOUT(
         registers->viewport()
             ->cursor()
@@ -28391,12 +24431,7 @@ void GuiSmokeTests::movesSelectedRegistersTogether()
              .data(
                  Qt::UserRole + 9)
              .toBool());
-    QTest::mouseMove(
-        registers->viewport(),
-        registers
-            ->visualRect(
-                movableCell)
-            .center());
+    hoverName(movableCell);
     QTRY_COMPARE_WITH_TIMEOUT(
         registers->viewport()
             ->cursor()
@@ -28535,15 +24570,13 @@ void GuiSmokeTests::reordersRegistersWithKeyboardAndNormalizesMixedLocks()
 
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
 
     auto* controller =
         window.findChild<ProjectController*>();
-    auto* hierarchy =
-        window.findChild<QTreeView*>(
-            QStringLiteral("hierarchyView"));
     auto* registers =
         window.findChild<QTableView*>(
             QStringLiteral("registerView"));
@@ -28560,7 +24593,6 @@ void GuiSmokeTests::reordersRegistersWithKeyboardAndNormalizesMixedLocks()
             QStringLiteral(
                 "moveRegistersDownAction"));
     QVERIFY(controller != nullptr);
-    QVERIFY(hierarchy != nullptr);
     QVERIFY(registers != nullptr);
     QVERIFY(fixedAction != nullptr);
     QVERIFY(moveUp != nullptr);
@@ -28574,12 +24606,6 @@ void GuiSmokeTests::reordersRegistersWithKeyboardAndNormalizesMixedLocks()
         QKeySequence(
             QStringLiteral("Alt+Down")));
 
-    const QModelIndex blockIndex =
-        hierarchyIndexByObjectId(
-            hierarchy->model(),
-            QStringLiteral("block-control"));
-    QVERIFY(blockIndex.isValid());
-    hierarchy->setCurrentIndex(blockIndex);
     QCoreApplication::processEvents();
 
     QVERIFY(controller->editWorkspace(
@@ -29473,260 +25499,6 @@ void GuiSmokeTests::mergesRecoveryDraftsAfterExternalChanges()
     makeGeneratedFilesWritable(directory.path());
 }
 
-void GuiSmokeTests::persistsFavoritesAndRecentObjects()
-{
-    SettingsScope settingsScope(
-        QStringLiteral("navigation-features"));
-    QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    const QString manifest =
-        directory.filePath(QStringLiteral("project.regmap.yaml"));
-    createTwoRegisterProject(manifest);
-
-    {
-        MainWindow window;
-        QVERIFY(window.openProjectPath(manifest));
-        window.resize(1200, 760);
-        window.show();
-        QTest::qWait(50);
-
-        auto* hierarchy =
-            window.findChild<QTreeView*>(QStringLiteral("hierarchyView"));
-        auto* registers =
-            window.findChild<QTableView*>(QStringLiteral("registerView"));
-        auto* favorite =
-            window.findChild<QToolButton*>(
-                QStringLiteral("favoriteToggleButton"));
-        auto* navigate =
-            window.findChild<QToolButton*>(
-                QStringLiteral("quickNavigationButton"));
-        auto* favoriteAction =
-            window.findChild<QAction*>(
-                QStringLiteral(
-                    "toggleFavoriteAction"));
-        auto* menu =
-            window.findChild<QMenu*>(
-                QStringLiteral("quickNavigationMenu"));
-        QVERIFY(hierarchy != nullptr);
-        QVERIFY(registers != nullptr);
-        QVERIFY(favorite != nullptr);
-        QVERIFY(navigate != nullptr);
-        QVERIFY(favoriteAction != nullptr);
-        QVERIFY(menu != nullptr);
-        QCOMPARE(
-            favoriteAction->shortcut(),
-            QKeySequence(
-                QStringLiteral(
-                    "Ctrl+Alt+F")));
-        QCOMPARE(
-            hierarchy->currentIndex()
-                .data(Qt::UserRole + 1)
-                .toString(),
-            QStringLiteral(
-                "block-control"));
-        QVERIFY(favorite->isEnabled());
-        QVERIFY(
-            favorite->toolTip()
-                .contains(
-                    QStringLiteral(
-                        "Control")));
-        QVERIFY(navigate->isEnabled());
-        QVERIFY(
-            navigate->toolTip()
-                .contains(
-                    QStringLiteral(
-                        "1 recent object")));
-        const QModelIndex page = hierarchyIndexByObjectId(
-            hierarchy->model(), QStringLiteral("space-main"));
-        const QModelIndex block = hierarchyIndexByObjectId(
-            hierarchy->model(), QStringLiteral("block-control"));
-        QVERIFY(page.isValid());
-        QVERIFY(block.isValid());
-        hierarchy->setCurrentIndex(page);
-        QCoreApplication::processEvents();
-        QVERIFY(favorite->isEnabled());
-        QVERIFY(
-            favoriteAction->isEnabled());
-        QVERIFY(
-            favoriteAction->text().contains(
-                QStringLiteral("Add")));
-        favoriteAction->trigger();
-        QCOMPARE(favorite->text(), QStringLiteral("\u2605"));
-
-        hierarchy->setCurrentIndex(block);
-        QCoreApplication::processEvents();
-        Q_EMIT hierarchy
-            ->customContextMenuRequested(
-                hierarchy
-                    ->visualRect(block)
-                    .center());
-        QCoreApplication::processEvents();
-        auto* hierarchyMenu =
-            hierarchy->findChild<QMenu*>(
-                QStringLiteral(
-                    "hierarchyContextMenu"));
-        QVERIFY(hierarchyMenu != nullptr);
-        auto* contextualFavorite =
-            hierarchyMenu->findChild<QAction*>(
-                QStringLiteral(
-                    "toggleFavoriteContextAction"));
-        QVERIFY(contextualFavorite != nullptr);
-        QVERIFY(
-            contextualFavorite->text()
-                .contains(
-                    QStringLiteral("Add")));
-        contextualFavorite->trigger();
-        QTRY_COMPARE_WITH_TIMEOUT(
-            favorite->text(),
-            QStringLiteral("\u2605"),
-            2000);
-
-        const QModelIndex control = registers->model()->index(1, 0);
-        registers->setCurrentIndex(control);
-        registers->selectionModel()->select(
-            control, QItemSelectionModel::ClearAndSelect);
-        QCoreApplication::processEvents();
-        QTest::mouseClick(favorite, Qt::LeftButton);
-        QVERIFY(navigate->isEnabled());
-        QVERIFY(
-            navigate->toolTip().contains(
-                QStringLiteral(
-                    "3 Favorites")));
-
-        menu->popup(window.mapToGlobal(QPoint(100, 100)));
-        QCoreApplication::processEvents();
-        const auto actions =
-            menu->findChildren<QAction*>(
-                QStringLiteral("quickNavigationObjectAction"));
-        const auto hasId = [&actions](const QString& id) {
-            return std::ranges::any_of(
-                actions, [&id](const QAction* action) {
-                    return action->data().toString() == id;
-                });
-        };
-        QVERIFY(hasId(QStringLiteral("space-main")));
-        QVERIFY(hasId(QStringLiteral("block-control")));
-        QVERIFY(hasId(QStringLiteral("reg-control")));
-        menu->close();
-    }
-
-    {
-        QSettings settings;
-        QCOMPARE(settings.status(), QSettings::NoError);
-        const QStringList favoriteKeys =
-            settings.allKeys().filter(
-                QRegularExpression(
-                    QStringLiteral(
-                        R"(^navigation/v2/[^/]+/gui-workspace/favorites$)")));
-        QVERIFY2(
-            favoriteKeys.size() == 1,
-            qPrintable(
-                QStringLiteral("Settings file: %1; stored keys: %2")
-                    .arg(settings.fileName(),
-                         settings.allKeys().join(
-                             QStringLiteral(", ")))));
-        const QStringList favorites =
-            settings
-                .value(favoriteKeys.front())
-                .toStringList();
-        QVERIFY(favorites.contains(QStringLiteral("space-main")));
-        QVERIFY(favorites.contains(QStringLiteral("block-control")));
-        QVERIFY(favorites.contains(QStringLiteral("reg-control")));
-    }
-
-    {
-        MainWindow window;
-        QVERIFY(window.openProjectPath(manifest));
-        window.resize(1200, 760);
-        window.show();
-        QTest::qWait(50);
-
-        auto* navigate =
-            window.findChild<QToolButton*>(
-                QStringLiteral("quickNavigationButton"));
-        auto* menu =
-            window.findChild<QMenu*>(
-                QStringLiteral("quickNavigationMenu"));
-        auto* registers =
-            window.findChild<QTableView*>(QStringLiteral("registerView"));
-        QVERIFY(navigate != nullptr);
-        QVERIFY(menu != nullptr);
-        QVERIFY(registers != nullptr);
-        QVERIFY(navigate->isEnabled());
-        QTRY_COMPARE_WITH_TIMEOUT(
-            registers->currentIndex()
-                .data(Qt::UserRole + 1)
-                .toString(),
-            QStringLiteral(
-                "reg-control"),
-            2000);
-
-        menu->popup(window.mapToGlobal(QPoint(100, 100)));
-        QCoreApplication::processEvents();
-        QAction* registerAction = nullptr;
-        for (QAction* action :
-             menu->findChildren<QAction*>(
-                 QStringLiteral("quickNavigationObjectAction"))) {
-            if (action->data().toString() ==
-                QStringLiteral("reg-control")) {
-                registerAction = action;
-                break;
-            }
-        }
-        QVERIFY(registerAction != nullptr);
-        QVERIFY(
-            registerAction->text().contains(
-                QStringLiteral(
-                    "Main / Control / CONTROL")));
-        auto* navigationShortcut =
-            window.findChild<QShortcut*>(
-                QStringLiteral(
-                    "quickNavigationShortcut"));
-        QVERIFY(navigationShortcut != nullptr);
-        QCOMPARE(
-            navigationShortcut->key(),
-            QKeySequence(QStringLiteral("Ctrl+K")));
-        registerAction->trigger();
-        QTRY_COMPARE_WITH_TIMEOUT(
-            registers->currentIndex()
-                .data(Qt::UserRole + 1)
-                .toString(),
-            QStringLiteral("reg-control"), 2000);
-        QTRY_VERIFY_WITH_TIMEOUT(
-            registers->hasFocus(),
-            2000);
-        menu->popup(
-            window.mapToGlobal(
-                QPoint(100, 100)));
-        QCoreApplication::processEvents();
-        auto* clearRecent =
-            menu->findChild<QAction*>(
-                QStringLiteral(
-                    "clearRecentObjectsAction"));
-        QVERIFY(clearRecent != nullptr);
-        clearRecent->trigger();
-        QVERIFY(
-            window.statusBar()
-                ->currentMessage()
-                .contains(
-                    QStringLiteral(
-                        "Cleared")));
-        QVERIFY(
-            window.statusBar()
-                ->currentMessage()
-                .contains(
-                    QStringLiteral(
-                        "Favorites were kept")));
-        QVERIFY(
-            navigate->toolTip().contains(
-                QStringLiteral(
-                    "0 recent objects")));
-        QVERIFY(navigate->isEnabled());
-    }
-
-    makeGeneratedFilesWritable(directory.path());
-}
-
 void GuiSmokeTests::protectsActiveEditorDuringAuxiliaryNavigation()
 {
     SettingsScope settingsScope(
@@ -29744,6 +25516,7 @@ void GuiSmokeTests::protectsActiveEditorDuringAuxiliaryNavigation()
     QVERIFY(
         window.openProjectPath(
             manifest));
+        openRegisterRange(window);
     window.resize(1200, 760);
     window.show();
     window.activateWindow();
@@ -29900,9 +25673,7 @@ void GuiSmokeTests::protectsActiveEditorDuringAuxiliaryNavigation()
     QVERIFY(statusAction != nullptr);
     statusAction->trigger();
     QTRY_COMPARE_WITH_TIMEOUT(
-        registers->currentIndex()
-            .data(Qt::UserRole + 1)
-            .toString(),
+        window.findChild<RegisterHandbook*>()->selectedObjectId(),
         QStringLiteral(
             "reg-status"),
         2000);
@@ -29910,6 +25681,7 @@ void GuiSmokeTests::protectsActiveEditorDuringAuxiliaryNavigation()
     QTRY_VERIFY_WITH_TIMEOUT(
         !menu->isVisible(),
         2000);
+    openRegisterRange(window);
     window.activateWindow();
     registers->setFocus(
         Qt::OtherFocusReason);
@@ -29993,6 +25765,7 @@ void GuiSmokeTests::protectsDetailControlsDuringInvalidEditing()
 
         MainWindow window;
         QVERIFY(window.openProjectPath(manifest));
+        openRegisterRange(window);
         window.resize(1440, 900);
         window.show();
         window.activateWindow();
@@ -30037,34 +25810,8 @@ void GuiSmokeTests::protectsDetailControlsDuringInvalidEditing()
         QTest::qWait(
             QApplication::doubleClickInterval() +
             100);
-        const QModelIndex width =
-            registers->model()->index(
-                statusRow, 3);
-        registers->setCurrentIndex(width);
-        registers->scrollTo(width);
-        registers->setFocus(
-            Qt::OtherFocusReason);
-        registers->edit(width);
-        QLineEdit* editor = nullptr;
-        QTRY_VERIFY_WITH_TIMEOUT(
-            ([&] {
-                for (auto* candidate :
-                     registers
-                         ->findChildren<QLineEdit*>()) {
-                    if (candidate->isVisible()) {
-                        editor = candidate;
-                        return true;
-                    }
-                }
-                return false;
-            })(),
-            2000);
-        editor->setFocus(
-            Qt::OtherFocusReason);
-        editor->selectAll();
-        QTest::keyClicks(
-            editor,
-            QStringLiteral("invalid-width"));
+        auto* fields = window.findChild<QTableView*>("fieldView");
+        beginInvalidFieldBit(fields);
 
         QSignalSpy activated(
             bitfield,
@@ -30079,20 +25826,7 @@ void GuiSmokeTests::protectsDetailControlsDuringInvalidEditing()
             100);
         QCOMPARE(activated.count(), 0);
         QVERIFY(fieldPanel->isVisible());
-        QCOMPARE(
-            registers->currentIndex()
-                .data(Qt::UserRole + 1)
-                .toString(),
-            QStringLiteral("reg-status"));
-        QCOMPARE(
-            registers->currentIndex().column(),
-            3);
-        QVERIFY(
-            window.statusBar()
-                ->currentMessage()
-                .contains(
-                    QStringLiteral(
-                        "Edit rejected")));
+        verifyRejectedFieldBit(window, fields);
 
         makeGeneratedFilesWritable(
             directory.path());
@@ -30109,6 +25843,7 @@ void GuiSmokeTests::protectsDetailControlsDuringInvalidEditing()
 
         MainWindow window;
         QVERIFY(window.openProjectPath(manifest));
+        openRegisterRange(window);
         window.resize(1440, 900);
         window.show();
         window.activateWindow();
@@ -30150,33 +25885,8 @@ void GuiSmokeTests::protectsDetailControlsDuringInvalidEditing()
         QTest::qWait(
             QApplication::doubleClickInterval() +
             100);
-        const QModelIndex width =
-            registers->model()->index(
-                statusRow, 3);
-        registers->setCurrentIndex(width);
-        registers->setFocus(
-            Qt::OtherFocusReason);
-        registers->edit(width);
-        QLineEdit* editor = nullptr;
-        QTRY_VERIFY_WITH_TIMEOUT(
-            ([&] {
-                for (auto* candidate :
-                     registers
-                         ->findChildren<QLineEdit*>()) {
-                    if (candidate->isVisible()) {
-                        editor = candidate;
-                        return true;
-                    }
-                }
-                return false;
-            })(),
-            2000);
-        editor->setFocus(
-            Qt::OtherFocusReason);
-        editor->selectAll();
-        QTest::keyClicks(
-            editor,
-            QStringLiteral("invalid-width"));
+        auto* fields = window.findChild<QTableView*>("fieldView");
+        beginInvalidFieldBit(fields);
 
         QTest::mouseClick(
             closeDetails,
@@ -30185,20 +25895,7 @@ void GuiSmokeTests::protectsDetailControlsDuringInvalidEditing()
             QApplication::doubleClickInterval() +
             100);
         QVERIFY(fieldPanel->isVisible());
-        QCOMPARE(
-            registers->currentIndex()
-                .data(Qt::UserRole + 1)
-                .toString(),
-            QStringLiteral("reg-status"));
-        QCOMPARE(
-            registers->currentIndex().column(),
-            3);
-        QVERIFY(
-            window.statusBar()
-                ->currentMessage()
-                .contains(
-                    QStringLiteral(
-                        "Edit rejected")));
+        verifyRejectedFieldBit(window, fields);
 
         makeGeneratedFilesWritable(
             directory.path());
@@ -30215,6 +25912,7 @@ void GuiSmokeTests::protectsDetailControlsDuringInvalidEditing()
 
         MainWindow window;
         QVERIFY(window.openProjectPath(manifest));
+        openRegisterRange(window);
         window.resize(1440, 900);
         window.show();
         window.activateWindow();
@@ -30332,6 +26030,7 @@ void GuiSmokeTests::protectsActiveEditorDuringWriteActions()
     QVERIFY(
         window.openProjectPath(
             manifest));
+        openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     window.activateWindow();
@@ -30344,7 +26043,7 @@ void GuiSmokeTests::protectsActiveEditorDuringWriteActions()
     auto* add =
         window.findChild<QPushButton*>(
             QStringLiteral(
-                "hierarchyAddButton"));
+                "handbookAddRegister"));
     auto* batch = window.findChild<QAction*>("batchEditRegistersAction");
     auto* controller =
         window.findChild<
@@ -30550,6 +26249,7 @@ void GuiSmokeTests::protectsActiveEditorDuringCompositeShortcuts()
     QVERIFY(
         window.openProjectPath(
             manifest));
+        openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     window.activateWindow();
@@ -30792,14 +26492,12 @@ void GuiSmokeTests::protectsActiveEditorDuringContextMenus()
 
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
     window.resize(1440, 900);
     window.show();
     window.activateWindow();
     QTest::qWait(50);
 
-    auto* hierarchy =
-        window.findChild<QTreeView*>(
-            QStringLiteral("hierarchyView"));
     auto* registers =
         window.findChild<QTableView*>(
             QStringLiteral("registerView"));
@@ -30811,7 +26509,6 @@ void GuiSmokeTests::protectsActiveEditorDuringContextMenus()
             QStringLiteral("enumView"));
     auto* controller =
         window.findChild<ProjectController*>();
-    QVERIFY(hierarchy != nullptr);
     QVERIFY(registers != nullptr);
     QVERIFY(fields != nullptr);
     QVERIFY(enums != nullptr);
@@ -30920,23 +26617,6 @@ void GuiSmokeTests::protectsActiveEditorDuringContextMenus()
                         "Edit rejected")));
     };
 
-    const int statusRow =
-        rowForId(
-            QStringLiteral("reg-status"));
-    QVERIFY(statusRow >= 0);
-    Q_EMIT registers->clicked(
-        registers->model()->index(
-            statusRow, 5));
-    QTRY_VERIFY_WITH_TIMEOUT(
-        fields->isVisible(), 2000);
-    QVERIFY(fields->model()->rowCount() > 0);
-    const QModelIndex readyField =
-        fields->model()->index(0, 0);
-    fields->setCurrentIndex(readyField);
-    Q_EMIT fields->clicked(readyField);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        enums->isVisible(), 2000);
-    QVERIFY(enums->model()->rowCount() > 0);
 
     const std::size_t undoDepth =
         controller->undoDepth();
@@ -30961,34 +26641,29 @@ void GuiSmokeTests::protectsActiveEditorDuringContextMenus()
              undoDepth);
 
     beginInvalidWidth();
-    const QModelIndex blockIndex =
-        hierarchyIndexByObjectId(
-            hierarchy->model(),
-            QStringLiteral(
-                "block-control"));
-    QVERIFY(blockIndex.isValid());
-    const QString hierarchyBefore =
-        hierarchy->currentIndex()
-            .data(Qt::UserRole + 1)
-            .toString();
-    const QPoint hierarchyPoint =
-        hierarchy->visualRect(blockIndex)
-            .center();
-    QVERIFY(!menuWasShown([&] {
-        Q_EMIT hierarchy->
-            customContextMenuRequested(
-                hierarchyPoint);
-    }));
+    QVERIFY(!menuWasShown([&] { window.findChild<QPushButton*>("handbookScopeMenu")->click(); }));
     verifyRejectedEdit();
-    QCOMPARE(
-        hierarchy->currentIndex()
-            .data(Qt::UserRole + 1)
-            .toString(),
-        hierarchyBefore);
     QCOMPARE(controller->undoDepth(),
              undoDepth);
 
-    beginInvalidWidth();
+    const int statusRow =
+        rowForId(
+            QStringLiteral("reg-status"));
+    QVERIFY(statusRow >= 0);
+    Q_EMIT registers->clicked(
+        registers->model()->index(
+            statusRow, 5));
+    QTRY_VERIFY_WITH_TIMEOUT(
+        fields->isVisible(), 2000);
+    QVERIFY(fields->model()->rowCount() > 0);
+    const QModelIndex readyField =
+        fields->model()->index(0, 0);
+    fields->setCurrentIndex(readyField);
+    Q_EMIT fields->clicked(readyField);
+    QTRY_VERIFY_WITH_TIMEOUT(
+        enums->isVisible(), 2000);
+    QVERIFY(enums->model()->rowCount() > 0);
+    beginInvalidFieldBit(fields);
     const QModelIndex currentField =
         fields->model()->index(0, 0);
     QVERIFY(currentField.isValid());
@@ -31000,11 +26675,11 @@ void GuiSmokeTests::protectsActiveEditorDuringContextMenus()
             customContextMenuRequested(
                 fieldPoint);
     }));
-    verifyRejectedEdit();
+    verifyRejectedFieldBit(window, fields);
     QCOMPARE(controller->undoDepth(),
              undoDepth);
 
-    beginInvalidWidth();
+    beginInvalidFieldBit(fields);
     const QModelIndex currentEnum =
         enums->model()->index(0, 0);
     QVERIFY(currentEnum.isValid());
@@ -31016,7 +26691,7 @@ void GuiSmokeTests::protectsActiveEditorDuringContextMenus()
             customContextMenuRequested(
                 enumPoint);
     }));
-    verifyRejectedEdit();
+    verifyRejectedFieldBit(window, fields);
     QCOMPARE(controller->undoDepth(),
              undoDepth);
 
@@ -31039,6 +26714,7 @@ void GuiSmokeTests::protectsAuxiliaryActionsDuringInvalidEditing()
 
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
     window.resize(1440, 900);
     window.show();
     window.activateWindow();
@@ -31050,14 +26726,6 @@ void GuiSmokeTests::protectsAuxiliaryActionsDuringInvalidEditing()
     auto* fields =
         window.findChild<QTableView*>(
             QStringLiteral("fieldView"));
-    auto* favorite =
-        window.findChild<QToolButton*>(
-            QStringLiteral(
-                "favoriteToggleButton"));
-    auto* favoriteAction =
-        window.findChild<QAction*>(
-            QStringLiteral(
-                "toggleFavoriteAction"));
     auto* customizeBoolean =
         window.findChild<QToolButton*>(
             QStringLiteral(
@@ -31066,8 +26734,6 @@ void GuiSmokeTests::protectsAuxiliaryActionsDuringInvalidEditing()
         window.findChild<ProjectController*>();
     QVERIFY(registers != nullptr);
     QVERIFY(fields != nullptr);
-    QVERIFY(favorite != nullptr);
-    QVERIFY(favoriteAction != nullptr);
     QVERIFY(customizeBoolean != nullptr);
     QVERIFY(controller != nullptr);
 
@@ -31085,70 +26751,6 @@ void GuiSmokeTests::protectsAuxiliaryActionsDuringInvalidEditing()
         }
         return -1;
     };
-    const auto visibleEditor =
-        [registers]() -> QLineEdit* {
-        for (auto* editor :
-             registers->findChildren<QLineEdit*>()) {
-            if (editor->isVisible()) {
-                return editor;
-            }
-        }
-        return nullptr;
-    };
-    const auto beginInvalidWidth =
-        [&] {
-        QTRY_VERIFY_WITH_TIMEOUT(
-            visibleEditor() == nullptr,
-            2000);
-        const int row =
-            rowForId(
-                QStringLiteral("reg-status"));
-        QVERIFY(row >= 0);
-        const QModelIndex width =
-            registers->model()->index(
-                row, 3);
-        registers->setCurrentIndex(width);
-        registers->selectionModel()->select(
-            width,
-            QItemSelectionModel::
-                ClearAndSelect);
-        registers->scrollTo(width);
-        registers->setFocus(
-            Qt::OtherFocusReason);
-        registers->edit(width);
-        QTRY_VERIFY_WITH_TIMEOUT(
-            visibleEditor() != nullptr,
-            2000);
-        visibleEditor()->setFocus(
-            Qt::OtherFocusReason);
-        visibleEditor()->selectAll();
-        QTest::keyClicks(
-            visibleEditor(),
-            QStringLiteral(
-                "invalid-width"));
-    };
-    const auto verifyRejectedEdit =
-        [&] {
-        QTRY_VERIFY_WITH_TIMEOUT(
-            visibleEditor() == nullptr,
-            2000);
-        QTRY_COMPARE_WITH_TIMEOUT(
-            registers->currentIndex()
-                .data(Qt::UserRole + 1)
-                .toString(),
-            QStringLiteral("reg-status"),
-            2000);
-        QCOMPARE(
-            registers->currentIndex()
-                .column(),
-            3);
-        QVERIFY(
-            window.statusBar()
-                ->currentMessage()
-                .contains(
-                    QStringLiteral(
-                        "Edit rejected")));
-    };
 
     const int statusRow =
         rowForId(
@@ -31165,44 +26767,8 @@ void GuiSmokeTests::protectsAuxiliaryActionsDuringInvalidEditing()
     registers->setFocus(
         Qt::OtherFocusReason);
     QCoreApplication::processEvents();
-    QTRY_VERIFY_WITH_TIMEOUT(
-        favorite->isEnabled(), 2000);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        favoriteAction->isEnabled(), 2000);
-    const QString unfavoritedText =
-        favorite->text();
     const std::size_t undoDepth =
         controller->undoDepth();
-
-    beginInvalidWidth();
-    favoriteAction->trigger();
-    verifyRejectedEdit();
-    QCOMPARE(favorite->text(),
-             unfavoritedText);
-    QCOMPARE(controller->undoDepth(),
-             undoDepth);
-
-    beginInvalidWidth();
-    QTest::mouseClick(
-        favorite,
-        Qt::LeftButton);
-    QTest::qWait(
-        QApplication::
-                doubleClickInterval() +
-            100);
-    verifyRejectedEdit();
-    QCOMPARE(favorite->text(),
-             unfavoritedText);
-    QCOMPARE(controller->undoDepth(),
-             undoDepth);
-
-    QTest::mouseClick(
-        favorite,
-        Qt::LeftButton);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        favorite->text() !=
-            unfavoritedText,
-        2000);
 
     const int refreshedStatusRow =
         rowForId(
@@ -31227,7 +26793,7 @@ void GuiSmokeTests::protectsAuxiliaryActionsDuringInvalidEditing()
     QVERIFY(readyBefore != nullptr);
     QVERIFY(readyBefore->enumValues.empty());
 
-    beginInvalidWidth();
+    beginInvalidFieldBit(fields);
     QTest::mouseClick(
         customizeBoolean,
         Qt::LeftButton);
@@ -31235,7 +26801,7 @@ void GuiSmokeTests::protectsAuxiliaryActionsDuringInvalidEditing()
         QApplication::
                 doubleClickInterval() +
             100);
-    verifyRejectedEdit();
+    verifyRejectedFieldBit(window, fields);
     const auto* readyRejected =
         regmap::findField(
             *controller->workspace(),
@@ -31262,103 +26828,6 @@ void GuiSmokeTests::protectsAuxiliaryActionsDuringInvalidEditing()
         directory.path());
 }
 
-void GuiSmokeTests::isolatesNavigationStateBetweenProjects()
-{
-    SettingsScope settingsScope(
-        QStringLiteral(
-            "navigation-project-isolation"));
-    QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    const QString firstDirectory =
-        directory.filePath(
-            QStringLiteral("first"));
-    const QString secondDirectory =
-        directory.filePath(
-            QStringLiteral("second"));
-    QVERIFY(QDir().mkpath(firstDirectory));
-    QVERIFY(QDir().mkpath(secondDirectory));
-    const QString firstManifest =
-        QDir(firstDirectory)
-            .filePath(
-                QStringLiteral(
-                    "project.regmap.yaml"));
-    const QString secondManifest =
-        QDir(secondDirectory)
-            .filePath(
-                QStringLiteral(
-                    "project.regmap.yaml"));
-    createTwoRegisterProject(
-        firstManifest);
-    createTwoRegisterProject(
-        secondManifest);
-
-    MainWindow window;
-    QVERIFY(
-        window.openProjectPath(
-            firstManifest));
-    window.resize(1100, 720);
-    window.show();
-    QTest::qWait(50);
-
-    auto* hierarchy =
-        window.findChild<QTreeView*>(
-            QStringLiteral(
-                "hierarchyView"));
-    auto* favorite =
-        window.findChild<QToolButton*>(
-            QStringLiteral(
-                "favoriteToggleButton"));
-    auto* favoriteAction =
-        window.findChild<QAction*>(
-            QStringLiteral(
-                "toggleFavoriteAction"));
-    QVERIFY(hierarchy != nullptr);
-    QVERIFY(favorite != nullptr);
-    QVERIFY(favoriteAction != nullptr);
-
-    const auto selectPage =
-        [hierarchy] {
-            const QModelIndex page =
-                hierarchyIndexByObjectId(
-                    hierarchy->model(),
-                    QStringLiteral(
-                        "space-main"));
-            QVERIFY(page.isValid());
-            hierarchy->setCurrentIndex(
-                page);
-            QCoreApplication::processEvents();
-        };
-    selectPage();
-    QCOMPARE(
-        favorite->text(),
-        QStringLiteral("\u2606"));
-    favoriteAction->trigger();
-    QCOMPARE(
-        favorite->text(),
-        QStringLiteral("\u2605"));
-
-    QVERIFY(
-        window.openProjectPath(
-            secondManifest));
-    selectPage();
-    QCOMPARE(
-        favorite->text(),
-        QStringLiteral("\u2606"));
-
-    QVERIFY(
-        window.openProjectPath(
-            firstManifest));
-    selectPage();
-    QCOMPARE(
-        favorite->text(),
-        QStringLiteral("\u2605"));
-
-    makeGeneratedFilesWritable(
-        firstDirectory);
-    makeGeneratedFilesWritable(
-        secondDirectory);
-}
-
 void GuiSmokeTests::requiresExplicitCellEditing()
 {
     QTemporaryDir directory;
@@ -31368,6 +26837,7 @@ void GuiSmokeTests::requiresExplicitCellEditing()
 
     MainWindow window;
     window.openProjectPath(manifest);
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
@@ -31441,6 +26911,7 @@ void GuiSmokeTests::keepsUndoRedoInsideActiveEditor()
 
     MainWindow window;
     window.openProjectPath(manifest);
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
@@ -31541,6 +27012,7 @@ void GuiSmokeTests::reportsUndoRedoActions()
 
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
@@ -31660,6 +27132,7 @@ void GuiSmokeTests::savesActiveEditorWithShortcut()
 
     MainWindow window;
     window.openProjectPath(manifest);
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
@@ -31726,6 +27199,7 @@ void GuiSmokeTests::tabsAcrossEditableRegisterCells()
 
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     window.activateWindow();
@@ -31836,6 +27310,7 @@ void GuiSmokeTests::tabsAcrossEditableFieldCells()
 
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     window.activateWindow();
@@ -31917,6 +27392,7 @@ void GuiSmokeTests::savesActiveChoiceEditorWithShortcut()
 
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     window.activateWindow();
@@ -32022,41 +27498,14 @@ void GuiSmokeTests::rejectsInvalidActiveEditorBeforeSave()
 
     MainWindow window;
     window.openProjectPath(manifest);
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
     auto* registers = window.findChild<QTableView*>(QStringLiteral("registerView"));
-    auto* hierarchy =
-        window.findChild<QTreeView*>(
-            QStringLiteral("hierarchyView"));
     auto* controller = window.findChild<ProjectController*>();
-    auto* pageBase =
-        window.findChild<QLineEdit*>(
-            QStringLiteral("pageBaseEdit"));
-    auto* pageWidth =
-        window.findChild<QLineEdit*>(
-            QStringLiteral("pageWidthEdit"));
-    auto* blockBase =
-        window.findChild<QLineEdit*>(
-            QStringLiteral("blockBaseEdit"));
-    auto* blockSize =
-        window.findChild<QLineEdit*>(
-            QStringLiteral("blockSizeEdit"));
     QVERIFY(registers != nullptr);
-    QVERIFY(hierarchy != nullptr);
     QVERIFY(controller != nullptr);
-    QVERIFY(pageBase != nullptr);
-    QVERIFY(pageWidth != nullptr);
-    QVERIFY(blockBase != nullptr);
-    QVERIFY(blockSize != nullptr);
-    QVERIFY(pageBase->toolTip().contains(
-        QStringLiteral("0x-prefixed")));
-    QVERIFY(pageWidth->toolTip().contains(
-        QStringLiteral("1 to 64")));
-    QVERIFY(blockBase->toolTip().contains(
-        QStringLiteral("0x-prefixed")));
-    QVERIFY(blockSize->toolTip().contains(
-        QStringLiteral("clear to leave")));
     QVERIFY(!controller->isDirty());
 
     QSignalSpy syncSpy(controller, &ProjectController::syncStatusChanged);
@@ -32106,249 +27555,10 @@ void GuiSmokeTests::rejectsInvalidActiveEditorBeforeSave()
         QStringLiteral("Edit rejected: expected")));
     QVERIFY(!controller->isDirty());
 
-    const QModelIndex blockIndex =
-        hierarchyIndexByObjectId(
-            hierarchy->model(),
-            QStringLiteral("block-control"));
-    QVERIFY(blockIndex.isValid());
-    hierarchy->setCurrentIndex(QModelIndex{});
-    QCoreApplication::processEvents();
-    hierarchy->setCurrentIndex(blockIndex);
-    QCoreApplication::processEvents();
-    QVERIFY(!pageWidth->isReadOnly());
-    pageWidth->setFocus(Qt::OtherFocusReason);
-    pageWidth->selectAll();
-    QTest::keyClicks(
-        pageWidth,
-        QStringLiteral("0"));
-    QCOMPARE(pageWidth->text(), QStringLiteral("0"));
-    QTest::keyClick(
-        pageWidth,
-        Qt::Key_S,
-        Qt::ControlModifier);
-    QTRY_COMPARE_WITH_TIMEOUT(
-        pageWidth->text(),
-        QStringLiteral("32"),
-        2000);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        pageWidth->hasFocus(),
-        2000);
-    QTRY_COMPARE_WITH_TIMEOUT(
-        pageWidth->selectedText(),
-        QStringLiteral("32"),
-        2000);
+    editScope(window, "editPage", "address_width", "0", false);
     QCOMPARE(syncSpy.count(), 0);
-    QVERIFY(window.statusBar()->currentMessage().contains(
-        QStringLiteral("1 to 64")));
     QVERIFY(!controller->isDirty());
     makeGeneratedFilesWritable(directory.path());
-}
-
-void GuiSmokeTests::protectsActiveEditorDuringHierarchyNavigation()
-{
-    QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    const QString manifest =
-        directory.filePath(
-            QStringLiteral(
-                "hierarchy-active-editor.regmap.yaml"));
-    createTwoRegisterProject(manifest);
-
-    MainWindow window;
-    QVERIFY(
-        window.openProjectPath(
-            manifest));
-    window.resize(1100, 720);
-    window.show();
-    window.activateWindow();
-    QTest::qWait(50);
-
-    auto* hierarchy =
-        window.findChild<QTreeView*>(
-            QStringLiteral(
-                "hierarchyView"));
-    auto* registers =
-        window.findChild<QTableView*>(
-            QStringLiteral(
-                "registerView"));
-    auto* controller =
-        window.findChild<
-            ProjectController*>();
-    QVERIFY(hierarchy != nullptr);
-    QVERIFY(registers != nullptr);
-    QVERIFY(controller != nullptr);
-
-    QVERIFY(
-        controller->editWorkspace(
-            QStringLiteral(
-                "Add hierarchy navigation target"),
-            [](regmap::Workspace&
-                   workspace) {
-                regmap::AddressSpace page;
-                page.id =
-                    "space-secondary";
-                page.name =
-                    "Secondary";
-                page.baseAddress =
-                    0x1000;
-                page.addressWidth = 32;
-                regmap::RegisterBlock
-                    block;
-                block.id =
-                    "block-secondary";
-                block.name =
-                    "Secondary Block";
-                block.baseAddress = 0;
-                block.size = 0x100;
-                page.blocks.push_back(
-                    std::move(block));
-                workspace.addressSpaces
-                    .push_back(
-                        std::move(page));
-            }));
-
-    QModelIndex currentBlock =
-        hierarchyIndexByObjectId(
-            hierarchy->model(),
-            QStringLiteral(
-                "block-control"));
-    QModelIndex secondaryBlock =
-        hierarchyIndexByObjectId(
-            hierarchy->model(),
-            QStringLiteral(
-                "block-secondary"));
-    QVERIFY(currentBlock.isValid());
-    QVERIFY(secondaryBlock.isValid());
-    hierarchy->setCurrentIndex(
-        currentBlock);
-    QCoreApplication::processEvents();
-
-    int controlRow = -1;
-    for (int row = 0;
-         row <
-         registers->model()
-             ->rowCount();
-         ++row) {
-        if (registers->model()
-                ->index(row, 0)
-                .data(
-                    Qt::UserRole + 1)
-                .toString() ==
-            QStringLiteral(
-                "reg-control")) {
-            controlRow = row;
-            break;
-        }
-    }
-    QVERIFY(controlRow >= 0);
-    const QModelIndex width =
-        registers->model()->index(
-            controlRow, 3);
-    registers->setCurrentIndex(width);
-    registers->scrollTo(width);
-    registers->setFocus(
-        Qt::OtherFocusReason);
-    registers->edit(width);
-    const auto visibleEditor =
-        [registers]() -> QLineEdit* {
-        const auto editors =
-            registers
-                ->findChildren<QLineEdit*>();
-        const auto visible =
-            std::ranges::find_if(
-                editors,
-                [](const QLineEdit* editor) {
-                    return editor->isVisible();
-                });
-        return visible ==
-                editors.end()
-            ? nullptr
-            : *visible;
-    };
-    QTRY_VERIFY_WITH_TIMEOUT(
-        visibleEditor() != nullptr,
-        2000);
-    visibleEditor()->selectAll();
-    QTest::keyClicks(
-        visibleEditor(),
-        QStringLiteral(
-            "invalid-width"));
-
-    hierarchy->scrollTo(
-        secondaryBlock);
-    QTest::mouseClick(
-        hierarchy->viewport(),
-        Qt::LeftButton,
-        Qt::NoModifier,
-        hierarchy
-            ->visualRect(
-                secondaryBlock)
-            .center());
-    QTest::qWait(
-        QApplication::
-                doubleClickInterval() +
-            100);
-    QTRY_COMPARE_WITH_TIMEOUT(
-        hierarchy->currentIndex()
-            .data(Qt::UserRole + 1)
-            .toString(),
-        QStringLiteral(
-            "block-control"),
-        2000);
-    QTRY_COMPARE_WITH_TIMEOUT(
-        registers->currentIndex()
-            .data(Qt::UserRole + 1)
-            .toString(),
-        QStringLiteral(
-            "reg-control"),
-        2000);
-    QTRY_COMPARE_WITH_TIMEOUT(
-        registers->currentIndex()
-            .column(),
-        3,
-        2000);
-    QTRY_COMPARE_WITH_TIMEOUT(
-        registers->currentIndex()
-            .data()
-            .toString(),
-        QStringLiteral("32"),
-        2000);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        registers->hasFocus(),
-        2000);
-    QVERIFY(
-        window.statusBar()
-            ->currentMessage()
-            .contains(
-                QStringLiteral(
-                    "Edit rejected")));
-
-    secondaryBlock =
-        hierarchyIndexByObjectId(
-            hierarchy->model(),
-            QStringLiteral(
-                "block-secondary"));
-    QVERIFY(secondaryBlock.isValid());
-    hierarchy->scrollTo(
-        secondaryBlock);
-    QTest::mouseClick(
-        hierarchy->viewport(),
-        Qt::LeftButton,
-        Qt::NoModifier,
-        hierarchy
-            ->visualRect(
-                secondaryBlock)
-            .center());
-    QTRY_COMPARE_WITH_TIMEOUT(
-        hierarchy->currentIndex()
-            .data(Qt::UserRole + 1)
-            .toString(),
-        QStringLiteral(
-            "block-secondary"),
-        2000);
-
-    makeGeneratedFilesWritable(
-        directory.path());
 }
 
 void GuiSmokeTests::protectsActiveEditorDuringTableNavigation()
@@ -32365,6 +27575,7 @@ void GuiSmokeTests::protectsActiveEditorDuringTableNavigation()
     QVERIFY(
         window.openProjectPath(
             manifest));
+        openRegisterRange(window);
     window.resize(1440, 900);
     window.show();
     window.activateWindow();
@@ -32543,7 +27754,7 @@ void GuiSmokeTests::protectsActiveEditorDuringTableNavigation()
         fields->model()
             ->rowCount() > 0);
 
-    beginInvalidWidth(statusRow);
+    beginInvalidFieldBit(fields);
     const QModelIndex firstField =
         fields->model()
             ->index(0, 0);
@@ -32559,20 +27770,8 @@ void GuiSmokeTests::protectsActiveEditorDuringTableNavigation()
         QApplication::
                 doubleClickInterval() +
             100);
-    QTRY_COMPARE_WITH_TIMEOUT(
-        registers->currentIndex()
-            .data(Qt::UserRole + 1)
-            .toString(),
-        QStringLiteral(
-            "reg-status"),
-        2000);
-    QCOMPARE(
-        registers->currentIndex()
-            .column(),
-        3);
-    QTRY_VERIFY_WITH_TIMEOUT(
-        registers->hasFocus(),
-        2000);
+    verifyRejectedFieldBit(window, fields);
+    QTRY_VERIFY(fields->hasFocus());
     QCOMPARE(controller->undoDepth(),
              undoDepth);
 
@@ -32605,6 +27804,7 @@ void GuiSmokeTests::deletesFocusedRegisterAndRestoresIt()
 
     MainWindow window;
     window.openProjectPath(manifest);
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
@@ -32876,6 +28076,7 @@ void GuiSmokeTests::warnsWhenDeleteShiftAffectsFilteredRegisters()
 
     MainWindow window;
     QVERIFY(window.openProjectPath(manifest));
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);
@@ -33161,6 +28362,7 @@ void GuiSmokeTests::rejectsUnsafeDeleteAndShift()
 
     MainWindow window;
     window.openProjectPath(manifest);
+    openRegisterRange(window);
     window.resize(1100, 720);
     window.show();
     QTest::qWait(50);

@@ -21,7 +21,9 @@
 #include <QTableView>
 #include <QTableWidget>
 #include <QTemporaryDir>
-#include <QTreeView>
+#include "register_handbook.hpp"
+#include <QAction>
+#include <QAbstractButton>
 #include <QtTest>
 #include <chrono>
 #include <future>
@@ -113,7 +115,6 @@ private slots:
         QSettings::setPath(QSettings::IniFormat,QSettings::SystemScope,profile_.path());
         QCoreApplication::setOrganizationName("CsrioCliSessionTests");
         QCoreApplication::setApplicationName("IsolatedGui");
-        QSettings{}.setValue("ui/openProjectsInHandbook", false);
         WorkbenchTheme::apply(*qApp);
     }
     void repeatedlySavesAndAdoptsWithoutReopening() {
@@ -187,8 +188,8 @@ private slots:
         if (blocked == "dirty") QVERIFY(controller->editWorkspace("Local edit",[](regmap::Workspace& model) { model.name = "Retain my edit"; }));
         if (blocked == "modal") { dialog.setModal(true); dialog.show(); QTRY_VERIFY(QApplication::activeModalWidget() == &dialog); }
         if (blocked == "active_editor") {
-            auto* tree = window.findChild<QTreeView*>("hierarchyView"); QVERIFY(tree);
-            tree->setFocus(); tree->edit(tree->model()->index(0,0));
+            auto* rename = window.findChild<QAction*>("renameProjectAction"); QVERIFY(rename);
+            rename->trigger();
             QTRY_VERIFY(qobject_cast<QLineEdit*>(QApplication::focusWidget()));
             editor = qobject_cast<QLineEdit*>(QApplication::focusWidget());
             editor->selectAll(); QTest::keyClicks(editor,"Retain draft editor");
@@ -371,9 +372,8 @@ private slots:
         regmap::workbench::RegMapSuiteIntegration integration(&window); QVERIFY(integration.startSession());
         const auto session = QCoreApplication::applicationPid();
         QVERIFY(gui(project,session,{"--expect",revision(project),"--select","reg-scroll-30"}).value("ok").toBool());
-        auto* table = window.findChild<QTableView*>("registerView"); QVERIFY(table);
-        auto* tree = window.findChild<QTreeView*>("hierarchyView"); QVERIFY(tree);
-        tree->expandAll();
+        auto* table = window.findChild<QTableView*>("handbookRegisterList"); QVERIFY(table);
+        auto* book = window.findChild<RegisterHandbook*>(); QVERIFY(book);
         QTest::qWait(100);
         table->verticalScrollBar()->setValue(table->verticalScrollBar()->maximum()/2);
         const int scroll = table->verticalScrollBar()->value();
@@ -383,15 +383,15 @@ private slots:
         QVERIFY2(renamed.value("ok").toBool(),QJsonDocument(renamed).toJson().constData());
         QCOMPARE(state(gui(project,session)).value("selected_id"),selected);
         QCOMPARE(table->verticalScrollBar()->value(),scroll);
-        QVERIFY(tree->isExpanded(tree->model()->index(0,0)));
+        QCOMPARE(book->selectedObjectId(), QString("reg-scroll-30"));
         patch = writePatch(directory.path(),QJsonArray{QJsonObject{{"op","remove"},{"id","reg-scroll-30"}}});
         const auto removed = invoke({"apply",project,patch,"--expect",revision(project),"--session",QString::number(session),"--defer-generation"});
         QVERIFY2(removed.value("ok").toBool(),QJsonDocument(removed).toJson().constData());
         QCOMPARE(state(gui(project,session)).value("selected_id").toString(),QStringLiteral("block-ch0"));
-        const auto blockIndex = tree->currentIndex();
-        QCOMPARE(blockIndex.data(Qt::UserRole + 1).toString(), QString("block-ch0"));
-        Q_EMIT tree->customContextMenuRequested(tree->visualRect(blockIndex).center());
-        auto* menu = window.findChild<QMenu*>("hierarchyContextMenu"); QVERIFY(menu);
+        QCOMPARE(book->selectedObjectId(), QString("block-ch0"));
+        auto* scope = window.findChild<QAbstractButton*>("handbookScopeMenu"); QVERIFY(scope);
+        scope->click();
+        auto* menu = window.findChild<QMenu*>("handbookObjectMenu"); QVERIFY(menu);
         auto* action = menu->findChild<QAction*>("checkReferencesAction"); QVERIFY(action);
         QVERIFY(action->shortcut().isEmpty());
         QTest::mouseClick(menu, Qt::LeftButton, Qt::NoModifier, menu->actionGeometry(action).center());
@@ -603,10 +603,8 @@ private slots:
         QVERIFY(state(response).value("modal").toBool());
         modal.close(); window.activateWindow();
         QVERIFY(gui(project,session,{"--expect",after,"--select","workspace-main"}).value("ok").toBool());
-        auto* tree = window.findChild<QTreeView*>("hierarchyView");
-        QVERIFY(tree);
-        tree->setFocus();
-        tree->edit(tree->model()->index(0,0));
+        auto* rename = window.findChild<QAction*>("renameProjectAction"); QVERIFY(rename);
+        rename->trigger();
         QTRY_VERIFY_WITH_TIMEOUT(qobject_cast<QLineEdit*>(QApplication::focusWidget()),2000);
         auto* editor = qobject_cast<QLineEdit*>(QApplication::focusWidget());
         editor->selectAll(); QTest::keyClicks(editor,"Uncommitted UI name");
@@ -711,7 +709,8 @@ private slots:
         QVERIFY(invoke({"init",project,"--no-generate","--workspace-id","workspace-main"}).value("ok").toBool());
         auto start = [&](OwnedWindow& process,const QString& profile) {
             auto environment=QProcessEnvironment::systemEnvironment();
-            environment.remove("QT_QPA_PLATFORM"); environment.remove("QT_HASH_SEED");
+            // Child windows must use the same platform as the test process.
+            environment.remove("QT_HASH_SEED");
             process.setProcessEnvironment(environment);
             process.start(QStringLiteral(REGMAP_GUI_EXECUTABLE),{"--no-suite-runtime","--profile-dir",profile,"--project",project});
             return process.waitForStarted(5000);

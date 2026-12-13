@@ -19,6 +19,9 @@ public:
     HandbookFields(ProjectController& controller, const QString& registerId, QWidget* parent = nullptr);
     QString selectedField() const { return selected_; }
     void selectField(const QString& fieldId);
+    QWidget* requestAdjacentField(int step);
+    void editDescription();
+    QLineEdit* nameEditor(const QString& fieldId);
     bool editing() const { return editor_ != nullptr; }
     bool applyEditor();
     void cancelEditor();
@@ -30,6 +33,7 @@ public:
 
 signals:
     void fieldRequested(const QString& fieldId);
+    void menuRequested(const QString& fieldId, const QPoint& globalPosition);
     void editorStateChanged();
 
 protected:
@@ -56,6 +60,8 @@ private:
     QCheckBox* initializeReset_{};
     QString originalReset_;
     QString originalDescription_;
+    QString initialEditorText_;
+    [[nodiscard]] QString editedDescription() const;
     quint64 editRevision_{};
     std::function<void()> pending_;
     void beginEdit();

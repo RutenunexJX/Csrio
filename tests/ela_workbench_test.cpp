@@ -36,7 +36,7 @@ private slots:
         QVERIFY(createFixture(manifest));
         MainWindow window;
         for (const auto& entry : {qMakePair("resultsToggleButton", "ElaToolButton"),
-                                 qMakePair("pageBaseEdit", "ElaLineEdit"),
+                                  qMakePair("globalSearchEdit", "ElaLineEdit"),
                                  qMakePair("resultTabs", "ElaTabWidget")}) {
             auto* widget = window.findChild<QWidget*>(entry.first);
             QVERIFY2(widget, entry.first);
@@ -44,6 +44,7 @@ private slots:
         }
         QVERIFY(window.openProjectPath(manifest));
         window.resize(1440, 900); window.show(); QTest::qWait(50);
+        window.findChild<QAction*>("editRegisterRangeAction")->trigger();
         auto* controller = window.findChild<ProjectController*>();
         auto* registers = window.findChild<QTableView*>("registerView");
         auto* results = window.findChild<QToolButton*>("resultsToggleButton");
@@ -68,13 +69,13 @@ private slots:
         QDir().mkpath(output);
         for (const auto size : {QSize(1440, 900), QSize(960, 720)}) {
             window.resize(size); QTest::qWait(30); QCOMPARE(window.size(), size);
+            window.findChild<QPushButton*>("handbookSearch")->click();
             auto* search = window.findChild<QLineEdit*>("globalSearchEdit");
             QVERIFY(search && search->isVisible());
-            const int searchCenter = search->mapTo(&window, search->rect().center()).x();
-            QVERIFY2(qAbs(searchCenter - window.width() / 2) <= 12, qPrintable(QString::number(searchCenter)));
+            QTest::keyClick(search, Qt::Key_Escape);
             auto* canvas = window.centralWidget(); QVERIFY(canvas);
             QList<QRect> occupied;
-            for (const auto* name : {"newProjectButton", "openProjectButton", "resultsToggleButton"}) {
+            for (const auto* name : {"handbookScopeMenu", "handbookAddRegister", "closeRegisterRange"}) {
                 auto* widget = window.findChild<QWidget*>(name); QVERIFY(widget);
                 if (!widget->isVisibleTo(&window)) continue;
                 QRect bounds(widget->mapTo(canvas, QPoint()), widget->size());
@@ -86,18 +87,11 @@ private slots:
             }
             QVERIFY(window.grab().save(output + QString("/window-%1.png").arg(size.width())));
         }
-        auto* toggle = results;
-        QSignalSpy clicks(toggle, &QToolButton::clicked);
-        toggle->setEnabled(false);
-        QTest::mouseClick(toggle, Qt::LeftButton); QTest::keyClick(toggle, Qt::Key_Space);
-        QCOMPARE(clicks.count(), 0);
-        toggle->setEnabled(true);
-        QTest::mousePress(toggle, Qt::LeftButton);
-        QTest::mouseRelease(toggle, Qt::LeftButton, Qt::NoModifier, QPoint(-8, -8));
-        QCOMPARE(clicks.count(), 0);
-        toggle->setFocus(Qt::TabFocusReason); QTest::qWait(10); QVERIFY(toggle->hasFocus());
-        QTest::keyClick(toggle, Qt::Key_Space); QCOMPARE(clicks.count(), 1);
-        QTest::mouseClick(toggle, Qt::LeftButton); QCOMPARE(clicks.count(), 2);
+        auto* toggle = window.findChild<QAction*>("toggleResultsAction");
+        QVERIFY(toggle);
+        QSignalSpy clicks(toggle, &QAction::triggered);
+        toggle->trigger(); toggle->trigger();
+        QCOMPARE(clicks.count(), 2);
         window.findChild<QAction*>("saveSyncAction")->trigger();
         auto* message = window.centralWidget()->findChild<QWidget*>("workbenchSuccessMessage");
         QVERIFY(message);
@@ -196,7 +190,6 @@ int main(int argc, char** argv) {
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, profile.path());
     app.setOrganizationName("RegMapTests"); app.setApplicationName("RegMapElaWorkbench");
-    QSettings{}.setValue("ui/openProjectsInHandbook", false);
     if (qEnvironmentVariableIsSet("REGMAP_UI_REVIEW")) {
         WorkbenchTheme::apply(app, WorkbenchTheme::Mode::light);
         QTemporaryDir project;
@@ -205,7 +198,7 @@ int main(int argc, char** argv) {
         MainWindow window;
         if (!window.openProjectPath(manifest)) return 4;
         window.resize(1150, 780);
-        window.setWindowTitle("Csrio Workbench - temporary fixture");
+        window.setWindowTitle("Csrio - temporary fixture");
         window.show();
         QTimer::singleShot(300000, &app, &QApplication::quit);
         return app.exec();

@@ -10,7 +10,6 @@
 #include <QLineEdit>
 #include <QHeaderView>
 #include <QTableView>
-#include <QTreeView>
 #include <QWheelEvent>
 #include <QLabel>
 #include <QVBoxLayout>
@@ -39,7 +38,6 @@
 #include <ElaTheme.h>
 #include <ElaToolBar.h>
 #include <ElaToolButton.h>
-#include <ElaTreeView.h>
 #include <ElaText.h>
 
 namespace WorkbenchControls {
@@ -109,7 +107,6 @@ protected:
     bool eventFilter(QObject*, QEvent* event) override
     {
         if (event->type() == QEvent::KeyPress || event->type() == QEvent::MouseButtonPress) {
-            if (auto* tree = qobject_cast<QTreeView*>(area_)) ElaTreeView::finishExpansion(tree);
             for (auto* bar : {area_->horizontalScrollBar(), area_->verticalScrollBar()})
                 if (auto* ela = qobject_cast<ElaScrollBar*>(bar)) ela->stopSmoothWheel();
         }
@@ -371,8 +368,6 @@ void styleScrollArea(QAbstractScrollArea* area)
     if (auto* table = qobject_cast<QTableView*>(area)) {
         for (auto* header : {table->horizontalHeader(), table->verticalHeader()})
             header->setProperty("regmapElaItemView", area->property("regmapElaItemView"));
-    } else if (auto* tree = qobject_cast<QTreeView*>(area)) {
-        tree->header()->setProperty("regmapElaItemView", false);
     }
     // Install before client connections: Qt preserves range, value and steps.
     area->setHorizontalScrollBar(new StableScrollBar(Qt::Horizontal));
@@ -398,18 +393,6 @@ void enableSmoothScrolling(QAbstractScrollArea* area)
             ela->setWheelAnimationDuration(160);
         }
     }
-}
-
-void styleHierarchy(QTreeView* view)
-{
-    if (!view) return;
-    auto* style = ElaTreeView::createStyle(qApp, qMax(28, view->fontMetrics().height() + 10));
-    view->setStyle(style);
-    QObject::connect(view, &QObject::destroyed, style, &QObject::deleteLater);
-    view->setProperty("regmapElaItemView", true);
-    view->setProperty("ElaUseQtItemSemantics", true);
-    view->setAnimated(!WorkbenchTheme::reducedMotionEnabled());
-    enableSmoothScrolling(view);
 }
 
 QDialogButtonBox* dialogButtons(QWidget* parent)

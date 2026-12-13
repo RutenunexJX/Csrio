@@ -188,7 +188,8 @@ GeneratedArtifactInspection inspectGeneratedArtifact(
 
 ArtifactWriteOutcome writeGeneratedArtifact(const GeneratedArtifact& artifact,
                                            std::vector<Diagnostic>& diagnostics,
-                                           const GenerationObserver& observer)
+                                           const GenerationObserver& observer, ArtifactWriteMode mode,
+                                           const std::string& expectedSha256)
 {
     ArtifactWriteOutcome outcome;
     const QString path = fromPath(artifact.path);
@@ -202,6 +203,11 @@ ArtifactWriteOutcome writeGeneratedArtifact(const GeneratedArtifact& artifact,
         ArtifactTiming timing(observer, artifact, diagnostics, "write." + target);
         timing.payloadBytes = 0;
         const QFileInfo information(path);
+        if (mode == ArtifactWriteMode::createOnly && (information.exists() || information.isSymLink())) {
+            fail("The existing workbook may belong to another project: '" + path.toStdString() +
+                 "'. Move it to a safe location or change the output path before retrying.");
+            return outcome;
+        }
         if (!QDir().mkpath(information.absolutePath())) {
             fail("Cannot create output directory for '" + path.toStdString() + "'.");
             return outcome;
@@ -213,7 +219,11 @@ ArtifactWriteOutcome writeGeneratedArtifact(const GeneratedArtifact& artifact,
             return outcome;
         }
         if (!inspection.contentCurrent()) {
-            const detail::AtomicFileWriter writer(path);
+            const detail::AtomicFileWriter writer(path, QByteArray::fromStdString(expectedSha256));
+            if (mode == ArtifactWriteMode::createOnly && writer.destinationExisted()) {
+                fail("Another file appeared at the workbook path: '" + path.toStdString() + "'.");
+                return outcome;
+            }
             const auto originalPermissions = information.permissions();
             const bool unlocked = information.exists() && inspection.readOnly &&
                 writer.destinationUnchanged() && QFile::setPermissions(path, originalPermissions | QFileDevice::WriteOwner);

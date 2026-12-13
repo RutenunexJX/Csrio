@@ -2,7 +2,7 @@
 
 ## User-visible contract
 
-Workbench and `regmapc` edit the same schema-v2 YAML project. Both use the core XLSX exporter.
+Csrio and `regmapc` edit the same schema-v2 YAML project. Both use the core XLSX exporter.
 A workbook is a read-only view of the saved register model.
 
 ## Components and ownership
@@ -35,7 +35,7 @@ address slot and starts on a four-byte boundary. Legacy array count/stride prope
 only while loading older projects, normalized to a scalar Register, and omitted from newly saved
 projects and generated views.
 
-Workbench edits are transactions over a working copy. Each accepted transaction is validated
+Csrio edits are transactions over a working copy. Each accepted transaction is validated
 and enters the undo history. A successful atomic YAML save marks the working copy clean.
 The workbook has its own generation result and can be retried independently.
 
@@ -50,9 +50,9 @@ to `apply`: one guarded patch may remove those diagnostics, but it must leave an
 candidate and cannot replace an old Problem with a different one. Failed or partial repairs write
 neither the model nor generated outputs.
 
-Workbench keeps a content digest for the manifest revision it loaded and watches both the file and
+Csrio keeps a content digest for the manifest revision it loaded and watches both the file and
 its parent directory so atomic replacements are detected. A valid external change is reloaded
-automatically only while the Workbench model is clean. If local edits exist, or if the manifest
+automatically only while the editor model is clean. If local edits exist, or if the manifest
 changes during Save, persistence stops before replacement and the two versions remain
 separate. Reloading or overwriting then requires an explicit user choice; the overwrite path
 rechecks the current disk digest before saving. A focused model editor counts as local input even
@@ -63,10 +63,10 @@ background CLI save.
 Crash recovery stores three project-local files as one verified set: the editable draft, the
 saved Workspace state on which that draft was based, and metadata containing both content
 digests. Metadata is written last, so an interrupted autosave cannot pair a new draft with an old
-base. On restart, Workbench performs a three-way merge between the recorded base, the draft, and
+base. On restart, Csrio performs a three-way merge between the recorded base, the draft, and
 the current project. Independent changes survive from both sides. Property conflicts remain an
 explicit user choice, with current disk values as the default; restoring still changes only the
-in-memory Workbench model until Save. Legacy drafts without a verified base remain
+in-memory Csrio model until Save. Legacy drafts without a verified base remain
 available but are labeled as whole-model recovery when the project may have changed.
 
 ## Generated views
@@ -95,16 +95,18 @@ is not replaced, so its timestamp and an existing read handle remain undisturbed
 
 Disk/CLI manifest changes are compared as stable, dependency-aware items. Selected or all changes can be
 accepted or rejected after validation. Accept applies one undoable WorkspaceStore transaction; reject keeps
-the Workbench value and records the decision against the observed disk digest. New disk revisions invalidate
+the local value and records the decision against the observed disk digest. New disk revisions invalidate
 old decisions. Parent/child changes cannot leave dangling objects. Neither decision silently overwrites disk.
 
-## Workbench presentation
+## Register handbook
 
-The shell separates project navigation, register tables, field details and diagnostics.
-Selection is linked by stable identity. Text-backed status communicates dirty/sync/conflict and diagnostics;
-color alone is insufficient. Technical addresses and values use aligned monospace presentation.
-Bit spans are proportional, with a legend when labels do not fit. Keyboard and pointer selection use the same
-model state. Bounded splitter persistence and light/dark semantic colors retain useful content at compact sizes.
+The handbook is the only main view. Page and Block selectors scope the register list.
+Expanding a register reveals its bit diagram, fields and edit commands in the list.
+The start page creates the first register in place and selects its name for editing.
+Range editing, field layout and enum editing use contextual panels below the same list.
+Object actions use stable IDs and check the model revision before applying a menu command.
+Keyboard and pointer navigation use the same selection. Text identifies pending edits,
+synchronization conflicts and diagnostics in both themes.
 UI refresh and asynchronous completion preserve the last valid model and reject stale results.
 
 ### DeskGrid nodes on Windows
@@ -121,8 +123,8 @@ register. A missing object or a mismatched file produces an error before the nod
 
 The guest verifies the parent HWND against the local pipe server PID and returns its own
 native child HWND in `ready`. Layout uses the parent client area. Suspend and activate retain
-the editor instance, selection, scroll positions and undo history. Close uses the Workbench
+the editor instance, selection, scroll positions and undo history. Close uses the Csrio
 save prompt. Release detaches before acknowledging the host, so a canceled close can continue
-in an independent window. A lost connection leaves pending work available in the Workbench.
+in an independent window. A lost connection leaves pending work available in Csrio.
 In builds with SuiteApp support, the node keeps its existing per-process GUI session, so
 `regmapc gui <project-file> --session <pid>` can inspect its active editor and unsaved state.

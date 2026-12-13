@@ -2,7 +2,6 @@
 #include "regmap/core/consistency.hpp"
 
 #include <QString>
-#include <QStringList>
 #include <algorithm>
 #include <set>
 
@@ -15,13 +14,13 @@ bool identifierCharacter(QChar character)
         (value >= '0' && value <= '9') || value == '_';
 }
 
-bool bounded(const QString& text, qsizetype start, qsizetype length)
+bool bounded(QStringView text, qsizetype start, qsizetype length)
 {
     return (start == 0 || !identifierCharacter(text.at(start - 1)) || !identifierCharacter(text.at(start))) &&
         (start + length == text.size() || !identifierCharacter(text.at(start + length)) || !identifierCharacter(text.at(start + length - 1)));
 }
 
-bool hasQualifierBefore(const QString& text, qsizetype position)
+bool hasQualifierBefore(QStringView text, qsizetype position)
 {
     if (position > 0 && text.at(position - 1) == '.') return true;
     // Readable paths may use " / ". A period followed by whitespace ends a sentence.
@@ -29,28 +28,49 @@ bool hasQualifierBefore(const QString& text, qsizetype position)
     return position > 0 && text.at(position - 1) == '/';
 }
 
+// Walk a single real ancestry chain. A moved object may have two valid chains,
+// and a renamed parent may still use its old spelling in partially updated text.
+bool matchesQualifiedPath(const InspectedModel& path, const InspectedModel& other,
+                          const ObjectId& candidate, QStringView text, qsizetype position, qsizetype length)
+{
+    if (!path.contains(candidate)) return false;
+    auto parent = inspectedProperty(path.at(candidate), "parent");
+    std::set<qsizetype> positions{position};
+    while (!positions.empty() && !parent.empty() && path.contains(parent)) {
+        const auto& ancestor = path.at(parent);
+        const auto name = QString::fromStdString(inspectedProperty(ancestor, "name"));
+        const auto alternate = other.contains(parent)
+            ? QString::fromStdString(inspectedProperty(other.at(parent), "name")) : name;
+        std::set<qsizetype> next;
+        for (const auto end : positions) {
+            for (const auto separator : {QStringView(u"."), QStringView(u"/"), QStringView(u" / ")}) {
+                const auto split = end - separator.size();
+                if (split < 0 || text.sliced(split, separator.size()) != separator) continue;
+                const auto matches = [&](QStringView spelling) {
+                    const auto start = split - spelling.size();
+                    if (spelling.isEmpty() || start < 0 || text.sliced(start, spelling.size()) != spelling) return false;
+                    if (!hasQualifierBefore(text, start)) return bounded(text, start, position + length - start);
+                    next.insert(start);
+                    return false;
+                };
+                if (matches(name) || (alternate != name && matches(alternate))) return true;
+            }
+        }
+        positions = std::move(next);
+        parent = inspectedProperty(ancestor, "parent");
+    }
+    return false;
+}
+
 std::vector<ObjectId> resolveName(const InspectedModel& symbols, const InspectedModel& sources,
     const ObjectId& source, const std::vector<ObjectId>& named, const QString& text, qsizetype position, qsizetype length)
 {
-    // A qualified path binds to its ancestor names, not the source's scope.
     if (hasQualifierBefore(text, position)) {
         std::vector<ObjectId> matches;
         for (const auto& candidate : named) {
-            QStringList names;
-            for (auto id = candidate; !id.empty() && symbols.contains(id); id = inspectedProperty(symbols.at(id), "parent"))
-                names.prepend(QString::fromStdString(inspectedProperty(symbols.at(id), "name")));
-            bool matched = false;
-            for (qsizetype count = 2; count <= names.size() && !matched; ++count) {
-                for (const auto* separator : {".","/"," / "}) {
-                    const auto path = names.sliced(names.size() - count).join(QString::fromLatin1(separator));
-                    const auto start = position + length - path.size();
-                    if (start >= 0 && text.sliced(start,path.size()) == path && bounded(text,start,path.size()) &&
-                        !hasQualifierBefore(text, start)) {
-                        matched = true; break;
-                    }
-                }
-            }
-            if (matched) matches.push_back(candidate);
+            if (matchesQualifiedPath(symbols, sources, candidate, text, position, length) ||
+                (&symbols != &sources && matchesQualifiedPath(sources, symbols, candidate, text, position, length)))
+                matches.push_back(candidate);
         }
         return matches;
     }

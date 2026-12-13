@@ -664,12 +664,25 @@ void configureColumns(QXlsx::Document& document, const std::vector<double>& widt
     return value;
 }
 
+[[nodiscard]] QString sheetPrefix(const QString& text, qsizetype limit)
+{
+    if (text.size() > limit && text.at(limit - 1).isHighSurrogate() &&
+        text.at(limit).isLowSurrogate()) --limit;
+    return text.left(limit);
+}
+
 [[nodiscard]] QString sanitizedSheetName(const QString& requested, const QStringList& usedNames)
 {
-    QString base = withoutBoundaryApostrophes(requested);
+    QString base;
+    base.reserve(requested.size());
+    for (const auto c : requested) {
+        // Match the characters that survive workbook XML serialization before checking uniqueness.
+        if (c.unicode() >= 0x20 && c.unicode() < 0xfffe) base += c;
+    }
+    base = withoutBoundaryApostrophes(base);
     for (const QChar invalid : QStringLiteral("[]:*?/\\"))
         base.replace(invalid, QLatin1Char('_'));
-    base = withoutBoundaryApostrophes(base.left(31));
+    base = withoutBoundaryApostrophes(sheetPrefix(base, 31));
     if (base.isEmpty())
         base = QStringLiteral("Page");
 
@@ -680,7 +693,7 @@ void configureColumns(QXlsx::Document& document, const std::vector<double>& widt
     QString candidate = base;
     for (int suffixNumber = 2; unavailable(candidate); ++suffixNumber) {
         const QString suffix = QStringLiteral(" (%1)").arg(suffixNumber);
-        candidate = base.left(31 - suffix.size()) + suffix;
+        candidate = sheetPrefix(base, 31 - suffix.size()) + suffix;
     }
     return candidate;
 }
@@ -822,35 +835,30 @@ void configureColumns(QXlsx::Document& document, const std::vector<double>& widt
     return left + right;
 }
 
-[[nodiscard]] std::uint64_t inferredBlockExtent(
-    const RegisterBlock& block)
+[[nodiscard]] std::optional<std::uint64_t> lastBlockByte(const RegisterBlock& block)
 {
-    if (block.size && *block.size > 0) {
-        return *block.size;
-    }
-    std::uint64_t extent = 0;
-    for (const auto& reg : block.registers) {
-        extent = std::max(
-            extent,
-            saturatedAdd(
-                reg.offset,
-                registerAddressSlotBytes));
-    }
-    return extent;
+    if (block.size && *block.size > 0) return *block.size - 1;
+    std::optional<std::uint64_t> last;
+    for (const auto& reg : block.registers)
+        last = std::max(last.value_or(0), saturatedAdd(reg.offset, registerAddressSlotBytes - 1));
+    return last;
 }
 
-[[nodiscard]] std::uint64_t mappedPageSpan(
-    const AddressSpace& space)
+[[nodiscard]] QString spanText(std::optional<std::uint64_t> last, std::uint32_t width)
 {
-    std::uint64_t span = 0;
+    // A full 64-bit address space has 2^64 bytes, one more than fits in uint64_t.
+    if (last == std::numeric_limits<std::uint64_t>::max()) return QStringLiteral("0x10000000000000000");
+    return fixedHex(last ? *last + 1 : 0, width);
+}
+
+[[nodiscard]] QString mappedPageSpan(const AddressSpace& space)
+{
+    std::optional<std::uint64_t> last;
     for (const auto& block : space.blocks) {
-        span = std::max(
-            span,
-            saturatedAdd(
-                block.baseAddress,
-                inferredBlockExtent(block)));
+        const auto end = lastBlockByte(block);
+        if (end) last = std::max(last.value_or(0), saturatedAdd(block.baseAddress, *end));
     }
-    return span;
+    return spanText(last, space.addressWidth);
 }
 
 [[nodiscard]] QVariant overviewAddress(
@@ -929,27 +937,16 @@ void configureColumns(QXlsx::Document& document, const std::vector<double>& widt
             alternate
                 ? style.sectionAddressAlternate
                 : style.sectionAddress;
-        const std::uint64_t pageSpan =
-            mappedPageSpan(space);
+        const auto pageSpan = mappedPageSpan(space);
         const auto writeOverviewRow =
             [&](const RegisterBlock* block) {
-                const std::uint64_t blockExtent =
-                    block == nullptr
-                        ? 0
-                        : inferredBlockExtent(*block);
+                const auto last = block ? lastBlockByte(*block) : std::nullopt;
                 const std::uint64_t absoluteStart =
                     block == nullptr
                         ? space.baseAddress
                         : saturatedAdd(
                               space.baseAddress,
                               block->baseAddress);
-                const std::uint64_t absoluteEnd =
-                    block == nullptr ||
-                            blockExtent == 0
-                        ? absoluteStart
-                        : saturatedAdd(
-                              absoluteStart,
-                              blockExtent - 1);
                 writeRow(
                     document,
                     row,
@@ -959,9 +956,7 @@ void configureColumns(QXlsx::Document& document, const std::vector<double>& widt
                          space.addressWidth),
                      QStringLiteral("%1 bits")
                          .arg(space.addressWidth),
-                     overviewAddress(
-                         pageSpan,
-                         space.addressWidth),
+                     pageSpan,
                      static_cast<qulonglong>(
                          space.blocks.size()),
                      block == nullptr
@@ -981,19 +976,14 @@ void configureColumns(QXlsx::Document& document, const std::vector<double>& widt
                                       space.addressWidth)
                                 : QVariant{
                                       QStringLiteral("Auto (%1)")
-                                          .arg(fixedHex(
-                                              blockExtent,
-                                              space.addressWidth))}),
+                                          .arg(spanText(last, space.addressWidth))}),
                      block == nullptr
                          ? QVariant{}
                          : overviewAddress(
                                absoluteStart,
                                space.addressWidth),
-                     block == nullptr
-                         ? QVariant{}
-                         : overviewAddress(
-                               absoluteEnd,
-                               space.addressWidth),
+                     last ? overviewAddress(saturatedAdd(absoluteStart, *last), space.addressWidth)
+                          : QVariant{},
                      static_cast<qulonglong>(
                          block == nullptr
                              ? 0
@@ -1022,6 +1012,30 @@ void configureColumns(QXlsx::Document& document, const std::vector<double>& widt
         return false;
     }
     return true;
+}
+
+// The renderer uses one bundled font. Do not silently draw identical missing
+// glyphs for different names, including characters outside the BMP.
+[[nodiscard]] QString diagramName(std::string_view name, const QFontMetrics& metrics)
+{
+    const auto original = text(name);
+    QString label;
+    qsizetype start = 0;
+    for (qsizetype i = 0; i < original.size(); ++i) {
+        char32_t code = original[i].unicode();
+        const bool pair = original[i].isHighSurrogate() && i + 1 < original.size() &&
+                          original[i + 1].isLowSurrogate();
+        if (pair) code = QChar::surrogateToUcs4(original[i], original[i + 1]);
+        if (code >= 128 && !metrics.inFontUcs4(code)) {
+            label += QStringView(original).sliced(start, i - start);
+            label += QStringLiteral("[U+%1]").arg(static_cast<uint>(code), 4, 16, QLatin1Char('0')).toUpper();
+            start = i + (pair ? 2 : 1);
+        }
+        if (pair) ++i;
+    }
+    if (!start) return original;
+    label += QStringView(original).sliced(start);
+    return label;
 }
 
 [[nodiscard]] QImage renderBitfieldDiagram(const Register& reg)
@@ -1075,7 +1089,8 @@ void configureColumns(QXlsx::Document& document, const std::vector<double>& widt
     painter.setPen(QColor(QStringLiteral("#7F6000")));
     painter.drawText(QRect(horizontalMargin, 6, imageWidth - horizontalMargin * 2, 20),
                      Qt::AlignLeft | Qt::AlignVCenter,
-                     QStringLiteral("%1 - %2-bit field layout").arg(text(reg.name)).arg(reg.width));
+                     QStringLiteral("%1 - %2-bit field layout").arg(
+                         diagramName(reg.name, painter.fontMetrics()), QString::number(reg.width)));
 
     QFont markerFont(QStringLiteral("Noto Sans SC"), 8);
     markerFont.setStyleStrategy(QFont::NoFontMerging);
@@ -1129,7 +1144,7 @@ void configureColumns(QXlsx::Document& document, const std::vector<double>& widt
         painter.setPen(QPen(QColor(QStringLiteral("#FFFFFF")), 1));
         painter.drawRect(fieldRect.adjusted(0, 0, -1, -1));
 
-        const QString name = text(field.name);
+        const QString name = diagramName(field.name, fieldMetrics);
         painter.setFont(fieldFont);
         if (fieldRect.width() >= fieldMetrics.horizontalAdvance(name) + 10) {
             painter.setPen(field.type == FieldType::reserved ? QColor(QStringLiteral("#243447"))
@@ -1159,8 +1174,8 @@ void configureColumns(QXlsx::Document& document, const std::vector<double>& widt
             painter.setPen(QPen(QColor(QStringLiteral("#FFFFFF")), 1));
             painter.drawRect(QRect(x, y + 3, 13, 13).adjusted(0, 0, -1, -1));
             painter.setPen(QColor(QStringLiteral("#594300")));
-            const QString label = QStringLiteral("%1 [%2]").arg(text(fields[index]->name),
-                                                                bitRangeText(*fields[index]));
+            const QString label = QStringLiteral("%1 [%2]").arg(
+                diagramName(fields[index]->name, legendMetrics), bitRangeText(*fields[index]));
             painter.drawText(
                 QRect(x + 19, y, legendColumnWidth - 24, 19), Qt::AlignLeft | Qt::AlignVCenter,
                 legendMetrics.elidedText(label, Qt::ElideRight, legendColumnWidth - 24));
@@ -1195,6 +1210,17 @@ void writePageMetadata(ExportWorkbook& document, int& row, const AddressSpace& s
 
 using FieldNameCounts = std::map<std::string, std::size_t, std::less<>>;
 
+// A literal dot in an object name is not a hierarchy separator.
+[[nodiscard]] QString enumPathPart(std::string_view name)
+{
+    auto part = text(name);
+    if (part.contains(QLatin1Char('.')) || part.contains(QLatin1Char('"'))) {
+        part.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+        return QLatin1Char('"') + part + QLatin1Char('"');
+    }
+    return part;
+}
+
 void countFieldNames(const std::vector<Field>& fields, FieldNameCounts& counts)
 {
     for (const auto& field : fields) {
@@ -1208,7 +1234,7 @@ void countFieldNames(const std::vector<Field>& fields, FieldNameCounts& counts)
                     const std::optional<UnsignedValue>& registerReset,
                     std::uint64_t registerWidth,
                     const WorkbookFormats& style, bool consecutiveEnums,
-                    std::string_view registerName, const FieldNameCounts& fieldNames)
+                    const QString& parentPath, const FieldNameCounts& fieldNames)
 {
     std::vector<const Field*> orderedFields;
     for (const auto& field : fields) orderedFields.push_back(&field);
@@ -1223,9 +1249,9 @@ void countFieldNames(const std::vector<Field>& fields, FieldNameCounts& counts)
         if (const auto reference = references.find(field.id); reference != references.end()) {
             const auto& [firstRow, firstField] = firstRows.at(reference->second);
             referenceRow = firstRow;
-            const QString name = fieldNames.at(firstField->name) > 1
-                ? text(registerName) + QLatin1Char('.') + text(firstField->name)
-                : text(firstField->name);
+            QString name = enumPathPart(firstField->name);
+            if (fieldNames.at(firstField->name) > 1)
+                name = parentPath + QLatin1Char('.') + name;
             enumText = QStringLiteral("枚举定义同 %1").arg(name);
         }
         const std::uint64_t absoluteLsb = parentLsb + field.lsb;
@@ -1258,7 +1284,8 @@ void countFieldNames(const std::vector<Field>& fields, FieldNameCounts& counts)
             QString sheetName = worksheet->sheetName();
             sheetName.replace(QLatin1Char('\''), QStringLiteral("''"));
             QUrl target;
-            target.setFragment(QStringLiteral("'%1'!$J$%2").arg(sheetName).arg(referenceRow));
+            target.setFragment(QLatin1Char('\'') + sheetName + QStringLiteral("'!$J$") +
+                                   QString::number(referenceRow), QUrl::DecodedMode);
             QXlsx::Format linkFormat = style.field;
             linkFormat.setHorizontalAlignment(QXlsx::Format::AlignLeft);
             linkFormat.setVerticalAlignment(QXlsx::Format::AlignTop);
@@ -1267,14 +1294,14 @@ void countFieldNames(const std::vector<Field>& fields, FieldNameCounts& counts)
             if (!worksheet->writeHyperlink(fieldRow, 10, target, linkFormat, enumText)) return false;
         }
         ++row;
-        if (!writeFieldRows(
+        if (!field.members.empty() && !writeFieldRows(
                 document,
                 row,
                 field.members,
                 absoluteLsb,
                 registerReset,
                 registerWidth,
-                style, consecutiveEnums, registerName, fieldNames)) return false;
+                style, consecutiveEnums, parentPath + QLatin1Char('.') + enumPathPart(field.name), fieldNames)) return false;
     }
     return true;
 }
@@ -1303,11 +1330,14 @@ void countFieldNames(const std::vector<Field>& fields, FieldNameCounts& counts)
                  style);
     worksheet->freezePanes(row, 0);
     FieldNameCounts fieldNames;
+    std::map<std::string, std::size_t, std::less<>> registerNames;
     if (consecutiveEnums) {
         for (const auto& block : space.blocks)
-            for (const auto& reg : block.registers)
+            for (const auto& reg : block.registers) {
+                ++registerNames[reg.name];
                 if (!reg.reserved && reg.type == FieldType::structure)
                     countFieldNames(reg.fields, fieldNames);
+            }
     }
     ++row;
     std::size_t registerIndex = 0;
@@ -1317,7 +1347,7 @@ void countFieldNames(const std::vector<Field>& fields, FieldNameCounts& counts)
         writeMeasuredRow(document, row,
             {{blockBandText(block, space), blockFormat, worksheetColumnCount}}, 28.0);
         ++row;
-        for (const Register* registerPointer : documentRegisters(block, true)) {
+        for (const Register* registerPointer : documentRegisters(block)) {
             const auto& reg = *registerPointer;
             const bool alternateGroup = (registerIndex++ % 2) != 0;
             const QXlsx::Format& sectionFormat =
@@ -1351,6 +1381,9 @@ void countFieldNames(const std::vector<Field>& fields, FieldNameCounts& counts)
             if (!document.addDiagram(row, diagram))
                 return false;
             ++row;
+            const auto registerPath = consecutiveEnums && registerNames.at(reg.name) > 1
+                ? enumPathPart(block.name) + QLatin1Char('.') + enumPathPart(reg.name)
+                : enumPathPart(reg.name);
             if (!writeFieldRows(
                     document,
                     row,
@@ -1358,7 +1391,7 @@ void countFieldNames(const std::vector<Field>& fields, FieldNameCounts& counts)
                     0,
                     reg.resetValue,
                     reg.width,
-                    style, consecutiveEnums, reg.name, fieldNames)) return false;
+                    style, consecutiveEnums, registerPath, fieldNames)) return false;
             document.groupRows(firstDetailRow, row - 1, true);
         }
     }

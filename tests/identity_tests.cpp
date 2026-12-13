@@ -183,6 +183,85 @@ private slots:
         QVERIFY(recoveryContents(project).isEmpty());
     }
 
+    void distinguishesRecoveryFilesByProject_data()
+    {
+        QTest::addColumn<QString>("first");
+        QTest::addColumn<QString>("second");
+        QTest::addColumn<bool>("secondary");
+        QTest::newRow("micro-mu") << QString("µs") << QString("μs") << false;
+        QTest::newRow("kelvin") << QString("K") << QString("K") << false;
+        QTest::newRow("sigma") << QString("σ") << QString("ς") << false;
+        QTest::newRow("separate") << QString("A") << QString("B") << false;
+        QTest::newRow("secondary-micro-mu") << QString("µs") << QString("μs") << true;
+    }
+
+    void distinguishesRecoveryFilesByProject()
+    {
+        QFETCH(QString, first);
+        QFETCH(QString, second);
+        QFETCH(bool, secondary);
+        QTemporaryDir dir;
+        const auto a = dir.filePath(first + ".regmap.yaml");
+        const auto b = dir.filePath(second + ".regmap.yaml");
+        QByteArray original;
+        {
+            ProjectController writer, primary;
+            QVERIFY(writer.createProject(b));
+            QFile source(b);
+            QVERIFY(source.open(QIODevice::ReadOnly));
+            original = source.readAll();
+            source.close();
+            QFile copy(a);
+            QVERIFY(copy.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+            QCOMPARE(copy.write(original), original.size());
+            copy.close();
+            if (secondary) {
+                QVERIFY(primary.openProject(b));
+                QVERIFY(backUp(primary, "Primary"));
+            }
+            QVERIFY(backUp(writer, "Private changes in B"));
+            if (secondary) primary.discardRecoveryDraft();
+        }
+        const auto draft = recoveryContents(dir);
+        QCOMPARE(draft.size(), 3);
+        QCOMPARE(draft.firstKey().contains(".session-"), secondary);
+        {
+            ProjectController other;
+            QVERIFY(other.openProject(a));
+            QVERIFY(!other.recoveryDraftInfo(true));
+            QVERIFY(!other.restoreRecoveryDraft());
+            other.discardRecoveryDraft();
+            QCOMPARE(recoveryContents(dir), draft);
+            QFile check(a);
+            QVERIFY(check.open(QIODevice::ReadOnly));
+            QCOMPARE(check.readAll(), original);
+        }
+        ProjectController reopened;
+        QVERIFY(reopened.openProject(b));
+        QVERIFY(reopened.restoreRecoveryDraft());
+        QCOMPARE(reopened.workspace()->name, std::string("Private changes in B"));
+        QVERIFY(reopened.isDirty());
+    }
+
+#ifdef Q_OS_WIN
+    void recoversWithDifferentCaseOnTheSameVolume()
+    {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("MixedCase.regmap.yaml");
+        const auto alias = dir.filePath("mixedcase.REGMAP.yaml");
+        {
+            ProjectController writer;
+            QVERIFY(writer.createProject(path));
+            if (!QFileInfo::exists(alias)) QSKIP("The temporary directory is case-sensitive");
+            QVERIFY(backUp(writer, "Same file"));
+        }
+        ProjectController reader;
+        QVERIFY(reader.openProject(alias));
+        QVERIFY(reader.restoreRecoveryDraft());
+        QCOMPARE(reader.workspace()->name, std::string("Same file"));
+    }
+#endif
+
     void recoversUnclaimedConcurrentDraftAfterPrimaryIsDiscarded_data()
     {
         QTest::addColumn<QString>("newer");

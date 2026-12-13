@@ -559,6 +559,9 @@ void deriveFieldResets(std::vector<Field>& fields,
     workspace.name = property(workspaceIterator->second, "name");
     workspace.manifestPath = manifestPath;
     workspace.addressSpaces = takeGroup(spaces, workspace.id);
+    // Every selected object must have been consumed by its parent.
+    if (!spaces.empty() || !blocks.empty() || !registers.empty() || !fields.empty() || !enums.empty())
+        return std::nullopt;
     return workspace;
 }
 
@@ -829,6 +832,33 @@ ThreeWayMergeResult mergeWorkspaces(const Workspace& base, const Workspace& work
     FlatWorkspace mergedValues;
     ThreeWayMergeResult result;
 
+    // Deleting a parent also deletes its descendants. Resolve a conflicting
+    // edit or insertion once at that root, keeping the chosen subtree intact.
+    std::map<ObjectId, ObjectId> deletionRoots;
+    std::set<ObjectId> disputedRoots;
+    const auto indexDeletions = [&](const FlatWorkspace& surviving, const FlatWorkspace& other) {
+        for (const auto& [id, object] : surviving) {
+            if (other.contains(id)) continue;
+            auto ancestor = surviving.find(id);
+            ObjectId root;
+            auto remaining = surviving.size();
+            while (ancestor != surviving.end() && !other.contains(ancestor->first)) {
+                if (remaining-- == 0) return false;
+                if (baseValues.contains(ancestor->first)) root = ancestor->first;
+                if (ancestor->second.kind == ObjectKind::workspace) break;
+                ancestor = surviving.find(property(ancestor->second, "parent"));
+            }
+            if (root.empty()) continue;
+            deletionRoots.emplace(id, root);
+            const auto before = baseValues.find(id);
+            if (before == baseValues.end() || !sameObject(before->second, object))
+                disputedRoots.insert(root);
+        }
+        return true;
+    };
+    if (!indexDeletions(leftValues, rightValues) || !indexDeletions(rightValues, leftValues))
+        return result;
+
     std::set<ObjectId, std::less<>> ids;
     for (const auto& [id, value] : baseValues) {
         static_cast<void>(value);
@@ -857,6 +887,19 @@ ThreeWayMergeResult mergeWorkspaces(const Workspace& base, const Workspace& work
             leftObject != nullptr ? leftObject->kind
                                   : (rightObject != nullptr ? rightObject->kind : baseObject->kind);
 
+        if (const auto deletion = deletionRoots.find(id); deletion != deletionRoots.end()) {
+            const auto& root = deletion->second;
+            if (!disputedRoots.contains(root)) continue;
+            if (root == id) {
+                const std::optional<std::string> modified{"modified"};
+                appendConflict(result.conflicts, id, kind, leftObject, rightObject, "<presence>",
+                               std::string("present"), leftObject ? modified : std::nullopt,
+                               rightObject ? modified : std::nullopt);
+            }
+            const auto* chosen = preference == MergePreference::workbench ? leftObject : rightObject;
+            if (chosen) mergedValues.emplace(id, *chosen);
+            continue;
+        }
         if (baseObject == nullptr) {
             if (leftObject != nullptr && rightObject != nullptr) {
                 if (sameObject(*leftObject, *rightObject)) {
@@ -876,31 +919,7 @@ ThreeWayMergeResult mergeWorkspaces(const Workspace& base, const Workspace& work
             continue;
         }
 
-        if (leftObject == nullptr && rightObject == nullptr) {
-            continue;
-        }
-        if (leftObject == nullptr) {
-            if (sameObject(*baseObject, *rightObject)) {
-                continue;
-            }
-            appendConflict(result.conflicts, id, kind, leftObject, rightObject, "<presence>",
-                           std::string("present"), std::nullopt, std::string("modified"));
-            if (preference == MergePreference::disk) {
-                mergedValues.insert_or_assign(id, *rightObject);
-            }
-            continue;
-        }
-        if (rightObject == nullptr) {
-            if (sameObject(*baseObject, *leftObject)) {
-                continue;
-            }
-            appendConflict(result.conflicts, id, kind, leftObject, rightObject, "<presence>",
-                           std::string("present"), std::string("modified"), std::nullopt);
-            if (preference == MergePreference::workbench) {
-                mergedValues.insert_or_assign(id, *leftObject);
-            }
-            continue;
-        }
+        if (!leftObject || !rightObject) continue;
 
         FlatObject merged = preference == MergePreference::workbench ? *leftObject : *rightObject;
         if (leftObject->kind != rightObject->kind || leftObject->kind != baseObject->kind) {

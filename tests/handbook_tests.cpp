@@ -7,11 +7,15 @@
 
 #include <QAbstractButton>
 #include <QComboBox>
+#include <QFileDialog>
+#include <QDialogButtonBox>
+#include <QTimer>
 #include <QDir>
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
+#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollBar>
@@ -142,8 +146,9 @@ void verifyReviewNumber(RegisterHandbook& book)
 
 void click(QWidget& window, const char* name, const char* property = nullptr, const QString& value = {})
 {
-    QTRY_VERIFY_WITH_TIMEOUT(visible<QAbstractButton>(window, name, property, value), 1500);
-    auto* button = visible<QAbstractButton>(window, name, property, value);
+    const auto target = [&] { return visible<QAbstractButton>(window, name, property, value); };
+    QTRY_VERIFY2_WITH_TIMEOUT(target() && !target()->size().isEmpty(), name, 1500);
+    auto* button = target();
     QVERIFY2(button, name);
     QVERIFY(button->isEnabled());
     QTest::mouseClick(button, Qt::LeftButton);
@@ -164,6 +169,17 @@ void chooseHandbookAction(QWidget& window, const char* name)
         QCoreApplication::processEvents();
         if (QApplication::activeWindow() == menu) window.activateWindow();
     }
+}
+
+void chooseObjectAction(const char* name)
+{
+    auto* popup = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+    QVERIFY(popup);
+    auto* action = popup->findChild<QAction*>(name);
+    QVERIFY2(action && action->isEnabled(), name);
+    popup->close();
+    action->trigger();
+    QCoreApplication::processEvents();
 }
 
 void toggleRegister(QTableWidget* table, const QString& id)
@@ -245,6 +261,8 @@ private slots:
 
     void startsOnTheHandbookAndCanAuthorTheFirstRegister()
     {
+        // A stale preference from earlier installations must not change the start page.
+        QSettings{}.setValue("ui/openProjectsInHandbook", false);
         MainWindow window;
         window.resize(1024, 720);
         window.show();
@@ -255,12 +273,189 @@ private slots:
         QVERIFY(!window.statusBar()->isVisible());
         capture(window, "handbook-start.png");
         click(window, "handbookCreate");
-        QVERIFY(!visible<RegisterHandbook>(window, "registerHandbook"));
+        auto* book = visible<RegisterHandbook>(window, "registerHandbook");
+        QVERIFY(book);
+        QVERIFY(!window.findChild<QWidget*>("hierarchyView"));
+        QVERIFY(!window.findChild<QWidget*>("switchProjectView"));
+        QVERIFY(!window.findChild<QAction*>("openWorkbench"));
+        QVERIFY(!visible<QWidget>(window, "registerView"));
+        QVERIFY(!visible<QWidget>(window, "fieldView"));
         const auto* ws = window.findChild<ProjectController*>()->workspace();
         QVERIFY(ws && ws->addressSpaces.size() == 1);
         QCOMPARE(ws->addressSpaces.front().blocks.front().registers.size(), size_t(1));
-        click(window, "switchProjectView");
-        QTRY_VERIFY(visible<QTableWidget>(window, "handbookRegisterList"));
+        auto* name = visible<QLineEdit>(*book, "handbookName");
+        QVERIFY(name);
+        QTRY_VERIFY(name->hasFocus());
+        QVERIFY(name->hasSelectedText());
+        capture(window, "handbook-first-register.png");
+        QTest::keyClicks(name, "CTRL");
+        QTest::keyClick(name, Qt::Key_Return);
+        auto* list = visible<QTableWidget>(window, "handbookRegisterList");
+        QVERIFY(list);
+        QCOMPARE(list->item(0, 0)->text(), QString("CTRL"));
+        click(window, "handbookAddField");
+        name = visible<QLineEdit>(*book, "handbookName");
+        QVERIFY(name);
+        QTest::keyClicks(name, "ENABLE");
+        QTest::keyClick(name, Qt::Key_Return);
+        auto* controller = window.findChild<ProjectController*>();
+        QCOMPARE(controller->workspace()->addressSpaces.front().blocks.front().registers.front().fields.front().name,
+                 std::string("ENABLE"));
+        click(window, "handbookAddRegister");
+        name = visible<QLineEdit>(*book, "handbookName");
+        QVERIFY(name);
+        QTest::keyClicks(name, "CTRL");
+        QTest::keyClick(name, Qt::Key_Return);
+        QVERIFY(book->hasActiveEditor());
+        QTest::keyClicks(name, "STATUS");
+        QTest::keyClick(name, Qt::Key_Return);
+        QVERIFY(!book->hasActiveEditor());
+        QCOMPARE(list->item(1, 0)->text(), QString("STATUS"));
+        controller->undo();
+        QTRY_VERIFY(list->item(1, 0)->text() != "STATUS");
+        controller->redo();
+        QTRY_COMPARE(list->item(1, 0)->text(), QString("STATUS"));
+        QVERIFY(!visible<QWidget>(window, "registerView"));
+    }
+
+    void editsAndDuplicatesObjectsInTheHandbook()
+    {
+        QTemporaryDir temp;
+        MainWindow window;
+        window.resize(1200, 820);
+        window.show();
+        window.activateWindow();
+        QVERIFY(window.openProjectPath(createProject(temp.path())));
+        auto* book = window.findChild<RegisterHandbook*>();
+        auto* controller = window.findChild<ProjectController*>();
+        QVERIFY(book && controller);
+        const auto initial = controller->undoDepth();
+        bool rejected = false;
+        bool applied = false;
+        QTimer::singleShot(0, &window, [&] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            auto* name = dialog->findChild<QLineEdit*>("property_name");
+            auto* offset = dialog->findChild<QLineEdit*>("property_offset");
+            auto* text = dialog->findChild<QPlainTextEdit*>("property_description");
+            auto* buttons = dialog->findChild<QDialogButtonBox*>();
+            auto* error = dialog->findChild<QLabel*>("propertyError");
+            if (name && offset && text && buttons && error) {
+                name->setText("COMMAND");
+                text->setPlainText(QStringLiteral("Serial\u00a0port\nConfiguration"));
+                offset->setText("0x4");
+                buttons->button(QDialogButtonBox::Ok)->click();
+                rejected = dialog->isVisible() && error->isVisible() &&
+                    controller->undoDepth() == initial &&
+                    regmap::findRegister(*controller->workspace(), "uart-ctrl")->name == "CTRL";
+                if (rejected) {
+                    offset->setText("0x10");
+                    buttons->button(QDialogButtonBox::Ok)->click();
+                    applied = dialog->result() == QDialog::Accepted;
+                }
+            }
+            if (dialog->isVisible()) dialog->reject();
+        });
+        click(window, "handbookEditRegister");
+        QVERIFY(rejected && applied);
+        QCOMPARE(controller->undoDepth(), initial + 1);
+        const auto* reg = regmap::findRegister(*controller->workspace(), "uart-ctrl");
+        QVERIFY(reg);
+        QCOMPARE(reg->offset, 16u);
+        QCOMPARE(reg->name, std::string("COMMAND"));
+        QCOMPARE(QString::fromStdString(reg->description), QStringLiteral("Serial\u00a0port\nConfiguration"));
+        controller->undo();
+        QCOMPARE(regmap::findRegister(*controller->workspace(), "uart-ctrl")->offset, 0u);
+        QCOMPARE(regmap::findRegister(*controller->workspace(), "uart-ctrl")->name, std::string("CTRL"));
+        controller->redo();
+        QCoreApplication::processEvents();
+        auto* row = visible<QWidget>(*book, "handbookFieldRow", "fieldId", "uart-ctrl-mode");
+        QVERIFY(row);
+        Q_EMIT row->customContextMenuRequested(row->rect().center());
+        chooseObjectAction("duplicateField");
+        const auto& fields = regmap::findRegister(*controller->workspace(), "uart-ctrl")->fields;
+        QCOMPARE(fields.size(), size_t(4));
+        QCOMPARE(fields.back().name, std::string("MODE Copy"));
+        QCOMPARE(book->selectedObjectId(), QString::fromStdString(fields.back().id));
+        QCOMPARE(regmap::findRegister(*controller->workspace(), "dma-ctrl")->fields.size(), size_t(3));
+        QVERIFY(!visible<QWidget>(window, "fieldView"));
+        click(window, "handbookRegisterMenu");
+        chooseObjectAction("duplicateRegister");
+        QCOMPARE(regmap::findRegisterBlock(*controller->workspace(), "uart")->registers.size(), size_t(4));
+        const auto* copy = regmap::findRegister(*controller->workspace(), book->selectedObjectId().toStdString());
+        QVERIFY(copy);
+        QCOMPARE(copy->name, std::string("COMMAND Copy"));
+        QVERIFY(!visible<QWidget>(window, "registerView"));
+        capture(window, "handbook-duplicate.png");
+    }
+
+    void createsAndRemovesHierarchyFromScopeActions()
+    {
+        QTemporaryDir temp;
+        MainWindow window;
+        window.resize(1080, 760);
+        window.show();
+        QVERIFY(window.openProjectPath(createProject(temp.path())));
+        auto* book = window.findChild<RegisterHandbook*>();
+        auto* controller = window.findChild<ProjectController*>();
+        QVERIFY(book && controller);
+        const auto add = [&](const char* action, const QString& name) {
+            click(window, "handbookScopeMenu");
+            bool saved = false;
+            QTimer::singleShot(0, &window, [&] {
+                auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                if (!dialog) return;
+                auto* edit = dialog->findChild<QLineEdit*>("property_name");
+                auto* buttons = dialog->findChild<QDialogButtonBox*>();
+                if (edit && buttons) {
+                    edit->setText(name);
+                    buttons->button(QDialogButtonBox::Ok)->click();
+                    saved = dialog->result() == QDialog::Accepted;
+                }
+                if (dialog->isVisible()) dialog->reject();
+            });
+            chooseObjectAction(action);
+            QVERIFY(saved);
+        };
+        add("addHandbookPage", "Debug");
+        QCOMPARE(controller->workspace()->addressSpaces.size(), size_t(3));
+        const auto page = book->currentPage();
+        QCOMPARE(controller->workspace()->addressSpaces.back().name, std::string("Debug"));
+        QCOMPARE(page, QString::fromStdString(controller->workspace()->addressSpaces.back().id));
+        QVERIFY(book->currentBlock().isEmpty());
+        add("newBlockContextAction", "Trace");
+        const auto block = book->currentBlock();
+        QVERIFY(!block.isEmpty());
+        QCOMPARE(regmap::findRegisterBlock(*controller->workspace(), block.toStdString())->name, std::string("Trace"));
+        click(window, "handbookCreate");
+        auto* editor = visible<QLineEdit>(*book, "handbookName");
+        QVERIFY(editor);
+        QTest::keyClicks(editor, "PROBE");
+        QTest::keyClick(editor, Qt::Key_Return);
+        const auto reg = book->selectedObjectId().toStdString();
+        QVERIFY(regmap::findRegister(*controller->workspace(), reg));
+        QCOMPARE(regmap::findRegister(*controller->workspace(), reg)->name, std::string("PROBE"));
+        click(window, "handbookScopeMenu");
+        bool confirmed = false;
+        QTimer::singleShot(0, &window, [&] {
+            if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+                if (auto* yes = box->button(QMessageBox::Yes)) {
+                    confirmed = box->text().contains("Trace") && box->text().contains("Register");
+                    yes->click();
+                } else {
+                    box->reject();
+                }
+            }
+        });
+        chooseObjectAction("deleteObject");
+        QVERIFY(confirmed);
+        QVERIFY(!regmap::findRegister(*controller->workspace(), reg));
+        QVERIFY(!regmap::findRegisterBlock(*controller->workspace(), block.toStdString()));
+        QCOMPARE(book->currentPage(), page);
+        controller->undo();
+        QTRY_COMPARE(book->currentBlock(), block);
+        QVERIFY(regmap::findRegister(*controller->workspace(), reg));
+        QVERIFY(!visible<QWidget>(window, "registerView"));
     }
 
     void navigationReviewAndSave()
@@ -318,6 +513,12 @@ private slots:
         // MainWindow's file watcher adopts the on-disk edit while the editor is clean.
         QTRY_VERIFY_WITH_TIMEOUT(controller->adoptedRevision()!=baseline,10000);
         QTRY_COMPARE(visible<QPushButton>(window,"handbookChanges")->text(),QString("2 changes"));
+        // The external edit changed only the YAML. Wait for inspection of the previous XLSX.
+        QTRY_VERIFY_WITH_TIMEOUT(!controller->generationPending(), 30000);
+        auto* generated = window.findChild<QTableView*>("generatedView");
+        QVERIFY(generated && generated->model()->rowCount() == 1);
+        QCOMPARE(generated->model()->index(0, 2).data().toString(), QString("Out of date"));
+        QVERIFY(!window.findChild<QWidget*>("resultsPanel")->isVisible());
         click(window,"handbookChanges");
         QCOMPARE(book->selectedObjectId(),QString("uart-ctrl-enable"));
         auto* delta=visible<QLabel>(*book,"handbookDifference");
@@ -400,8 +601,10 @@ private slots:
         verifyReadingLayout(*book);
         QVERIFY(!controller->artifacts().empty());
         QVERIFY(controller->generatedArtifactIsCurrent(0));
+        QCOMPARE(generated->model()->index(0, 2).data().toString(), QString("Synchronized"));
+        QVERIFY(!window.findChild<QWidget*>("resultsPanel")->isVisible());
         chooseHandbookAction(window, "handbookResults");
-        QTRY_VERIFY(window.findChild<QWidget*>("generatedView")->isVisible());
+        QTRY_VERIFY(generated->isVisible());
         chooseHandbookAction(window, "handbookResults");
         QVERIFY(window.openProjectPath(path));
         QTRY_COMPARE(controller->handbookChanges().size(),size_t(0));
@@ -416,7 +619,100 @@ private slots:
         QCOMPARE(book->selectedObjectId(),QString("peripherals"));
     }
 
-    void coordinatesSessionNavigationAndWorkbenchSwitch()
+    void editsLocatedObjectsFromTheKeyboard()
+    {
+        QTemporaryDir temp;
+        const auto path = createProject(temp.path());
+        MainWindow window;
+        window.resize(960, 650);
+        window.show();
+        window.activateWindow();
+        QVERIFY(window.openStartupProjectPath(path, "dma-ctrl-enable"));
+        auto* book = window.findChild<RegisterHandbook*>();
+        auto* controller = window.findChild<ProjectController*>();
+        auto* table = visible<QTableWidget>(window, "handbookRegisterList");
+        QVERIFY(book && controller && table);
+        QTRY_VERIFY(table->hasFocus());
+        QTest::keyClick(table, Qt::Key_Down);
+        QCOMPARE(book->selectedObjectId(), QString("dma-ctrl-mode"));
+        QTest::keyClick(table, Qt::Key_Up);
+        QCOMPARE(book->selectedObjectId(), QString("dma-ctrl-enable"));
+        QTest::keyClick(table, Qt::Key_F2);
+        auto* editor = visible<QPlainTextEdit>(*book, "handbookDescription");
+        QVERIFY(editor && editor->hasFocus());
+        QVERIFY(editor->textCursor().hasSelection());
+        QTest::keyClicks(editor, "DMA on");
+        QTest::keyClick(editor, Qt::Key_Return);
+        QTest::keyClicks(editor, "second line");
+        QVERIFY(book->hasActiveEditor() && !controller->isDirty());
+        QTest::keyClick(editor, Qt::Key_Return, Qt::ControlModifier);
+        QTRY_VERIFY(!book->hasActiveEditor() && controller->isDirty());
+        QTest::keyClick(window.focusWidget(), Qt::Key_Z, Qt::ControlModifier);
+        QTRY_VERIFY(!controller->isDirty());
+        QTest::keyClick(window.focusWidget(), Qt::Key_Y, Qt::ControlModifier);
+        QTRY_VERIFY(controller->isDirty());
+        book->locateObject("uart-ctrl");
+        table->setFocus();
+        QTest::keyClick(table, Qt::Key_F2);
+        auto* name = visible<QLineEdit>(*book, "handbookName");
+        QVERIFY(name && name->hasFocus());
+        QTest::keyClicks(name, "PORT_CONTROL");
+        QTest::keyClick(name, Qt::Key_Return);
+        QTest::keyClick(table, Qt::Key_S, Qt::ControlModifier);
+        QTRY_VERIFY(!controller->isDirty());
+        controller->finishPendingWorkbookSave();
+        QVERIFY(controller->generatedArtifactIsCurrent(0));
+        ProjectController reopened;
+        QVERIFY(reopened.openProject(path));
+        const auto& ws = *reopened.workspace();
+        QCOMPARE(regmap::findRegister(ws, "uart-ctrl")->name, std::string("PORT_CONTROL"));
+        QCOMPARE(regmap::findField(ws, "dma-ctrl-enable")->description, std::string("DMA on\nsecond line"));
+        QCOMPARE(regmap::findField(ws, "uart-ctrl-enable")->description, std::string("Enable this channel."));
+        QVERIFY(!visible<QWidget>(window, "registerView"));
+    }
+
+    void keepsBlockIdentityWhenMovingAndCopying()
+    {
+        QTemporaryDir temp;
+        const auto path = createProject(temp.path());
+        MainWindow window;
+        window.resize(1080, 760);
+        window.show();
+        QVERIFY(window.openProjectPath(path));
+        auto* book = window.findChild<RegisterHandbook*>();
+        auto* controller = window.findChild<ProjectController*>();
+        QVERIFY(book && controller);
+        const auto run = [&](const char* command) {
+            click(window, "handbookScopeMenu");
+            chooseObjectAction(command);
+        };
+        const auto initial = controller->undoDepth();
+        run("moveBlockToPage");
+        QCOMPARE(controller->undoDepth(), initial);
+        QCOMPARE(book->currentPage(), QString("peripherals"));
+        QCOMPARE(book->currentBlock(), QString("uart"));
+        run("copyHierarchyContextAction");
+        run("pasteHierarchyContextAction");
+        QTRY_COMPARE(controller->undoDepth(), initial + 1);
+        const QString copy = book->currentBlock();
+        QVERIFY(!copy.isEmpty() && copy != "uart");
+        const auto* copied = regmap::findRegisterBlock(*controller->workspace(), copy.toStdString());
+        QVERIFY(copied);
+        QCOMPARE(copied->registers.size(), size_t(3));
+        QVERIFY(copied->registers.front().id != "uart-ctrl");
+        run("moveBlockToPage");
+        QTRY_COMPARE(book->currentPage(), QString("transfer"));
+        QCOMPARE(book->currentBlock(), copy);
+        QCOMPARE(book->selectedObjectId(), copy);
+        QCOMPARE(controller->workspace()->addressSpaces.back().blocks.back().id, copy.toStdString());
+        controller->undo();
+        QTRY_COMPARE(book->currentPage(), QString("peripherals"));
+        QCOMPARE(book->currentBlock(), copy);
+        QCOMPARE(controller->workspace()->addressSpaces.back().blocks.size(), size_t(2));
+        QVERIFY(!visible<QWidget>(window, "registerView"));
+    }
+
+    void coordinatesSessionNavigationAndRangeEditing()
     {
         QTemporaryDir temp;
         const QString path = createProject(temp.path());
@@ -436,13 +732,15 @@ private slots:
         QCOMPARE(window.guiSession(locate).value("error_code").toString(), QString("active_editor"));
         QString reason;
         QVERIFY(!window.openProjectForSuite(path, "uart-ctrl-mode", &reason));
-        chooseHandbookAction(window, "openWorkbench");
+        chooseHandbookAction(window, "editRegisterRangeAction");
         click(*book, "handbookKeepEditing");
         QCOMPARE(editor->toPlainText(), QString("Pending handbook edit"));
-        chooseHandbookAction(window, "openWorkbench");
+        chooseHandbookAction(window, "editRegisterRangeAction");
         click(*book, "handbookCancel");
-        QVERIFY(!book->isVisible() && !controller->isDirty());
-        click(window, "switchProjectView");
+        QTRY_VERIFY(visible<QWidget>(window, "registerView"));
+        QVERIFY(book->isVisible() && !controller->isDirty());
+        click(window, "closeRegisterRange");
+        QTRY_VERIFY(!visible<QWidget>(window, "registerView"));
         QVERIFY(book->isVisible());
         const auto result = window.guiSession(locate);
         QVERIFY2(result.value("ok").toBool(), qPrintable(result.value("error").toString()));

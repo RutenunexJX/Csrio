@@ -44,10 +44,14 @@ struct ModelChange {
     bool operator==(const ModelChange&) const = default;
 };
 
+// External editing operates on persisted values. A public project comparison
+// also exposes the normalized field reset values returned by get.
+enum class DiffProperties { persisted, effective };
+
 // Owns comparison data; never retains pointers into a mutable Workspace.
 class WorkspaceDiffSnapshot {
 public:
-    explicit WorkspaceDiffSnapshot(const Workspace& workspace);
+    explicit WorkspaceDiffSnapshot(const Workspace& workspace, DiffProperties mode = DiffProperties::persisted);
 private:
     struct Data;
     std::shared_ptr<const Data> data_;
@@ -64,7 +68,8 @@ private:
 
 [[nodiscard]] std::vector<ModelChange> diffWorkspaces(
     const Workspace& before,
-    const Workspace& after);
+    const Workspace& after,
+    DiffProperties mode = DiffProperties::persisted);
 [[nodiscard]] std::string_view toString(ObjectKind kind) noexcept;
 [[nodiscard]] std::string_view toString(ChangeKind kind) noexcept;
 

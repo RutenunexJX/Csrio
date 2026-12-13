@@ -1,4 +1,5 @@
 #include "regmap/core/manifest.hpp"
+#include "regmap/core/validation.hpp"
 
 #include "path_identity.hpp"
 #include "project_document.hpp"
@@ -9,7 +10,6 @@
 #include <yaml-cpp/yaml.h>
 
 #include <algorithm>
-#include <cctype>
 #include <set>
 #include <sstream>
 #include <string_view>
@@ -100,18 +100,6 @@ void addDiagnostic(
     return value;
 }
 
-[[nodiscard]] bool hasWhitespace(std::string_view value) noexcept
-{
-    return std::ranges::any_of(value, [](char character) {
-        return std::isspace(static_cast<unsigned char>(character)) != 0;
-    });
-}
-
-[[nodiscard]] bool isValidId(std::string_view value) noexcept
-{
-    return !value.empty() && !hasWhitespace(value);
-}
-
 [[nodiscard]] std::optional<ManifestPath> manifestRelativePath(
     std::string_view value,
     const std::filesystem::path& manifestPath,
@@ -167,7 +155,7 @@ void parseWorkspace(
     const auto id = scalar(
         workspace, "id", true, manifest.manifestPath, "workspace", diagnostics);
     if (id) {
-        if (isValidId(*id)) {
+        if (isValidStableId(*id)) {
             manifest.workspaceId = *id;
         } else {
             addDiagnostic(
@@ -448,7 +436,8 @@ detail::ProjectDocument detail::readProjectDocument(
     if (computeDigest) result.sha256 = input.sha256;
     try {
         ++result.metrics.yamlParses;
-        root = YAML::Load(input.bytes);
+        root = parseProjectDocument(input.bytes, result.path, result.diagnostics);
+        if (!result.diagnostics.empty()) return result;
     } catch (const YAML::Exception& error) {
         Diagnostic diagnostic;
         diagnostic.code = invalidYamlCode;

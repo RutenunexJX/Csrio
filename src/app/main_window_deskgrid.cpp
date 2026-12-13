@@ -6,7 +6,7 @@
 #include <QMenu>
 #include <QScrollBar>
 #include <QTableView>
-#include <QTreeView>
+#include "register_handbook.hpp"
 #include <QToolButton>
 
 bool MainWindow::openDeskGridProject(const regmap::workbench::ProjectTarget& target,
@@ -46,7 +46,7 @@ bool MainWindow::openDeskGridProject(const regmap::workbench::ProjectTarget& tar
     finalizeProjectReplacement(opened);
     const auto* current = currentWorkspaceForSuite(target.projectPath);
     if (!opened || !current || current->id != workspaceId) {
-        reason = QStringLiteral("The Workbench could not open the requested register project.");
+        reason = QStringLiteral("Csrio could not open the requested register project.");
         for (const auto& issue : controller_.diagnostics())
             if (issue.severity == regmap::DiagnosticSeverity::error) {
                 reason = QString::fromStdString(issue.code + ": " + issue.message);
@@ -67,7 +67,9 @@ bool MainWindow::openDeskGridProject(const regmap::workbench::ProjectTarget& tar
 
 QWidget* MainWindow::deskGridFocusTarget() const
 {
-    return lastCommandView_ ? lastCommandView_ : hierarchyView_;
+    if (lastCommandView_ && lastCommandView_ != handbook_ && lastCommandView_->isVisibleTo(this))
+        return lastCommandView_;
+    return handbook_->focusProxy() ? handbook_->focusProxy() : handbook_;
 }
 
 QJsonObject MainWindow::deskGridState() const
@@ -98,7 +100,6 @@ void MainWindow::leaveDeskGrid(bool lostNativeWindow)
         create();
     }
     deskGridManaged_ = false;
-    switchViewButton_->show();
     setAcceptDrops(true);
     newProjectAction_->setEnabled(true);
     openProjectAction_->setEnabled(true);

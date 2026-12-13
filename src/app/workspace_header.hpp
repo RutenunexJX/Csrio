@@ -17,7 +17,6 @@ public:
     QWidget* handbookTools() const { return tools_; }
     void setHandbookActions(QWidget* search, QWidget* menu);
     void setChangesButton(QWidget* button);
-    void setHandbookMode(bool enabled);
     void setSearchExpanded(bool expanded);
 
 protected:
@@ -35,7 +34,6 @@ private:
     QWidget* tools_;
     QHBoxLayout* actions_;
     QWidget *searchButton_{}, *changesButton_{};
-    bool handbook_{false};
     QString filename_;
     bool modified_{false};
 };

@@ -3,6 +3,8 @@
 The project file persists the complete Workbench model and workbook configuration. It is
 maintained by the application. All paths are relative to the project file, must remain inside
 the project directory, and are normalized before use.
+Each project must contain exactly one YAML document. Duplicate mapping keys, including
+generation paths, targets and options, are errors. Resolve them before saving the project.
 
 ```yaml
 schema_version: 2
@@ -82,10 +84,13 @@ hexadecimal notation.
   `fixed: true` keeps the Register Offset anchored during drag reorder and delete-with-shift;
   it is omitted for movable Registers.
   Register `enum_values` use the same stable-ID objects as field enum values. A reserved
-  register has `type: reserved`, `access: none`, no fields, and a zero or absent reset while
+  register has `type: reserved`, `access: none`, no fields or enum values, and a zero or absent reset while
   retaining its address slot. Every Register occupies one four-byte slot and its Offset must be
   four-byte aligned. Legacy `array.count` and `array.stride` input is accepted, normalized to one
   four-byte slot, and omitted on the next save.
+  For reserved registers, an omitted YAML `reserved` flag defaults to true. An explicit false
+  value conflicts with the type. When converting an existing register through the CLI, update
+  the flag, type, access, contents and reset together in one patch.
 - Field: `id`, `name`, `msb`, `lsb`, `type`, `sw_access`, `hw_access`,
   `read_side_effect`, `write_side_effect`, optional `minimum`, optional `maximum`,
   `description`, `enum_values`, and optional recursive `members`.
@@ -102,6 +107,9 @@ hexadecimal notation.
 A Block with `size` reserves the half-open Page-relative interval `[base, base + size)`.
 Declared Block intervals must not overlap and their complete extent must fit the Page address
 width. Registers must also remain inside their containing Block interval.
+An unsized Block may use free slots only, including when using automatic placement.
+In the XLSX overview, an unsized Block without registers has zero span and no absolute
+end address. Its base remains visible and does not increase the mapped span of the Page.
 
 Legacy `reset_domain` keys are ignored when read and are omitted on the next save.
 
@@ -131,8 +139,9 @@ Files produced by earlier versions remain in place.
 
 Registers may persist `display_order`, an unsigned integer independent of `offset` and `fixed`.
 CLI `reorder` assigns sibling ranks for XLSX presentation. Unranked registers follow
-ranked registers; ties resolve by address and stable ID. With no ranks, existing target order is
-preserved. Workspace snapshots, diff and merge retain ranks.
+every ranked register, including rank `0xFFFFFFFFFFFFFFFF`. Ties resolve by address and
+stable ID. With no ranks, both reorder and export start from YAML sequence order.
+Workspace snapshots, diff and merge retain ranks.
 
 The XLSX target option `enum_tables` accepts `full` (default) or `consecutive`.
 CLI `apply --enum-tables` updates this setting. Consecutive mode

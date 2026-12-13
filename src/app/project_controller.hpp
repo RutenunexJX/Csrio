@@ -68,6 +68,8 @@ public:
     [[nodiscard]] std::vector<regmap::ReferenceFinding> pendingReferenceChanges() const;
     [[nodiscard]] const std::vector<regmap::Diagnostic>& diagnostics() const noexcept;
     [[nodiscard]] const std::vector<regmap::GeneratedArtifact>& artifacts() const noexcept;
+    enum class ArtifactState { current, previousVersion, unverified };
+    [[nodiscard]] ArtifactState generatedArtifactState(std::size_t index) const;
     [[nodiscard]] bool generatedArtifactIsCurrent(
         std::size_t index) const;
     [[nodiscard]] const std::vector<regmap::ModelChange>&
@@ -104,11 +106,13 @@ public:
         const std::vector<std::string>& changeIds,
         std::uint64_t generation,
         QString* failureReason = nullptr);
+    enum class RecoveryMode { merge, replaceEntireDraft };
     bool restoreRecoveryDraft(
         regmap::MergePreference conflictPreference =
             regmap::MergePreference::workbench,
-        const QByteArray& expectedRevision = {});
+        const QByteArray& expectedRevision = {}, RecoveryMode mode = RecoveryMode::merge);
     void discardRecoveryDraft();
+    void discardCurrentEditBackup();
     void deferExternalProjectReload();
 
     bool editWorkspace(
@@ -138,7 +142,7 @@ public slots:
     void reload();
     void save();
     void finishPendingWorkbookSave();
-    void saveOverExternalProjectChange();
+    void saveOverExternalProjectChange(const QString& confirmedRevision);
     void undo();
     void redo();
     void generateNow();
@@ -169,7 +173,7 @@ private:
     struct RecoveryFiles;
     std::unique_ptr<RecoveryFiles> recoveryFiles_;
     QString recoveryOwner_;
-    QDateTime recoveryBaseModified_;
+    [[nodiscard]] QByteArray recoveryRevision() const;
     QByteArray acceptedManifestDigest_;
     QByteArray recoveryBaseDigest_;
     bool recoveryDraftDeferred_{false};
@@ -188,14 +192,26 @@ private:
     std::vector<regmap::GeneratedArtifact> artifacts_;
     struct GeneratedStateSnapshot {
         std::uint64_t revision;
-        std::vector<bool> current;
+        std::vector<ArtifactState> states;
     };
+    [[nodiscard]] ArtifactState inspectArtifact(std::size_t index) const;
     std::uint64_t artifactsRevision_{0};
     std::uint64_t generationRequest_{0};
     std::stop_source generationCancellation_;
     bool generationPending_{false};
+    QHash<QString, QByteArray> verifiedWorkbooks_;
+    struct WorkbookSource {
+        regmap::Workspace workspace;
+        regmap::ProjectManifest manifest;
+    };
+    // A fast save or external reload can cancel the initial verification.
+    std::shared_ptr<const WorkbookSource> openingWorkbookSource_;
+    struct WorkbookRender {
+        regmap::GenerationResult generation;
+        QHash<QString, QByteArray> verified;
+    };
     bool generatingLoadedSnapshot_{false};
-    QPointer<QFutureWatcher<regmap::GenerationResult>> savedWorkbookJob_;
+    QPointer<QFutureWatcher<WorkbookRender>> savedWorkbookJob_;
     std::optional<GeneratedStateSnapshot> generatedStateSnapshot_;
     std::vector<regmap::ModelChange> savedChanges_;
     std::vector<regmap::ModelChange> externalChanges_;

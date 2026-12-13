@@ -97,7 +97,7 @@ struct Fixture {
         workspace.manifestPath = std::filesystem::path(path.toStdWString());
         AddressSpace page;
         page.id = "page-a";
-        page.name = "AI's [inputs] 中文";
+        page.name = "AI's %2 50% %20 [inputs] 中文";
         RegisterBlock block;
         block.id = "block-a";
         block.name = "AI";
@@ -175,6 +175,11 @@ private slots:
     void laysOutLongContentThroughCliAndGui_data();
     void laysOutLongContentThroughCliAndGui();
     void distinguishesInternalAndExternalLinks();
+    void preservesPercentInDiagramTitles();
+    void distinguishesUnsupportedGlyphsInDiagrams();
+    void reordersEditedFieldsBeforeLinking();
+    void qualifiesNestedAndRepeatedRegisterNames();
+    void separatesLiteralDotsFromNestedNames();
     void exportsNamedLinksThroughCliAndGui_data();
     void exportsNamedLinksThroughCliAndGui();
     void comparesWindowAndOffscreenExports();
@@ -183,6 +188,7 @@ private slots:
     void retriesInterruptedSavedWorkbook();
     void reportsMissingRendererAndRecovers();
     void exportsEmptyWorkspace();
+    void omitsEmptyBlockExtent();
 };
 
 void XlsxEnumLinksTests::preservesTextCells_data()
@@ -311,6 +317,186 @@ void XlsxEnumLinksTests::distinguishesInternalAndExternalLinks()
     QCOMPARE(reopened.read(1, 1).toString(), QStringLiteral("枚举定义同 CH08_RANGE"));
 }
 
+void XlsxEnumLinksTests::qualifiesNestedAndRepeatedRegisterNames()
+{
+    for (bool duplicateRegister : {false, true}) {
+        Fixture fixture(duplicateRegister);
+        auto model = openProject(std::filesystem::path(fixture.path.toStdWString()));
+        QVERIFY(model.workspace && model.manifest);
+        auto& blocks = model.workspace->addressSpaces[0].blocks;
+        auto& regs = blocks.front().registers;
+        regs.front().name = "CTRL";
+        if (duplicateRegister) {
+            RegisterBlock second;
+            second.id = "second"; second.name = "Status"; second.baseAddress = 0x100; second.size = 0x100;
+            regs.back().name = "CTRL";
+            second.registers.push_back(std::move(regs.back()));
+            regs.pop_back();
+            blocks.push_back(std::move(second));
+        } else {
+            auto& fields = regs.front().fields;
+            fields[0].name = "ENABLE";
+            Field group;
+            group.id = "group"; group.name = "GROUP1"; group.type = FieldType::structure;
+            group.lsb = 2; group.msb = 5;
+            group.members = {fields[1],fields[2]};
+            for (auto& member : group.members) {
+                member.lsb -= 2; member.msb -= 2;
+                std::swap(member.enumValues[0].name, member.enumValues[1].name);
+            }
+            group.members[0].name = "ENABLE";
+            group.members[1].name = "RUN_1";
+            fields.resize(1);
+            fields.push_back(std::move(group));
+        }
+        QVERIFY(saveProjectFile(*model.manifest,*model.workspace).empty());
+        const auto generated = fixture.setMode("consecutive");
+        QVERIFY2(generated.code == 0, generated.bytes.constData());
+        QXlsx::Document book(fixture.xlsx);
+        QVERIFY(book.selectSheet(book.sheetNames().at(1)));
+        const auto links = hyperlinks(*book.currentWorksheet());
+        if (duplicateRegister) {
+            QCOMPARE(links.size(),14);
+            QCOMPARE(book.read(9,10).toString(),QStringLiteral("枚举定义同 AI.CTRL.CH08_RANGE"));
+            QCOMPARE(book.read(20,10).toString(),QStringLiteral("枚举定义同 Status.CTRL.CH08_RANGE"));
+            QVERIFY(links.value("J20").location.endsWith("!$J$19"));
+        } else {
+            QCOMPARE(links.size(),1);
+            QVERIFY(book.read(8,10).toString().contains("ON=0x1"));
+            QVERIFY(book.read(10,10).toString().contains("ON=0x0"));
+            QCOMPARE(book.read(11,10).toString(),QStringLiteral("枚举定义同 CTRL.GROUP1.ENABLE"));
+            QVERIFY(links.value("J11").location.endsWith("!$J$10"));
+        }
+    }
+}
+
+void XlsxEnumLinksTests::separatesLiteralDotsFromNestedNames()
+{
+    Fixture fixture(true);
+    auto model = openProject(std::filesystem::path(fixture.path.toStdWString()));
+    QVERIFY(model.workspace && model.manifest);
+    auto& regs = model.workspace->addressSpaces[0].blocks[0].registers;
+    regs[0].name = "CTRL.GROUP1";
+    regs[1].name = "CTRL";
+    for (auto& reg : regs) {
+        reg.fields.resize(2);
+        reg.fields[0].name = "ENABLE";
+        reg.fields[1].name = "MODE";
+    }
+    Field group;
+    group.id = "group";
+    group.name = "GROUP1";
+    group.type = FieldType::structure;
+    group.msb = 3;
+    group.members = std::move(regs[1].fields);
+    for (auto& field : group.members)
+        std::swap(field.enumValues[0].name, field.enumValues[1].name);
+    regs[1].fields = {group};
+    QVERIFY(saveProjectFile(*model.manifest, *model.workspace).empty());
+    const auto generated = fixture.setMode("consecutive");
+    QVERIFY2(generated.code == 0, generated.bytes.constData());
+    QXlsx::Document book(fixture.xlsx);
+    QVERIFY(book.selectSheet(book.sheetNames().at(1)));
+    const auto links = hyperlinks(*book.currentWorksheet());
+    QCOMPARE(links.size(), 2);
+    QVERIFY(book.read(8,10).toString().contains("ON=0x1"));
+    QVERIFY(book.read(13,10).toString().contains("ON=0x0"));
+    QCOMPARE(book.read(9,10).toString(), QStringLiteral("枚举定义同 \"CTRL.GROUP1\".ENABLE"));
+    QCOMPARE(book.read(14,10).toString(), QStringLiteral("枚举定义同 CTRL.GROUP1.ENABLE"));
+    QVERIFY(links.value("J9").location.endsWith("!$J$8"));
+    QVERIFY(links.value("J14").location.endsWith("!$J$13"));
+}
+
+void XlsxEnumLinksTests::reordersEditedFieldsBeforeLinking()
+{
+    for (bool batch : {false,true}) {
+        Fixture fixture(false);
+        const auto id = "reg-0-internal-stable-field-0";
+        const auto op = batch
+            ? QJsonObject{{"op","set-many"},{"select",QJsonObject{{"kind","field"},{"ids",QJsonArray{id}}}},
+                          {"expect_count",1},{"values",QJsonObject{{"lsb",16}}}}
+            : QJsonObject{{"op","set"},{"id",id},{"property","lsb"},{"value",16}};
+        const auto revision = cli({"summary",fixture.path}).root.value("revision").toString();
+        const auto reply = cli({"apply",fixture.path,"-","--expect",revision,"--enum-tables","consecutive"},
+                               {{"api_version",1},{"operations",QJsonArray{op}}});
+        QVERIFY2(reply.code == 0, reply.bytes.constData());
+        const auto fields = cli({"get",fixture.path,"reg-0"}).root.value("result").toObject().value("fields").toArray();
+        QCOMPARE(fields.size(),8);
+        QXlsx::Document book(fixture.xlsx);
+        QVERIFY(book.selectSheet(book.sheetNames().at(1)));
+        const auto links = hyperlinks(*book.currentWorksheet());
+        QCOMPARE(links.size(),7);
+        for (int i=0; i<8; ++i) {
+            const auto field = fields.at(i).toObject();
+            QCOMPARE(field.value("lsb").toInt(),2*(i+1));
+            QCOMPARE(book.read(8+i,3).toString(),field.value("name").toString());
+            if (i == 0) QVERIFY(book.read(8,10).toString().contains("OFF=0x0"));
+            else {
+                QCOMPARE(book.read(8+i,10).toString(),QStringLiteral("枚举定义同 CH09_RANGE"));
+                QVERIFY(links.value("J"+QString::number(8+i)).location.endsWith("!$J$8"));
+            }
+        }
+    }
+}
+
+void XlsxEnumLinksTests::distinguishesUnsupportedGlyphsInDiagrams()
+{
+    QList<QImage> diagrams;
+    for (bool reverse : {false, true}) {
+        Fixture fixture(false);
+        auto project = openProject(std::filesystem::path(fixture.path.toStdWString()));
+        QVERIFY(project.workspace && project.manifest);
+        auto& reg = project.workspace->addressSpaces[0].blocks[0].registers[0];
+        reg.name = reverse ? "温度₂" : "温度₁";
+        reg.fields.resize(2);
+        reg.fields[0].name = reverse ? "T₂" : "T₁";
+        reg.fields[1].name = reverse ? "T₁" : "T₂";
+        reg.fields[0].msb = 3;
+        reg.fields[1].lsb = 4;
+        reg.fields[1].msb = 7;
+        QVERIFY(saveProjectFile(*project.manifest, *project.workspace).empty());
+        const auto generated = cli({"generate",fixture.path});
+        QVERIFY2(generated.code == 0, generated.bytes.constData());
+        QXlsx::Document book(fixture.xlsx);
+        QVERIFY(book.selectSheet(book.sheetNames().at(1)));
+        QCOMPARE(book.read(8,3).toString(), QString::fromStdString(reg.fields[0].name));
+        QCOMPARE(book.read(9,3).toString(), QString::fromStdString(reg.fields[1].name));
+        QImage diagram;
+        QVERIFY(book.getImage(6,2,diagram));
+        diagrams.append(diagram);
+    }
+    for (const auto& area : {QRect(0,0,1240,26), QRect(0,42,1240,38), QRect(0,94,1240,22)})
+        QVERIFY(diagrams[0].copy(area) != diagrams[1].copy(area));
+}
+
+void XlsxEnumLinksTests::preservesPercentInDiagramTitles()
+{
+    QList<QImage> titles;
+    for (const auto& name : {QByteArray("GAIN %2"), QByteArray("GAIN 32"), QByteArray("GAIN %1")}) {
+        Fixture fixture(false);
+        auto model = read(fixture.path);
+        QVERIFY(model.contains("REQUESTED_RANGES"));
+        model.replace("REQUESTED_RANGES", name);
+        QFile file(fixture.path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(model), model.size());
+        file.close();
+        const auto generated = cli({"generate",fixture.path});
+        QVERIFY2(generated.code == 0, generated.bytes.constData());
+        QXlsx::Document book(fixture.xlsx);
+        QVERIFY(book.selectSheet(book.sheetNames().at(1)));
+        QVERIFY(book.read(6,3).toString().contains(QString::fromLatin1(name)));
+        QImage diagram;
+        QVERIFY(book.getImage(6,2,diagram));
+        titles.append(diagram.copy(0,0,diagram.width(),28));
+    }
+    QVERIFY(titles[0] != titles[1]);
+    QVERIFY(titles[2] != titles[1]);
+    QVERIFY(titles[0] != titles[2]);
+    // Only the digit in the name differs. The width caption must stay identical.
+    QCOMPARE(titles[0].copy(110,0,220,28), titles[2].copy(110,0,220,28));
+}
+
 void XlsxEnumLinksTests::exportsNamedLinksThroughCliAndGui_data()
 {
     QTest::addColumn<bool>("ambiguous");
@@ -361,7 +547,7 @@ void XlsxEnumLinksTests::exportsNamedLinksThroughCliAndGui()
             const auto address = QStringLiteral("J%1").arg(row);
             QVERIFY(links.contains(address));
             QVERIFY(!links.value(address).external);
-            QCOMPARE(links.value(address).location, QStringLiteral("'%1'!$J$%2").arg(quotedSheet).arg(firstRow));
+            QCOMPARE(links.value(address).location, "'" + quotedSheet + "'!$J$" + QString::number(firstRow));
         }
     }
 
@@ -701,6 +887,35 @@ void XlsxEnumLinksTests::reportsMissingRendererAndRecovers()
     const auto failedAgain = invoke();
     QVERIFY(failedAgain.code != 0);
     QCOMPARE(read(fixture.xlsx), first);
+}
+
+void XlsxEnumLinksTests::omitsEmptyBlockExtent()
+{
+    for (const auto& mode : {QString("empty"), QString("mixed"), QString("reserved")}) {
+        Fixture fixture(false);
+        auto model = openProject(std::filesystem::path(fixture.path.toStdWString()));
+        QVERIFY(model.workspace && model.manifest);
+        auto& blocks = model.workspace->addressSpaces.front().blocks;
+        if (mode != "mixed") blocks.clear();
+        RegisterBlock block;
+        block.name = "EMPTY"; block.id = "placeholder"; block.baseAddress = 0x400;
+        if (mode == "reserved") block.size = 0x100;
+        blocks.push_back(block);
+        QVERIFY(saveProjectFile(*model.manifest,*model.workspace).empty());
+        QCOMPARE(cli({"generate",fixture.path}).code,0);
+        QXlsx::Document book(fixture.xlsx);
+        QVERIFY(book.selectSheet("Overview"));
+        const int row = mode == "mixed" ? 6 : 5;
+        QCOMPARE(book.read(row,9).toString(),"0x00000400");
+        if (mode == "reserved") {
+            QCOMPARE(book.read(row,10).toString(),"0x000004FF");
+            QCOMPARE(book.read(row,4).toString(),"0x00000500");
+        } else {
+            QCOMPARE(book.read(row,8).toString(),"Auto (0x00000000)");
+            QVERIFY(book.read(row,10).toString().isEmpty());
+            QCOMPARE(book.read(row,4).toString(),mode == "mixed" ? "0x00000100" : "0x00000000");
+        }
+    }
 }
 
 void XlsxEnumLinksTests::exportsEmptyWorkspace()

@@ -190,7 +190,6 @@ QString styleSheet(const Mode mode)
     const Tokens& token = tokens(mode);
     QString sheet = QStringLiteral(R"QSS(
 QMainWindow, QDialog { background: {{application}}; color: {{text}}; }
-QWidget#workbenchCanvas { background: {{application}}; }
 QLabel#selectedFieldSummaryLabel { color: {{muted}}; }
 QLabel#recoveryStateBadge, QLabel#fieldSelectionLabel {
     color: {{info}};
@@ -212,7 +211,7 @@ QHeaderView[regmapElaItemView="false"]::section {
     padding: {{space2}}px;
 }
 QTableView[regmapElaItemView="false"] QTableCornerButton::section { background: {{header}}; border: none; }
-QTableView[regmapElaItemView="false"], QTreeView, QTreeWidget, QListWidget[regmapElaItemView="false"] {
+QTableView[regmapElaItemView="false"], QListWidget[regmapElaItemView="false"] {
     background: {{table}};
     alternate-background-color: {{panel}};
     color: {{text}};
@@ -222,35 +221,21 @@ QTableView[regmapElaItemView="false"], QTreeView, QTreeWidget, QListWidget[regma
     selection-color: {{text}};
     outline: 0;
 }
-QTableView[regmapElaItemView="false"]::item, QTreeView::item, QListWidget[regmapElaItemView="false"]::item { padding: {{space}}px {{space2}}px; border: none; }
-QTableView[regmapElaItemView="false"]::item:selected, QTreeView::item:selected, QListWidget[regmapElaItemView="false"]::item:selected { background: {{selection}}; color: {{text}}; }
-QTableView[regmapElaItemView="false"]::item:hover:!selected, QTreeView::item:hover:!selected, QListWidget[regmapElaItemView="false"]::item:hover:!selected { background: {{panel}}; }
-QTableView[regmapElaItemView="false"]:focus, QTreeView:focus, QListWidget[regmapElaItemView="false"]:focus { border: 2px solid {{focus}}; }
-QWidget#hierarchyPanel, QWidget#fieldPanel { background: {{canvas}}; }
-QWidget#hierarchyHeaderBar {
-    background: {{panel}};
-    border-bottom: 1px solid {{border}};
-}
-QLabel#hierarchyTitle, QLabel#workspaceBrand { color: {{text}}; font-weight: 700; }
+QTableView[regmapElaItemView="false"]::item, QListWidget[regmapElaItemView="false"]::item { padding: {{space}}px {{space2}}px; border: none; }
+QTableView[regmapElaItemView="false"]::item:selected, QListWidget[regmapElaItemView="false"]::item:selected { background: {{selection}}; color: {{text}}; }
+QTableView[regmapElaItemView="false"]::item:hover:!selected, QListWidget[regmapElaItemView="false"]::item:hover:!selected { background: {{panel}}; }
+QTableView[regmapElaItemView="false"]:focus, QListWidget[regmapElaItemView="false"]:focus { border: 2px solid {{focus}}; }
+QWidget#fieldPanel { background: {{canvas}}; }
+QLabel#workspaceBrand { color: {{text}}; font-weight: 700; }
 QWidget#workspaceHeader { background: {{application}}; border-bottom: 1px solid {{border}}; }
-QMenuBar#workspaceMenus { background: transparent; color: {{text}}; border: none; }
 QLabel#workspaceDocument { color: {{muted}}; }
-QWidget#workspaceProjectActions { background: {{canvas}}; border-top: 1px solid {{border}}; }
-QPushButton#hierarchyAddButton {
-    background: transparent; color: {{focus}}; border: 1px solid transparent;
-    border-radius: {{radiusSmall}}px; padding: 0 5px; min-height: 22px; font-weight: 600;
-}
-QPushButton#hierarchyAddButton:hover, QPushButton#hierarchyAddButton:focus {
-    background: {{raised}}; border-color: {{focus}};
-}
-
-QWidget#registerContextBar, QWidget#fieldHeaderBar,
+QWidget#fieldHeaderBar,
 QWidget#diagnosticsToolbar {
     background: {{panel}};
     border: 1px solid {{border}};
     border-radius: {{radiusSmall}}px;
 }
-QLabel#contextTitle, QLabel#fieldContextLabel {
+QLabel#fieldContextLabel {
     color: {{text}};
     font-weight: 600;
 }

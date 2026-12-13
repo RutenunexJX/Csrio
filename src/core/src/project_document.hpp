@@ -16,6 +16,8 @@ struct ProjectDocument {
     ProjectLoadMetrics metrics;
 };
 
+[[nodiscard]] YAML::Node parseProjectDocument(
+    const std::string& text, const std::filesystem::path& path, std::vector<Diagnostic>& diagnostics);
 [[nodiscard]] ProjectDocument readProjectDocument(
     const std::filesystem::path& path, bool computeDigest = false);
 [[nodiscard]] ManifestLoadResult decodeProjectManifest(

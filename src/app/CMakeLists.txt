@@ -5,6 +5,7 @@ add_library(
     bitfield_view.cpp
     bitfield_view.hpp
     main_window.cpp
+    main_window_handbook.cpp
     main_window_workflows.cpp
     main_window_collaboration.cpp
     main_window_deskgrid.cpp

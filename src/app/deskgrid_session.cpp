@@ -92,7 +92,7 @@ DeskGridSession::DeskGridSession(MainWindow& window, StartupOptions options)
         QTimer::singleShot(0, qApp, &QCoreApplication::quit);
     });
     timeout_.setSingleShot(true);
-    connect(&timeout_, &QTimer::timeout, this, [this] { fail("attach_timeout", tr("DeskGrid did not attach the Workbench.")); });
+    connect(&timeout_, &QTimer::timeout, this, [this] { fail("attach_timeout", tr("DeskGrid did not attach the Csrio window.")); });
     timeout_.start(15000);
     socket_.connectToServer(options_.deskGridEndpoint);
 }
@@ -151,7 +151,7 @@ void DeskGridSession::dispatch(const QJsonObject& message)
     if (op == "release") return release(false);
     if (phase_ == Phase::waiting) {
         if (op == "attach") attach(message);
-        else fail("attach_required", tr("Attach the Workbench before sending window commands."));
+        else fail("attach_required", tr("Attach the Csrio window before sending window commands."));
     } else if (op == "activate") activate();
     else if (op == "suspend") suspend();
     else if (op == "layout") { if (phase_ == Phase::active) layout(); }
@@ -184,7 +184,7 @@ void DeskGridSession::attach(const QJsonObject& message)
     child_ = window_.winId();
     window_.windowHandle()->setParent(surface_.get());
     if (GetParent(native(child_)) != parent || !(GetWindowLongPtrW(native(child_), GWL_STYLE) & WS_CHILD))
-        return fail("attach_failed", tr("Windows did not attach the Workbench as a child window."));
+        return fail("attach_failed", tr("Windows could not attach Csrio as a child window."));
     if (!window_.openDeskGridProject(target, code, reason, message.value("recoveryOwner").toString()))
         return fail(code, reason);
     timeout_.stop();
@@ -317,7 +317,7 @@ void DeskGridSession::sendState(const QString& event)
 void DeskGridSession::closeWindow()
 {
     if (closing_ || QApplication::activeModalWidget()) {
-        send({{"event", "closeCanceled"}, {"message", tr("Finish the open Workbench dialog first.")}});
+        send({{"event", "closeCanceled"}, {"message", tr("Finish the open Csrio dialog first.")}});
         return;
     }
     if (phase_ == Phase::suspended) activate();

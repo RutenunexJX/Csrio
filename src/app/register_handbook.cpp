@@ -13,6 +13,8 @@
 #include <QEvent>
 #include <QHeaderView>
 #include <QLabel>
+#include <QKeyEvent>
+#include <QLineEdit>
 #include <QPainter>
 #include <QLayout>
 #include <QPushButton>
@@ -23,6 +25,7 @@
 #include <QStyleOptionComboBox>
 #include <QStyledItemDelegate>
 #include <QTableWidget>
+#include <QToolTip>
 #include <QTimer>
 #include <algorithm>
 #include <climits>
@@ -325,8 +328,30 @@ RegisterHandbook::RegisterHandbook(ProjectController* controller, QWidget* paren
     base_ = new TextButton({}, TextButton::Disclosure, this);
     base_->setObjectName(QStringLiteral("handbookBlockBase"));
     base_->setCheckable(true);
-    scopeLayout_->addWidget(base_, 0, Qt::AlignLeft);
-    scopeLayout_->addStretch();
+    scopeActions_ = new QHBoxLayout;
+    scopeActions_->addWidget(base_, 0, Qt::AlignLeft);
+    scopeActions_->addStretch();
+    addRegister_ = new TextButton(tr("+ Register"), TextButton::Link, scope_);
+    addRegister_->setObjectName(QStringLiteral("handbookAddRegister"));
+    addRegister_->setAccessibleName(tr("Add register to current block"));
+    scopeActions_->addWidget(addRegister_);
+    scopeMenu_ = new TextButton(tr("…"), TextButton::Icon, scope_);
+    scopeMenu_->setObjectName(QStringLiteral("handbookScopeMenu"));
+    scopeMenu_->setAccessibleName(tr("Page, block and range actions"));
+    scopeMenu_->setToolTip(scopeMenu_->accessibleName());
+    scopeActions_->addWidget(scopeMenu_);
+    scopeLayout_->addLayout(scopeActions_, 1);
+    connect(addRegister_, &QPushButton::clicked, this, [this] { request(Command::AddRegister, blockId()); });
+    connect(scopeMenu_, &QPushButton::clicked, this, [this] {
+        request(Command::Menu, blockId().isEmpty() ? view_.page : blockId(),
+                scopeMenu_->mapToGlobal(QPoint(0, scopeMenu_->height())));
+    });
+    for (auto* combo : {pages_, blocks_}) {
+        combo->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(combo, &QWidget::customContextMenuRequested, this, [this, combo](const QPoint& point) {
+            request(Command::Menu, combo->currentData().toString(), combo->mapToGlobal(point));
+        });
+    }
     body_->addWidget(scope_);
     sources_ = plainLabel(this);
     sources_->setObjectName(QStringLiteral("handbookAddressSources"));
@@ -379,11 +404,14 @@ RegisterHandbook::RegisterHandbook(ProjectController* controller, QWidget* paren
     auto* insert = new QShortcut(QKeySequence(Qt::Key_Insert), emptyActions_);
     insert->setContext(Qt::WidgetWithChildrenShortcut);
     connect(insert, &QShortcut::activated, this, [this] {
-        if (pages_->count() == 0) emit firstRegisterRequested();
+        if (pages_->count() == 0) first_->click();
     });
-    connect(first_, &QPushButton::clicked, this, [this] {
-        if (pages_->count() == 0) emit firstRegisterRequested();
-        else emit workbenchRequested();
+    connect(first_, &QPushButton::clicked, this, [this] { request(Command::AddRegister, blockId()); });
+    table_->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(table_, &QWidget::customContextMenuRequested, this, [this](const QPoint& point) {
+        const auto* item = table_->item(table_->rowAt(point.y()), 0);
+        const auto id = item ? item->data(Qt::UserRole).toString() : blockId();
+        if (!id.isEmpty()) request(Command::Menu, id, table_->viewport()->mapToGlobal(point));
     });
 
     connect(pages_, &QComboBox::activated, this, [this](int index) {
@@ -496,12 +524,103 @@ QString RegisterHandbook::selectedObjectId() const
 }
 
 void RegisterHandbook::announce() { emit selectionChanged(selectedObjectId()); }
-bool RegisterHandbook::hasActiveEditor() const { return fields_ && fields_->editing(); }
-bool RegisterHandbook::commitEditor() { return !fields_ || fields_->applyEditor(); }
+int RegisterHandbook::scrollPosition() const { return table_->verticalScrollBar()->value(); }
+void RegisterHandbook::restoreScroll(int position) { table_->verticalScrollBar()->setValue(position); }
+
+bool RegisterHandbook::hasActiveEditor() const
+{
+    return nameEditor_ || (fields_ && fields_->editing());
+}
+
+void RegisterHandbook::renameObject(const QString& id)
+{
+    if (hasActiveEditor()) return;
+    auto* item = detailRow_ >= 1 ? table_->item(detailRow_ - 1, 0) : nullptr;
+    if (controller_->workspace() && str(controller_->workspace()->id) == id) {
+        nameEditor_ = new QLineEdit(str(controller_->workspace()->name), this);
+        nameEditor_->setAccessibleName(tr("Project name"));
+        nameEditor_->setPlaceholderText(tr("Project name"));
+        body_->insertWidget(0, nameEditor_);
+    } else if (item && item->data(Qt::UserRole).toString() == id) {
+        auto* edit = new QLineEdit(item->text(), table_);
+        edit->setAccessibleName(tr("Register name"));
+        edit->setFont(item->font());
+        edit->setMinimumWidth(1);
+        table_->setCellWidget(detailRow_ - 1, 0, edit);
+        nameEditor_ = edit;
+    } else if (fields_) {
+        nameEditor_ = fields_->nameEditor(id);
+    }
+    if (!nameEditor_) return;
+    renameId_ = id;
+    renameGeneration_ = controller_->modelRevision();
+    nameEditor_->setObjectName(QStringLiteral("handbookName"));
+    nameEditor_->installEventFilter(this);
+    nameEditor_->show();
+    nameEditor_->selectAll();
+    nameEditor_->setFocus(Qt::OtherFocusReason);
+    emit editorStateChanged();
+    QTimer::singleShot(0, this, [this] {
+        if (!nameEditor_ || !table_->viewport()->isAncestorOf(nameEditor_)) return;
+        const auto top = nameEditor_->mapTo(table_->viewport(), QPoint(0, 0)).y();
+        if (top < 0 || top + nameEditor_->height() > table_->viewport()->height())
+            restoreScroll(scrollPosition() + top - 12);
+    });
+}
+
+void RegisterHandbook::finishRename()
+{
+    nameEditor_->removeEventFilter(this);
+    nameEditor_->disconnect(this);
+    nameEditor_->hide();
+    nameEditor_->deleteLater();
+    nameEditor_.clear();
+    renameId_.clear();
+    refresh();
+    table_->setFocus(Qt::OtherFocusReason);
+    emit editorStateChanged();
+}
+
+bool RegisterHandbook::commitEditor()
+{
+    if (!nameEditor_) return !fields_ || fields_->applyEditor();
+    if (nameEditor_->isModified()) {
+        const auto error = renameGeneration_ == controller_->modelRevision() && applyName
+            ? applyName(renameId_, nameEditor_->text()) : tr("The object changed. Cancel this rename and try again.");
+        if (!error.isEmpty()) {
+            nameEditor_->setToolTip(error);
+            nameEditor_->setAccessibleDescription(error);
+            nameEditor_->setFocus();
+            nameEditor_->selectAll();
+            QToolTip::showText(nameEditor_->mapToGlobal(nameEditor_->rect().bottomLeft()), error, nameEditor_);
+            return false;
+        }
+    }
+    finishRename();
+    return true;
+}
+
 void RegisterHandbook::requestNavigation(std::function<void()> next)
 {
+    if (nameEditor_ && !commitEditor()) return;
+    if (leaveTools && !leaveTools()) return;
     if (fields_) fields_->requestNavigation(std::move(next));
     else if (next) next();
+}
+
+void RegisterHandbook::request(Command command, const QString& id, const QPoint& point)
+{
+    requestNavigation([this, command, id, point] {
+        emit commandRequested(command, id, point);
+    });
+}
+
+void RegisterHandbook::bindMenu(QWidget* widget, const QString& id)
+{
+    widget->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(widget, &QWidget::customContextMenuRequested, this, [this, widget, id](const QPoint& point) {
+        request(Command::Menu, id, widget->mapToGlobal(point));
+    });
 }
 
 void RegisterHandbook::rememberScroll()
@@ -535,8 +654,17 @@ void RegisterHandbook::refresh()
     }
     workspaceId_ = id;
     projectPath_ = path;
-    if (!view_.explicitSelection.isEmpty() && !controller_->currentInspection().contains(view_.explicitSelection))
-        view_.explicitSelection.clear();
+    if (!view_.explicitSelection.isEmpty()) {
+        const auto& objects = controller_->currentInspection();
+        const auto selected = objects.constFind(view_.explicitSelection);
+        if (selected == objects.cend()) {
+            view_.explicitSelection.clear();
+        } else if (selected->kind == "block") {
+            // A move or its undo can put the selected block under a different page.
+            view_.page = selected->properties.value("parent").toString();
+            view_.lastBlock[view_.page] = view_.explicitSelection;
+        }
+    }
     if (beforeReview_) {
         const auto& changes = controller_->handbookChanges();
         if (changes.empty()) { finishReview(); return; }
@@ -598,7 +726,14 @@ void RegisterHandbook::locateObject(const QString& id)
         if (parent == cur) break;
         cur = parent;
     }
-    if (id == selectedObjectId() || page.isEmpty()) return;
+    if (id == selectedObjectId()) return;
+    if (page.isEmpty()) {
+        if (id == workspaceId_) {
+            view_.explicitSelection = id;
+            announce();
+        }
+        return;
+    }
     requestNavigation([this, page, block, reg, field, id] {
         rememberScroll();
         reviewId_.clear();
@@ -648,6 +783,7 @@ void RegisterHandbook::render()
         button->setChecked(id == blockId());
         button->setToolTip(str(b.description));
         blockButtons_->addWidget(button);
+        bindMenu(button, id);
         connect(button, &QPushButton::clicked, this, [this, id, button] {
             button->setChecked(id == blockId());
             if (blockId() == id) return;
@@ -687,7 +823,8 @@ void RegisterHandbook::render()
     empty_->setText(block ? tr("No registers in this block") : tr("No blocks on this page"));
     open_->setVisible(!page);
     first_->setVisible(ws);
-    first_->setText(page ? tr("Open Workbench") : tr("Add first register"));
+    first_->setText(tr("Add first register"));
+    addRegister_->setVisible(block && !block->registers.empty());
     setFocusProxy(page ? static_cast<QWidget*>(table_) : open_);
 
     reviewLayout_ = nullptr;
@@ -771,13 +908,42 @@ void RegisterHandbook::render()
             reset = "0x" + reset.mid(2).rightJustified((r.width + 3) / 4, '0');
         valuesLabel->setText(tr("Address %1    Reset %2").arg(address(page->baseAddress, block->baseAddress, r.offset), reset));
         valuesLabel->setFont(WorkbenchTheme::monospaceFont());
-        box->addWidget(valuesLabel);
+        auto* properties = new QHBoxLayout;
+        properties->setObjectName(QStringLiteral("registerPropertiesLayout"));
+        properties->setSpacing(2);
+        properties->addWidget(valuesLabel, 1, Qt::AlignVCenter);
+        auto* actions = new QHBoxLayout;
+        actions->setSpacing(8);
+        actions->setAlignment(Qt::AlignLeft);
+        properties->addLayout(actions);
+        auto* edit = new TextButton(tr("Edit register"), TextButton::Link, group);
+        edit->setObjectName(QStringLiteral("handbookEditRegister"));
+        connect(edit, &QPushButton::clicked, this, [this, id] { request(Command::Properties, id); });
+        actions->addWidget(edit);
+        if (!r.reserved) {
+            auto* add = new TextButton(tr("+ Field"), TextButton::Link, group);
+            add->setObjectName(QStringLiteral("handbookAddField"));
+            connect(add, &QPushButton::clicked, this, [this, id] { request(Command::AddField, id); });
+            actions->addWidget(add);
+        }
+        auto* more = new TextButton(tr("…"), TextButton::Icon, group);
+        more->setObjectName(QStringLiteral("handbookRegisterMenu"));
+        more->setAccessibleName(tr("Register actions"));
+        more->setToolTip(more->accessibleName());
+        connect(more, &QPushButton::clicked, this, [this, more, id] {
+            request(Command::Menu, id, more->mapToGlobal(QPoint(0, more->height())));
+        });
+        actions->addWidget(more);
+        box->addLayout(properties);
         fields_ = new HandbookFields(*controller_, id, group);
         box->addWidget(fields_);
         fields_->selectField(pos.field);
         if (fields_->selectedField().isEmpty() && !r.fields.empty()) fields_->selectField(str(r.fields.front().id));
         pos.field = fields_->selectedField();
         fields_->setChangeMarks(fieldMarks);
+        connect(fields_, &HandbookFields::menuRequested, this, [this](const QString& field, const QPoint& point) {
+            request(Command::Menu, field, point);
+        });
         connect(fields_, &HandbookFields::fieldRequested, this, [this, id](const QString& field) {
             requestNavigation([this, id, field] {
                 auto& pos = view_.positions[blockId()];
@@ -811,6 +977,7 @@ void RegisterHandbook::render()
         }
     }
     resizeContent();
+    if (detailRow_ > 0) table_->setCurrentCell(detailRow_ - 1, 0);
     table_->setUpdatesEnabled(true);
     table_->verticalScrollBar()->setValue(scroll);
     announce();
@@ -909,11 +1076,11 @@ void RegisterHandbook::resizeContent()
 {
     const int width = table_->viewport()->width();
     const bool strip = this->width() > 560 && blocks_->count() > 0 && blocks_->count() <= 6 &&
-        width >= blockStrip_->sizeHint().width() + pages_->sizeHint().width() + base_->sizeHint().width() + 160;
+        width >= blockStrip_->sizeHint().width() + pages_->sizeHint().width() + scopeActions_->sizeHint().width() + 160;
     blockStrip_->setVisible(strip);
     blocks_->setVisible(!strip);
     selectors_->setSpacing(width < 410 ? 5 : 8);
-    const bool stack = selectors_->sizeHint().width() + base_->sizeHint().width() + 18 > width;
+    const bool stack = selectors_->sizeHint().width() + scopeActions_->sizeHint().width() + 18 > width;
     scopeLayout_->setDirection(stack ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
     scopeLayout_->setSpacing(stack ? 3 : 18);
     scope_->setFixedHeight(stack ? scopeLayout_->sizeHint().height() : std::max(42, scopeLayout_->sizeHint().height()));
@@ -957,7 +1124,11 @@ void RegisterHandbook::resizeDetail()
     if (fields_) {
         const auto margins = layout->contentsMargins();
         const auto inner = fields_->parentWidget()->layout()->contentsMargins();
-        fields_->prepareLayoutWidth(width - margins.left() - margins.right() - inner.left() - inner.right());
+        const int available = width - margins.left() - margins.right() - inner.left() - inner.right();
+        auto* properties = detail_->findChild<QBoxLayout*>(QStringLiteral("registerPropertiesLayout"));
+        if (properties)
+            properties->setDirection(available < 530 ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+        fields_->prepareLayoutWidth(available);
     }
     layout->activate();
     const int measured = layout->totalHeightForWidth(width);
@@ -967,11 +1138,58 @@ void RegisterHandbook::resizeDetail()
 
 bool RegisterHandbook::eventFilter(QObject* watched, QEvent* event)
 {
+    if (watched == nameEditor_ && event->type() == QEvent::KeyPress) {
+        const auto key = static_cast<QKeyEvent*>(event)->key();
+        if (key == Qt::Key_Escape) {
+            finishRename();
+            return true;
+        }
+        if (key == Qt::Key_Return || key == Qt::Key_Enter) {
+            // Committing returns focus to the table. Do not activate the row a second time.
+            commitEditor();
+            return true;
+        }
+    }
     if (watched == table_->viewport() &&
         (event->type() == QEvent::Resize || event->type() == QEvent::Show))
         resizeContent();
     if (watched == table_) {
-        if (event->type() == QEvent::KeyPress) table_->setProperty("keyboardActivation",true);
+        if (event->type() == QEvent::KeyPress) {
+            table_->setProperty("keyboardActivation",true);
+            const auto* key = static_cast<QKeyEvent*>(event);
+            if (key->modifiers() == Qt::NoModifier && !hasActiveEditor()) {
+                const bool inField = fields_ && !fields_->selectedField().isEmpty() &&
+                    fields_->selectedField() == selectedObjectId();
+                if (key->key() == Qt::Key_F2) {
+                    if (inField) {
+                        requestNavigation([this] { if (fields_) fields_->editDescription(); });
+                    } else if (auto* item = table_->item(table_->currentRow(), 0)) {
+                        const QString id = item->data(Qt::UserRole).toString();
+                        locateObject(id);
+                        renameObject(id);
+                    }
+                    return true;
+                }
+                if (key->key() == Qt::Key_Up || key->key() == Qt::Key_Down) {
+                    const int step = key->key() == Qt::Key_Down ? 1 : -1;
+                    if (inField) {
+                        if (auto* row = fields_->requestAdjacentField(step)) {
+                            const int y = row->mapTo(table_->viewport(), QPoint()).y();
+                            if (y < 0 || y + row->height() > table_->viewport()->height())
+                                restoreScroll(scrollPosition() + y - 12);
+                            return true;
+                        }
+                    }
+                    for (int row = table_->currentRow() + step; row >= 0 && row < table_->rowCount(); row += step) {
+                        if (auto* item = table_->item(row, 0)) {
+                            locateObject(item->data(Qt::UserRole).toString());
+                            break;
+                        }
+                    }
+                    return true;
+                }
+            }
+        }
         else if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::KeyRelease)
             table_->setProperty("keyboardActivation",false);
     }

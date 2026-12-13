@@ -2,6 +2,7 @@
 
 #include "signed_magnitude.hpp"
 
+#include <QString>
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
@@ -53,6 +54,7 @@ struct AddressInterval {
     std::uint64_t first{0};
     std::uint64_t last{0};
     const Register* reg{nullptr};
+    bool unsizedBlock{false};
 };
 
 constexpr std::uint64_t registerSlotBytes = 4;
@@ -263,8 +265,9 @@ private:
 void Validator::validateIdentity(const ObjectId& id, std::string_view name, std::string_view kind,
                                  const SourceLocation& source)
 {
-    if (id.empty()) {
-        addDiagnostic(diagnostics_, missingIdentityCode, std::string(kind) + " has no stable ID.",
+    if (!isValidStableId(id)) {
+        addDiagnostic(diagnostics_, missingIdentityCode, std::string(kind) +
+                      " requires a non-empty stable ID without whitespace.",
                       id, source);
     } else {
         const auto [iterator, inserted] = ids_.emplace(id, kind);
@@ -284,16 +287,7 @@ void Validator::validateIdentity(const ObjectId& id, std::string_view name, std:
 
 void Validator::validateWorkspaceIdentity()
 {
-    if (workspace_.id.empty()) {
-        addDiagnostic(diagnostics_, missingIdentityCode, "Workspace has no stable ID.",
-                      workspace_.id, {});
-    } else {
-        ids_.emplace(workspace_.id, "workspace");
-    }
-    if (workspace_.name.empty()) {
-        addDiagnostic(diagnostics_, missingIdentityCode, "Workspace has no name.", workspace_.id,
-                      {});
-    }
+    validateIdentity(workspace_.id, workspace_.name, "Workspace", {});
 
     std::set<std::string, std::less<>> names;
     for (const auto& addressSpace : workspace_.addressSpaces) {
@@ -335,6 +329,19 @@ void Validator::validateAddressSpace(const AddressSpace& addressSpace)
     }
     validateBlockAddressIntervals(blockIntervals);
     validateAddressIntervals(intervals);
+    // A block without a size reserves only its registers, never another block's reserved bytes.
+    for (const auto& slot : intervals) {
+        if (!slot.unsizedBlock) continue;
+        const auto next = std::ranges::upper_bound(blockIntervals, slot.last, {}, &BlockAddressInterval::first);
+        if (next == blockIntervals.begin()) continue;
+        const auto& reserved = *std::prev(next);
+        if (reserved.last < slot.first) continue;
+        addDiagnostic(diagnostics_, blockOverlapCode,
+                      "Register '" + slot.reg->name + "' overlaps the range reserved by block '" +
+                          reserved.block->name + "'.",
+                      slot.reg->id, propertySource(*slot.reg, "offset"));
+        diagnostics_.back().relatedSource = propertySource(*reserved.block, "block_size");
+    }
 }
 
 void Validator::validateBlock(const AddressSpace& addressSpace, const RegisterBlock& block,
@@ -424,7 +431,7 @@ void Validator::validateBlock(const AddressSpace& addressSpace, const RegisterBl
             }
         }
 
-        intervals.push_back(AddressInterval{absoluteStart, absoluteLast, &reg});
+        intervals.push_back(AddressInterval{absoluteStart, absoluteLast, &reg, !block.size});
     }
 }
 
@@ -626,7 +633,11 @@ void Validator::validateRegister(const Register& reg)
                       propertySource(reg, "type"));
     }
 
-    if (reg.reserved) {
+    if (reg.type == FieldType::reserved && !reg.reserved) {
+        addDiagnostic(diagnostics_, reservedRegisterCode,
+                      "Register type 'reserved' requires the reserved flag and no access, fields, "
+                      "enum values or non-zero reset.", reg.id, propertySource(reg, "type"));
+    } else if (reg.reserved) {
         if (reg.type != FieldType::reserved || reg.access != AccessMode::none ||
             !reg.enumValues.empty() || !reg.fields.empty() ||
             (reg.resetValue && !reg.resetValue->isZero())) {
@@ -878,6 +889,12 @@ void Validator::validateField(const Register& reg, const Field& field, std::uint
 }
 
 } // namespace
+
+bool isValidStableId(std::string_view value)
+{
+    return !value.empty() && std::ranges::none_of(QString::fromUtf8(value.data(), static_cast<qsizetype>(value.size())),
+        [](QChar c) { return c.isSpace(); });
+}
 
 std::vector<Diagnostic> validateWorkspace(const Workspace& workspace)
 {

@@ -26,6 +26,7 @@ public:
 
     // Allows callers to restore attributes only while the destination matches its snapshot.
     [[nodiscard]] bool destinationUnchanged() const;
+    [[nodiscard]] bool destinationExisted() const noexcept { return initial_.exists; }
 
     [[nodiscard]] AtomicWriteResult write(
         const QByteArray& bytes,

@@ -25,7 +25,6 @@
 #include <QStatusBar>
 #include <QTableView>
 #include <QToolButton>
-#include <QTreeView>
 #include <QVBoxLayout>
 #include <algorithm>
 
@@ -87,11 +86,7 @@ void MainWindow::buildWorkflowActions()
 void MainWindow::updateFocusedEditorLayout()
 {
     if (!enumValuesToggle_) return;
-    const bool fieldsOpen = !openFieldsRegisterId_.empty();
-    const bool focused = compactLayout_ && fieldsOpen;
-    editorSplitter_->widget(0)->setVisible(!focused);
-    closeFieldsButton_->setText(focused ? "Back to Registers" : "Close Fields");
-    closeFieldsButton_->setAccessibleName(focused ? "Return to the selected Register" : "Close Fields");
+    closeFieldsButton_->setText(rangeRequested_ ? tr("Back to range") : tr("Done"));
     const bool implicit = enumPanel_->property("implicitBoolean").toBool();
     enumValuesToggle_->setVisible(compactLayout_ && implicit);
     enumValuesToggle_->setText(enumValuesToggle_->isChecked() ? "Hide values" : "Show values");
@@ -115,8 +110,10 @@ MainWindow::NavigationPosition MainWindow::captureNavigationPosition() const
     result.fields = tableState(fieldView_);
     result.enums = tableState(enumView_);
     result.focusTable = lastCommandView_ == enumView_ ? 3 :
-        lastCommandView_ == fieldView_ ? 2 : lastCommandView_ == hierarchyView_ ? 0 : 1;
-    result.hierarchyScroll = hierarchyView_->verticalScrollBar()->value();
+        lastCommandView_ == fieldView_ ? 2 : lastCommandView_ == registerView_ ? 1 : 0;
+    result.handbookId = handbook_->selectedObjectId();
+    result.handbookScroll = handbook_->scrollPosition();
+    result.range = rangeRequested_;
     if (auto* panel = findChild<QScrollArea*>("registerPanelScroll"))
         result.registerPanelScroll = panel->verticalScrollBar()->value();
     if (auto* panel = findChild<QScrollArea*>("fieldPanelScroll"))
@@ -126,20 +123,9 @@ MainWindow::NavigationPosition MainWindow::captureNavigationPosition() const
 
 bool MainWindow::navigateToObject(const std::string& id, bool focusTarget)
 {
-    if (handbookActive()) {
-        const auto key = QString::fromStdString(id);
-        const auto& objects = controller_.currentInspection();
-        const auto object = objects.constFind(key);
-        if (object == objects.cend()) return false;
-        if (deferHandbookNavigation([this, id, focusTarget] { navigateToObject(id, focusTarget); }))
-            return true;
-        if (object->kind == "address-space" || object->kind == "block" ||
-            object->kind == "register" || object->kind == "field") {
-            handbook_->locateObject(key);
-            return true;
-        }
-        showHandbook(false);
-    }
+    if (deferHandbookNavigation([this, id, focusTarget] { navigateToObject(id, focusTarget); }))
+        return true;
+    if (!commitActiveEditor()) return false;
     updateNavigationActions();
     const auto before = captureNavigationPosition();
     if (!navigateToObjectImpl(id, focusTarget)) return false;
@@ -160,6 +146,11 @@ bool MainWindow::navigateToObject(const std::string& id, bool focusTarget)
 
 void MainWindow::restoreNavigationPosition(const NavigationPosition& position)
 {
+    handbook_->refresh();
+    handbook_->locateObject(position.handbookId);
+    handbook_->restoreScroll(position.handbookScroll);
+    if (!position.range && position.openFields.empty()) return;
+    rangeRequested_ = position.range;
     selectedAddressId_ = position.page; selectedBlockId_ = position.block;
     selectedRegisterId_ = position.reg; selectedFieldId_ = position.field;
     openFieldsRegisterId_ = position.openFields; selectedTagFilter_ = position.tag;
@@ -185,14 +176,13 @@ void MainWindow::restoreNavigationPosition(const NavigationPosition& position)
     restoreTable(registerView_, position.registers);
     restoreTable(fieldView_, position.fields);
     restoreTable(enumView_, position.enums);
-    hierarchyView_->verticalScrollBar()->setValue(position.hierarchyScroll);
     if (auto* panel = findChild<QScrollArea*>("registerPanelScroll"))
         panel->verticalScrollBar()->setValue(position.registerPanelScroll);
     if (auto* panel = findChild<QScrollArea*>("fieldPanelScroll"))
         panel->verticalScrollBar()->setValue(position.fieldPanelScroll);
     QWidget* target = position.focusTable == 3 ? static_cast<QWidget*>(enumView_) :
         position.focusTable == 2 ? static_cast<QWidget*>(fieldView_) :
-        position.focusTable == 1 ? static_cast<QWidget*>(registerView_) : hierarchyView_;
+        position.focusTable == 1 ? static_cast<QWidget*>(registerView_) : handbook_;
     lastCommandView_ = target;
     if (auto* table = qobject_cast<QTableView*>(target)) lastCellTable_ = table;
     fieldEditContextActive_ = target == fieldView_;

@@ -1,4 +1,5 @@
 #include "regmap/core/consistency.hpp"
+#include "signed_magnitude.hpp"
 #include <algorithm>
 #include <functional>
 #include <set>
@@ -49,18 +50,20 @@ bool hasTags(const InspectedModel& model, std::string id, const std::vector<std:
     }
     return std::ranges::all_of(tags, [&](const std::string& tag) { return available.contains(tag); });
 }
-bool equalValue(std::string_view a, std::string_view b, bool numeric = false)
+bool equalValue(std::string_view a, std::string_view b, std::string_view property)
 {
     if (a == b) return true;
-    if (!numeric) return false;
+    if (property == "minimum" || property == "maximum") {
+        const auto left = detail::parseSignedMagnitude(a);
+        const auto right = detail::parseSignedMagnitude(b);
+        return left && right && left->negative == right->negative && left->magnitude == right->magnitude;
+    }
+    static const std::set<std::string_view> numeric{
+        "base","offset","size","width","address_width","msb","lsb","initial","reset","value","display_order"};
+    if (!numeric.contains(property)) return false;
     const auto left = UnsignedValue::parse(a);
     const auto right = UnsignedValue::parse(b);
     return left && right && *left == *right;
-}
-bool numericProperty(const std::string& property)
-{
-    static const std::set<std::string> properties{"base","offset","size","width","address_width","msb","lsb","initial","reset","value","minimum","maximum","display_order"};
-    return properties.contains(property);
 }
 std::string layout(const InspectedModel& model, const std::string& id)
 {
@@ -130,7 +133,25 @@ std::string inspectedPath(const InspectedModel& model, const ObjectId& objectId)
 }
 std::vector<ConsistencyFinding> validateConsistencyRules(const Workspace& workspace, const std::vector<ConsistencyRule>& rules)
 {
-    const auto model = inspectModel(workspace);
+    auto model = inspectModel(workspace, SourceLocations::omit);
+    // Derived values and CLI aliases are queryable but are not independent merge properties.
+    const auto exposeFields = [&](const auto& self, const std::vector<Field>& fields) -> void {
+        for (const auto& field : fields) {
+            auto& object = model.at(field.id);
+            if (object.kind == ObjectKind::field) {
+                auto& properties = object.properties;
+                properties["width"] = std::to_string(field.width());
+                properties["reset"] = field.resetValue ? field.resetValue->toHexString() : std::string{};
+                properties["software_access"] = properties.at("sw_access");
+                properties["hardware_access"] = properties.at("hw_access");
+            }
+            self(self, field.members);
+        }
+    };
+    for (const auto& page : workspace.addressSpaces)
+        for (const auto& block : page.blocks)
+            for (const auto& reg : block.registers)
+                exposeFields(exposeFields, reg.fields);
     std::vector<ConsistencyFinding> findings;
     for (const auto& rule : rules) {
         auto report = [&](const std::string& id, const std::string& property,
@@ -162,7 +183,7 @@ std::vector<ConsistencyFinding> validateConsistencyRules(const Workspace& worksp
                 for (const auto& [property, expected] : rule.properties) {
                     const auto found = object.properties.find(property);
                     const auto actual = found == object.properties.end() ? "<missing>" : found->second;
-                    if (found == object.properties.end() || !equalValue(actual, expected, numericProperty(property))) report(id, property, expected, actual);
+                    if (found == object.properties.end() || !equalValue(actual, expected, property)) report(id, property, expected, actual);
                 }
                 for (const auto& property : rule.same) {
                     const auto actual = property == "layout" ? layout(model, id) : inspectedProperty(object, property);
@@ -171,7 +192,7 @@ std::vector<ConsistencyFinding> validateConsistencyRules(const Workspace& worksp
                     }
                     const auto key = kindName(object.kind) + "/" + inspectedProperty(object, "name") + "/" + property;
                     const auto [first, inserted] = shared.emplace(key, actual);
-                    if (!inserted && !equalValue(first->second, actual, numericProperty(property))) report(id, property, first->second, actual);
+                    if (!inserted && !equalValue(first->second, actual, property)) report(id, property, first->second, actual);
                 }
                 if (!rule.enumValues.empty()) {
                     const auto type = inspectedProperty(object, "type");
@@ -183,7 +204,7 @@ std::vector<ConsistencyFinding> validateConsistencyRules(const Workspace& worksp
                             actual.insert(inspectedProperty(child, "value"));
                     }
                     for (const auto& required : rule.enumValues)
-                        if (!std::ranges::any_of(actual, [&](const auto& value) { return equalValue(value, required, true); }))
+                        if (!std::ranges::any_of(actual, [&](const auto& value) { return equalValue(value, required, "value"); }))
                             report(id, "enum_values", required, "missing");
                 }
             }

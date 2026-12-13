@@ -17,7 +17,7 @@
 #include <QTableView>
 #include <QTableWidget>
 #include <QTimer>
-#include <QTreeView>
+
 #include <QUuid>
 #include <QVBoxLayout>
 
@@ -51,28 +51,25 @@ void MainWindow::resetGuiSession()
 
 bool MainWindow::hasActiveGuiEditor() const
 {
-    if (handbookActive() && handbook_->hasActiveEditor()) return true;
-    for (const auto* view : {static_cast<QAbstractItemView*>(hierarchyView_),
-             static_cast<QAbstractItemView*>(registerView_), static_cast<QAbstractItemView*>(fieldView_),
-             static_cast<QAbstractItemView*>(enumView_)}) {
+    if (handbook_->hasActiveEditor()) return true;
+    for (auto* view : {registerView_, fieldView_, enumView_}) {
         for (const auto* editor : view->viewport()->findChildren<QWidget*>()) {
             if (editor->isVisibleTo(this) &&
                 (qobject_cast<const QLineEdit*>(editor) || qobject_cast<const QComboBox*>(editor))) return true;
         }
     }
-    for (const auto* edit : {pageBaseEdit_, pageWidthEdit_, pageDescriptionEdit_,
-                            blockBaseEdit_, blockSizeEdit_, blockDescriptionEdit_})
-        if (edit && edit->isModified()) return true;
     return false;
 }
 
 QString MainWindow::selectedSessionObjectId() const
 {
-    if (handbookActive()) return handbook_->selectedObjectId();
-    const QAbstractItemView* view = lastCommandView_ == enumView_ ? enumView_
-        : lastCommandView_ == fieldView_ ? fieldView_
-        : lastCommandView_ == registerView_ ? registerView_ : static_cast<QAbstractItemView*>(hierarchyView_);
-    return view->currentIndex().data(objectIdRole).toString();
+    for (auto* view : {registerView_, fieldView_, enumView_}) {
+        if (lastCommandView_ == view && view->isVisibleTo(this)) {
+            const auto id = view->currentIndex().data(objectIdRole).toString();
+            if (!id.isEmpty()) return id;
+        }
+    }
+    return handbook_->selectedObjectId();
 }
 
 QString MainWindow::adoptGuiRevision(const QString& revision, const QString& selectedId, QString* reason)
@@ -158,7 +155,7 @@ QJsonObject MainWindow::guiCommit(const QJsonObject& parameters)
         auto result = state();
         if (QApplication::activeModalWidget()) return fail("modal","A modal dialog is active.");
         if (hasActiveGuiEditor()) return fail("active_editor","An uncommitted editor is active.");
-        if (controller_.isDirty()) return fail("dirty","Local Workbench edits were retained.");
+        if (controller_.isDirty()) return fail("dirty","Local Csrio edits were retained.");
         if (controller_.recoveryDraftAvailable())
             return fail("pending_conflict","Resolve the recovery draft first.");
         return result;

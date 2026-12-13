@@ -541,7 +541,8 @@ void reportOverriddenLegacyFieldResets(const std::vector<Field>& fields,
     result.access = enumValue<AccessMode>(properties, "access", AccessMode::readWrite, parseAccessMode,
                                           filePath, path, diagnostics);
     result.reserved =
-        boolValue(properties, "reserved", false, filePath, path, diagnostics).value_or(false);
+        boolValue(properties, "reserved", false, filePath, path, diagnostics)
+            .value_or(result.type == FieldType::reserved);
     result.description =
         scalar(properties, "description", false, filePath, path, diagnostics).value_or("");
 
@@ -854,6 +855,37 @@ bool ProjectTextSerializationResult::hasErrors() const noexcept
     });
 }
 
+YAML::Node detail::parseProjectDocument(
+    const std::string& text, const std::filesystem::path& path, std::vector<Diagnostic>& diagnostics)
+{
+    const auto documents = YAML::LoadAll(text);
+    if (documents.size() > 1) {
+        throw YAML::ParserException(documents[1].Mark(),
+            "Expected a single YAML project document; additional documents cannot be saved.");
+    }
+    if (documents.empty() || !documents.front().IsMap())
+        return documents.empty() ? YAML::Node{} : documents.front();
+
+    const auto& root = documents.front();
+    const ModelMapping top(root, path, {}, diagnostics);
+    const auto& generation = top["generation"];
+    if (!generation.IsMap()) return root;
+    const ModelMapping config(generation, path, "generation", diagnostics);
+    const auto& targets = config["targets"];
+    if (!targets.IsSequence()) return root;
+    for (std::size_t i = 0; i < targets.size(); ++i) {
+        const auto target = targets[i];
+        if (!target.IsMap()) continue;
+        const auto key = indexedPath("generation.targets", i);
+        const ModelMapping entry(target, path, key, diagnostics);
+        const auto& options = entry["options"];
+        if (options.IsMap()) {
+            const ModelMapping checked(options, path, childPath(key, "options"), diagnostics);
+        }
+    }
+    return root;
+}
+
 WorkspaceFileLoadResult loadWorkspaceFromProjectText(
     std::string_view text,
     const std::filesystem::path& sourcePath)
@@ -861,7 +893,8 @@ WorkspaceFileLoadResult loadWorkspaceFromProjectText(
     WorkspaceFileLoadResult result;
     YAML::Node root;
     try {
-        root = YAML::Load(std::string(text));
+        root = detail::parseProjectDocument(std::string(text), sourcePath, result.diagnostics);
+        if (result.hasErrors()) return result;
     } catch (const YAML::Exception& error) {
         addDiagnostic(result.diagnostics, invalidYamlCode,
                       "Cannot parse project model: " + std::string(error.what()), sourcePath, {},

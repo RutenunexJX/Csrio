@@ -60,6 +60,7 @@ parseGenerationTarget(const QString& token);
     const GeneratedArtifact& artifact);
 
 [[nodiscard]] ArtifactWriteReport writeArtifactsWithReport(
-    const std::vector<GeneratedArtifact>& artifacts, const GenerationObserver& observer = {});
+    const std::vector<GeneratedArtifact>& artifacts, const GenerationObserver& observer = {},
+    ArtifactWriteMode mode = ArtifactWriteMode::update);
 
 } // namespace regmap::cli

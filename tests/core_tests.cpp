@@ -3094,6 +3094,13 @@ void CoreTests::sanitizesXlsxWorksheetNames()
     appendPage("History");
     appendPage("  'hIsToRy'  ");
     appendPage("History Log");
+    appendPage(std::string(30, 'A'));
+    appendPage(std::string(30, 'A') + "\xF0\xA0\x80\x80");
+    appendPage(std::string(26, 'B') + "\xF0\xA0\x80\x80");
+    appendPage(std::string(26, 'b') + "\xF0\xA0\x80\x80");
+    appendPage("Main");
+    appendPage("M\vain");
+    appendPage("Hist\vory");
 
     const auto exported = regmap::exportReadOnlyWorkbook(workspace);
     for (const auto& diagnostic : exported.diagnostics) {
@@ -3116,7 +3123,7 @@ void CoreTests::sanitizesXlsxWorksheetNames()
     QXlsx::Document workbook(path);
     QVERIFY(workbook.load());
     const QStringList names = workbook.sheetNames();
-    QCOMPARE(names.size(), 14);
+    QCOMPARE(names.size(), 21);
     QCOMPARE(names.at(0), QStringLiteral("Overview"));
     QCOMPARE(names.at(1), QStringLiteral("Status"));
     QCOMPARE(names.at(2), QStringLiteral("status (2)"));
@@ -3130,6 +3137,12 @@ void CoreTests::sanitizesXlsxWorksheetNames()
     QCOMPARE(names.at(11), QStringLiteral("History (3)"));
     QCOMPARE(names.at(12), QStringLiteral("hIsToRy (4)"));
     QCOMPARE(names.at(13), QStringLiteral("History Log"));
+    QCOMPARE(names.at(14), QString(30, 'A'));
+    QCOMPARE(names.at(15), QString(27, 'A') + " (2)");
+    QCOMPARE(names.at(16), QString(26, 'B') + QStringLiteral("\U00020000"));
+    QCOMPARE(names.at(17), QString(26, 'b') + " (2)");
+    QCOMPARE(names.at(19), QStringLiteral("Main (2)"));
+    QCOMPARE(names.at(20), QStringLiteral("History (5)"));
     QVERIFY(workbook.selectSheet(names.at(11)));
     QCOMPARE(workbook.read(1, 1).toString(), QStringLiteral("Page - History"));
 

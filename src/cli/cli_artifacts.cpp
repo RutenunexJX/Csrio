@@ -387,12 +387,13 @@ QJsonObject artifactStatusJson(
 }
 
 ArtifactWriteReport writeArtifactsWithReport(
-    const std::vector<GeneratedArtifact>& artifacts, const GenerationObserver& observer)
+    const std::vector<GeneratedArtifact>& artifacts, const GenerationObserver& observer,
+    ArtifactWriteMode mode)
 {
     ArtifactWriteReport result;
     for (const auto& artifact : artifacts) {
         const auto diagnosticStart = result.diagnostics.size();
-        const auto outcome = writeGeneratedArtifact(artifact, result.diagnostics, observer);
+        const auto outcome = writeGeneratedArtifact(artifact, result.diagnostics, observer, mode);
         const GeneratedArtifactInspection after =
             inspectGeneratedArtifact(artifact);
         QJsonObject item = artifactBaseJson(artifact);

@@ -2,8 +2,7 @@
 #include "main_window.hpp"
 #include "register_handbook.hpp"
 #include "handbook_palette.hpp"
-#include <QStackedWidget>
-
+#include <QPlainTextEdit>
 #include "bitfield_view.hpp"
 #include "field_reset.hpp"
 #include "source_navigation.hpp"
@@ -13,6 +12,7 @@
 #include "workspace_header.hpp"
 
 #include "regmap/core/model_tokens.hpp"
+#include "regmap/core/register_move.hpp"
 #include "regmap/core/serialization.hpp"
 #include "regmap/core/sync_diff.hpp"
 #include "regmap/core/unsigned_value.hpp"
@@ -92,7 +92,6 @@
 #include <QTableView>
 #include <QTimer>
 #include <QToolButton>
-#include <QTreeView>
 #include <QUrl>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -141,8 +140,6 @@ constexpr auto fieldRangeClipboardMimeType =
     "application/x-regmap-workbench-field-range-yaml-v1";
 constexpr auto fieldRangeClipboardCountMimeType =
     "application/x-regmap-workbench-field-range-count-v1";
-constexpr auto hierarchyDragMimeType =
-    "application/x-regmap-workbench-hierarchy-drag";
 constexpr auto registerDragMimeType =
     "application/x-regmap-workbench-register-drag";
 constexpr auto registerDragOmittedFixedMimeType =
@@ -153,12 +150,6 @@ constexpr auto choiceEditorPopupProperty =
     "regmapWorkbenchChoiceEditorPopup";
 constexpr auto mainWindowGeometrySettingsKey =
     "ui/v1/mainWindowGeometry";
-constexpr auto workspaceSplitterSettingsKey =
-    "ui/v1/workspaceSplitter";
-constexpr auto editorSplitterSettingsKey =
-    "ui/v1/editorSplitter";
-constexpr auto editorSplitterFractionSettingsKey =
-    "ui/v1/editorSplitterLowerFraction";
 constexpr auto resultsSplitterSettingsKey =
     "ui/v1/resultsSplitter";
 constexpr auto advancedFieldsSettingsKey =
@@ -173,13 +164,6 @@ constexpr qsizetype maximumRecentProjectCount = 8;
 constexpr std::size_t maximumRecentObjectCount = 12;
 constexpr int maximumVisibleSearchResults = 40;
 constexpr int compactLayoutThreshold = 1180;
-
-enum class HierarchyDropPlacement {
-    onItem,
-    aboveItem,
-    belowItem,
-    viewport,
-};
 
 [[nodiscard]] QIcon fixedAddressIcon()
 {
@@ -243,7 +227,6 @@ enum RegisterColumn {
     registerAccessColumn,
     registerTagsColumn,
     registerDescriptionColumn,
-    registerLocationColumn,
 };
 
 enum FieldColumn {
@@ -405,8 +388,8 @@ parseTabularText(
 {
     return quantityLabel(
         count,
-        QStringLiteral("unsaved Workbench change"),
-        QStringLiteral("unsaved Workbench changes"));
+        QStringLiteral("unsaved Csrio change"),
+        QStringLiteral("unsaved Csrio changes"));
 }
 
 [[nodiscard]] QString fromUtf8(std::string_view value)
@@ -1515,58 +1498,6 @@ public:
     }
 };
 
-class HierarchyItemDelegate final : public QStyledItemDelegate {
-public:
-    HierarchyItemDelegate(QPushButton* rowAction, QObject* parent)
-        : QStyledItemDelegate(parent), rowAction_(rowAction) {}
-
-    void paint(QPainter* painter, const QStyleOptionViewItem& option,
-               const QModelIndex& index) const override
-    {
-        QStyleOptionViewItem item(option);
-        initStyleOption(&item, index);
-        if (item.state.testFlag(QStyle::State_Selected)) {
-            item.font.setBold(true);
-            item.backgroundBrush = WorkbenchTheme::currentTokens().selection;
-            item.state &= ~(QStyle::State_Selected | QStyle::State_MouseOver);
-            if (!rowAction_->isHidden())
-                item.rect.setRight(qMin(item.rect.right(), rowAction_->x() - 4));
-        }
-        QStyle* style = item.widget ? item.widget->style() : QApplication::style();
-        style->drawControl(QStyle::CE_ItemViewItem, &item, painter, item.widget);
-    }
-
-    [[nodiscard]] QWidget* createEditor(
-        QWidget* parent,
-        const QStyleOptionViewItem& option,
-        const QModelIndex& index) const override
-    {
-        QWidget* editor =
-            QStyledItemDelegate::createEditor(
-                parent, option, index);
-        installProjectDropRouting(
-            editor);
-        return editor;
-    }
-
-    [[nodiscard]] QSize sizeHint(const QStyleOptionViewItem& option,
-                                 const QModelIndex& index) const override
-    {
-        QSize result = QStyledItemDelegate::sizeHint(option, index);
-        result.setHeight(std::max(result.height(), 32));
-        return result;
-    }
-
-    void updateEditorGeometry(QWidget* editor, const QStyleOptionViewItem& option,
-                              const QModelIndex& index) const override
-    {
-        Q_UNUSED(index)
-        editor->setGeometry(option.rect.adjusted(1, 1, -1, -1));
-    }
-private:
-    QPushButton* rowAction_;
-};
-
 class FieldHierarchyDelegate final : public QStyledItemDelegate {
 public:
     FieldHierarchyDelegate(int depthRole, QObject* parent = nullptr)
@@ -1852,173 +1783,6 @@ private:
     QString objectName_;
     QString placeholder_;
     QString toolTip_;
-};
-
-class HierarchyTreeView final : public QTreeView {
-public:
-    using DropHandler = std::function<void(const std::string&, const std::string&, int)>;
-
-    explicit HierarchyTreeView(int objectRole, QWidget* parent = nullptr)
-        : QTreeView(parent)
-        , objectRole_(objectRole)
-    {
-    }
-
-    void setDropHandler(DropHandler handler) { dropHandler_ = std::move(handler); }
-
-    void setRowAction(QPushButton* button)
-    {
-        rowAction_ = button;
-        setItemDelegate(new HierarchyItemDelegate(button, this));
-        syncRowAction();
-    }
-
-    void syncRowAction()
-    {
-        if (!rowAction_) return;
-        const QRect row = visualRect(currentIndex());
-        if (state() == EditingState || !row.intersects(viewport()->rect())) {
-            rowAction_->hide();
-            return;
-        }
-        const int width = rowAction_->sizeHint().width();
-        const int height = qMin(row.height() - 2, rowAction_->sizeHint().height());
-        rowAction_->setGeometry(viewport()->width() - width - 5, row.top() + (row.height() - height) / 2,
-                                width, height);
-        rowAction_->show();
-    }
-
-protected:
-    void paintEvent(QPaintEvent* event) override
-    {
-        syncRowAction();
-        QTreeView::paintEvent(event);
-    }
-
-    void scrollContentsBy(int dx, int dy) override
-    {
-        QTreeView::scrollContentsBy(dx, dy);
-        syncRowAction();
-    }
-
-    void drawRow(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override
-    {
-        const bool selected = selectionModel()->isSelected(index);
-        const QRect row(0, option.rect.y(), viewport()->width(), option.rect.height());
-        if (selected) painter->fillRect(row, WorkbenchTheme::currentTokens().selection);
-        QTreeView::drawRow(painter, option, index);
-        if (selected) painter->fillRect(row.left(), row.top(), 3, row.height(), WorkbenchTheme::currentTokens().focus);
-    }
-
-    void drawBranches(QPainter* painter, const QRect& rect, const QModelIndex& index) const override
-    {
-        if (index.parent().isValid()) {
-            painter->save();
-            painter->setPen(QPen(WorkbenchTheme::currentTokens().border, 1, Qt::DotLine));
-            int x = rect.right() - indentation() / 2;
-            const int y = rect.center().y();
-            const int gap = model()->hasChildren(index) ? 5 : 0;
-            painter->drawLine(x, rect.top(), x, y - gap);
-            if (index.row() + 1 < model()->rowCount(index.parent()))
-                painter->drawLine(x, y + gap, x, rect.bottom());
-            painter->drawLine(x + gap, y, rect.right(), y);
-            for (auto parent = index.parent(); parent.parent().isValid(); parent = parent.parent()) {
-                x -= indentation();
-                if (parent.row() + 1 < model()->rowCount(parent.parent()))
-                    painter->drawLine(x, rect.top(), x, rect.bottom());
-            }
-            painter->restore();
-        }
-        QTreeView::drawBranches(painter, rect, index);
-    }
-
-    void startDrag(Qt::DropActions supportedActions) override
-    {
-        const QModelIndex source = currentIndex();
-        const QString sourceId = source.data(objectRole_).toString();
-        if (!source.isValid() || sourceId.isEmpty() ||
-            !(source.flags() & Qt::ItemIsDragEnabled) || model() == nullptr) {
-            return;
-        }
-
-        QModelIndexList indexes{source};
-        QMimeData* mimeData = model()->mimeData(indexes);
-        if (mimeData == nullptr) {
-            mimeData = new QMimeData;
-        }
-        mimeData->setData(QString::fromLatin1(hierarchyDragMimeType), sourceId.toUtf8());
-
-        QDrag drag(this);
-        drag.setMimeData(mimeData);
-        static_cast<void>(drag.exec(supportedActions & Qt::MoveAction, Qt::MoveAction));
-    }
-
-    void dragEnterEvent(QDragEnterEvent* event) override
-    {
-        if (event->mimeData() != nullptr &&
-            event->mimeData()->hasFormat(QString::fromLatin1(hierarchyDragMimeType))) {
-            event->setDropAction(Qt::MoveAction);
-            event->accept();
-            return;
-        }
-        QTreeView::dragEnterEvent(event);
-    }
-
-    void dragMoveEvent(QDragMoveEvent* event) override
-    {
-        if (event->mimeData() != nullptr &&
-            event->mimeData()->hasFormat(QString::fromLatin1(hierarchyDragMimeType))) {
-            QTreeView::dragMoveEvent(event);
-            event->setDropAction(Qt::MoveAction);
-            event->accept();
-            return;
-        }
-        QTreeView::dragMoveEvent(event);
-    }
-
-    void dropEvent(QDropEvent* event) override
-    {
-        const QMimeData* mimeData = event->mimeData();
-        if (mimeData == nullptr ||
-            !mimeData->hasFormat(QString::fromLatin1(hierarchyDragMimeType)) ||
-            !dropHandler_) {
-            QTreeView::dropEvent(event);
-            return;
-        }
-
-        const std::string sourceId =
-            mimeData->data(QString::fromLatin1(hierarchyDragMimeType))
-                .toStdString();
-        const QModelIndex target = indexAt(event->position().toPoint());
-        const std::string targetId =
-            target.data(objectRole_).toString().toUtf8().toStdString();
-        HierarchyDropPlacement placement = HierarchyDropPlacement::viewport;
-        if (target.isValid()) {
-            const QRect rectangle = visualRect(target);
-            const int edge = std::max(4, rectangle.height() / 4);
-            const int y = event->position().toPoint().y();
-            if (y < rectangle.top() + edge) {
-                placement = HierarchyDropPlacement::aboveItem;
-            } else if (y > rectangle.bottom() - edge) {
-                placement = HierarchyDropPlacement::belowItem;
-            } else {
-                placement = HierarchyDropPlacement::onItem;
-            }
-        }
-
-        event->setDropAction(Qt::MoveAction);
-        event->accept();
-        QTimer::singleShot(
-            0, this,
-            [this, sourceId, targetId, placement] {
-                dropHandler_(sourceId, targetId, static_cast<int>(placement));
-            });
-    }
-
-private:
-    QPushButton* rowAction_{nullptr};
-    int objectRole_;
-    DropHandler dropHandler_;
 };
 
 [[nodiscard]] bool focusBelongsToWidgetOutsidePopup(
@@ -2918,6 +2682,7 @@ prepareContextSelection(
 struct BlockAddressInterval {
     std::uint64_t first{0};
     std::uint64_t last{0};
+    bool empty{false};
 };
 
 [[nodiscard]] std::optional<std::uint64_t>
@@ -3013,14 +2778,15 @@ blockAllocationSize(const regmap::RegisterBlock& block)
         }
         allocation = std::max(allocation, end);
     }
-    return allocation == 0 ? std::optional<std::uint64_t>{1}
-                           : std::optional{allocation};
+    return allocation;
 }
 
 [[nodiscard]] std::optional<BlockAddressInterval>
 blockAddressInterval(const regmap::RegisterBlock& block)
 {
     const auto allocation = blockAllocationSize(block);
+    if (allocation && *allocation == 0)
+        return BlockAddressInterval{block.baseAddress, block.baseAddress, true};
     std::uint64_t last = 0;
     if (!allocation ||
         addOverflow(block.baseAddress, *allocation - 1, last)) {
@@ -3049,7 +2815,8 @@ blockAddressInterval(const regmap::RegisterBlock& block)
 [[nodiscard]] bool intervalsOverlap(const BlockAddressInterval& left,
                                     const BlockAddressInterval& right) noexcept
 {
-    return left.first <= right.last && right.first <= left.last;
+    return !left.empty && !right.empty &&
+           left.first <= right.last && right.first <= left.last;
 }
 
 [[nodiscard]] bool blockPlacementAvailable(
@@ -3967,104 +3734,6 @@ blockPosition(const regmap::Workspace& workspace, std::string_view blockId)
     return std::nullopt;
 }
 
-struct HierarchyPasteDestination {
-    bool valid{false};
-    QString description;
-};
-
-[[nodiscard]] HierarchyPasteDestination
-hierarchyPasteDestination(
-    const regmap::Workspace& workspace,
-    std::string_view targetId,
-    const QByteArray& kind)
-{
-    if (kind ==
-        QByteArrayLiteral("page")) {
-        if (targetId.empty() ||
-            targetId == workspace.id) {
-            return {
-                true,
-                QStringLiteral(
-                    "at the end of Workspace %1")
-                    .arg(
-                        fromUtf8(
-                            workspace.name))};
-        }
-        if (const auto page =
-                pagePosition(
-                    workspace,
-                    targetId)) {
-            return {
-                true,
-                QStringLiteral(
-                    "after Page %1")
-                    .arg(
-                        fromUtf8(
-                            workspace
-                                .addressSpaces[
-                                    *page]
-                                .name))};
-        }
-        if (const auto block =
-                blockPosition(
-                    workspace,
-                    targetId)) {
-            const auto& parent =
-                workspace.addressSpaces[
-                    block->page];
-            return {
-                true,
-                QStringLiteral(
-                    "after Page %1 (the selected Block belongs to this Page)")
-                    .arg(
-                        fromUtf8(
-                            parent.name))};
-        }
-        return {};
-    }
-
-    if (kind !=
-        QByteArrayLiteral("block")) {
-        return {};
-    }
-    if (const auto block =
-            blockPosition(
-                workspace,
-                targetId)) {
-        const auto& page =
-            workspace.addressSpaces[
-                block->page];
-        const auto& selected =
-            page.blocks[
-                block->block];
-        return {
-            true,
-            QStringLiteral(
-                "after Block %1 in Page %2")
-                .arg(
-                    fromUtf8(
-                        selected.name),
-                    fromUtf8(
-                        page.name))};
-    }
-    if (const auto page =
-            pagePosition(
-                workspace,
-                targetId)) {
-        return {
-            true,
-            QStringLiteral(
-                "at the end of Page %1")
-                .arg(
-                    fromUtf8(
-                        workspace
-                            .addressSpaces[
-                                *page]
-                            .name))};
-    }
-    return {};
-}
-
 using regmap::ui::refreshFieldResets;
 using regmap::ui::refreshRegisterFieldResets;
 
@@ -4373,10 +4042,10 @@ MainWindow::MainWindow(QWidget* parent, bool deskGridManaged)
     installWorkspaceHeader();
     connectSignals();
     buildWorkflowActions();
+    connectHandbook();
     refreshRangeClipboardState();
     resize(1500, 920);
     restoreUiState();
-    uiStateRestoreComplete_ = true;
     updateResponsiveLayout();
     ensureSafeSplitterSizes();
     refreshProject();
@@ -4384,28 +4053,17 @@ MainWindow::MainWindow(QWidget* parent, bool deskGridManaged)
     const auto updateStatusVisibility = [this] {
         const auto text = statusBar()->currentMessage();
         const bool idle = text.isEmpty() || text == QStringLiteral("Project loaded from disk") ||
-            text == QStringLiteral("Click + in the register table or press Insert to add the first register") ||
             text == QStringLiteral("Model edited; save to update the XLSX workbook") ||
             text.startsWith(QStringLiteral("Recovery draft saved at")) ||
             (text.startsWith(QStringLiteral("Generated ")) && text.endsWith(QStringLiteral(" read-only artifact(s)")));
-        const bool recoveryWarning = controller_.recoveryDraftDeferred() ||
-            (controller_.isDirty() && recoveryStateLabel_->property("state") == QStringLiteral("failed"));
-        statusBar()->setVisible(!handbookActive() || !idle || recoveryWarning);
+        const bool showRecovery = controller_.recoveryDraftDeferred() ||
+            (controller_.manifest() && controller_.isDirty());
+        statusBar()->setVisible(!idle || showRecovery);
     };
     connect(statusBar(), &QStatusBar::messageChanged, this, updateStatusVisibility);
     connect(&controller_, &ProjectController::editStateChanged, this, updateStatusVisibility);
     connect(&controller_, &ProjectController::recoveryDraftStatusChanged, this, updateStatusVisibility);
-    connect(workspaceViews_, &QStackedWidget::currentChanged, this, updateStatusVisibility);
-    if (controller_.isUntitled()) {
-        if (QSettings{}.value("ui/openProjectsInHandbook", true).toBool()) {
-            showHandbook(true);
-        } else {
-            QTimer::singleShot(0, this, [this] {
-                if (controller_.isUntitled() && !handbookActive() && !QApplication::activeModalWidget()) registerView_->setFocus();
-            });
-            statusBar()->showMessage(QStringLiteral("Click + in the register table or press Insert to add the first register"));
-        }
-    }
+    updateStatusVisibility();
     setAcceptDrops(!deskGridManaged_);
     if (deskGridManaged_) {
         newProjectAction_->setEnabled(false);
@@ -4418,7 +4076,6 @@ void MainWindow::buildUi()
 {
     const WorkbenchTheme::DensityMetrics& density =
         WorkbenchTheme::metrics();
-    hierarchyModel_ = new QStandardItemModel(this);
     registerModel_ = new QStandardItemModel(this);
     fieldModel_ = new QStandardItemModel(this);
     enumModel_ = new QStandardItemModel(this);
@@ -4429,112 +4086,16 @@ void MainWindow::buildUi()
     searchCompletionModel_->setObjectName(
         QStringLiteral("searchCompletionModel"));
 
-    auto* hierarchyTree = new HierarchyTreeView(objectIdRole, this);
-    WorkbenchControls::styleHierarchy(hierarchyTree);
-    hierarchyView_ = hierarchyTree;
-    hierarchyView_->setObjectName(QStringLiteral("hierarchyView"));
-    hierarchyView_->setModel(hierarchyModel_);
-    hierarchyView_->setHeaderHidden(true);
-    hierarchyView_->setUniformRowHeights(true);
-    hierarchyView_->setIndentation(20);
-    hierarchyView_->setIconSize(QSize(17, 17));
-    hierarchyView_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    hierarchyView_->header()->setStretchLastSection(false);
-    hierarchyView_->header()->setSectionResizeMode(QHeaderView::Stretch);
-    hierarchyView_->setEditTriggers(QAbstractItemView::DoubleClicked |
-                                    QAbstractItemView::EditKeyPressed);
-    hierarchyView_->setExpandsOnDoubleClick(false);
-    hierarchyView_->setContextMenuPolicy(Qt::CustomContextMenu);
-    hierarchyView_->setSelectionMode(QAbstractItemView::SingleSelection);
-    hierarchyView_->setDragEnabled(true);
-    hierarchyView_->setAcceptDrops(true);
-    hierarchyView_->setDropIndicatorShown(true);
-    hierarchyView_->setDragDropMode(QAbstractItemView::InternalMove);
-    hierarchyView_->setDefaultDropAction(Qt::MoveAction);
-    hierarchyView_->setDragDropOverwriteMode(false);
-    hierarchyView_->setAutoExpandDelay(600);
-    hierarchyTree->setDropHandler(
-        [this](const std::string& sourceId, const std::string& targetId, int placement) {
-            moveHierarchyObject(sourceId, targetId, placement);
-        });
-    auto* hierarchyInsertShortcut =
-        new QShortcut(
-            QKeySequence(Qt::Key_Insert),
-            hierarchyView_);
-    hierarchyInsertShortcut->setObjectName(
-        QStringLiteral(
-            "hierarchyInsertShortcut"));
-    hierarchyInsertShortcut->setContext(
-        Qt::WidgetShortcut);
-    auto* hierarchyPanel = new QWidget(this);
-    hierarchyPanel->setObjectName(QStringLiteral("hierarchyPanel"));
-    hierarchyPanel->setMinimumWidth(220);
-    hierarchyPanel->setSizePolicy(
-        QSizePolicy::Ignored,
-        QSizePolicy::Expanding);
-    auto* hierarchyLayout = new QVBoxLayout(hierarchyPanel);
-    hierarchyLayout->setContentsMargins(0, 0, 0, 0);
-    hierarchyLayout->setSpacing(0);
-    auto* hierarchyHeader = new QWidget(hierarchyPanel);
-    hierarchyHeader->setObjectName(QStringLiteral("hierarchyHeaderBar"));
-    auto* hierarchyHeaderLayout = new QHBoxLayout(hierarchyHeader);
-    hierarchyHeaderLayout->setContentsMargins(
-        density.panelHeaderHorizontalPadding,
-        density.panelHeaderVerticalPadding,
-        density.panelHeaderHorizontalPadding,
-        density.panelHeaderVerticalPadding);
-    hierarchyHeaderLayout->setSpacing(density.baseSpacing);
-    auto* hierarchyTitle =
-        WorkbenchControls::label(QStringLiteral("Workspace"), hierarchyHeader);
-    hierarchyTitle->setObjectName(QStringLiteral("hierarchyTitle"));
-    hierarchyTitle->setToolTip(QStringLiteral("Workspace / Pages / Blocks"));
-    hierarchyAddButton_ = new QPushButton(QStringLiteral("+ Page"), hierarchyTree->viewport());
-    hierarchyAddButton_->setObjectName(QStringLiteral("hierarchyAddButton"));
-    hierarchyAddButton_->setFlat(true);
-    hierarchyAddButton_->setFocusPolicy(Qt::TabFocus);
-    hierarchyAddButton_->setEnabled(false);
-    hierarchyTree->setRowAction(hierarchyAddButton_);
-    favoriteToggleButton_ = WorkbenchControls::toolButton(hierarchyHeader);
-    favoriteToggleButton_->setObjectName(QStringLiteral("favoriteToggleButton"));
-    favoriteToggleButton_->setText(QStringLiteral("\u2606"));
-    favoriteToggleButton_->setEnabled(false);
-    favoriteToggleButton_->setToolTip(QStringLiteral("Add the active Page, Block, or Register to Favorites"));
-    quickNavigationButton_ = WorkbenchControls::toolButton(hierarchyHeader);
-    quickNavigationButton_->setObjectName(QStringLiteral("quickNavigationButton"));
-    quickNavigationButton_->setText(QStringLiteral("Navigate"));
-    quickNavigationButton_->setToolTip(
-        QStringLiteral(
-            "Open Favorites and recent objects (Ctrl+K)"));
-    quickNavigationButton_->setPopupMode(QToolButton::InstantPopup);
-    quickNavigationButton_->setEnabled(false);
-    quickNavigationMenu_ = WorkbenchControls::menu(quickNavigationButton_);
+    handbook_ = new RegisterHandbook(&controller_, this);
+    quickNavigationMenu_ = WorkbenchControls::menu(this);
     quickNavigationMenu_->setObjectName(QStringLiteral("quickNavigationMenu"));
-    quickNavigationButton_->setMenu(quickNavigationMenu_);
-    auto* quickNavigationShortcut =
-        new QShortcut(
-            QKeySequence(QStringLiteral("Ctrl+K")),
-            this);
-    quickNavigationShortcut->setObjectName(
-        QStringLiteral("quickNavigationShortcut"));
-    connect(
-        quickNavigationShortcut,
-        &QShortcut::activated,
-        quickNavigationButton_,
-        [this] {
-            if (quickNavigationButton_->isEnabled()) {
-                quickNavigationButton_->showMenu();
-            }
-        });
-    hierarchyHeaderLayout->addWidget(hierarchyTitle, 1);
-    hierarchyHeaderLayout->addWidget(favoriteToggleButton_);
-    hierarchyHeaderLayout->addWidget(quickNavigationButton_);
-    hierarchyLayout->addWidget(hierarchyHeader);
-    hierarchyLayout->addWidget(hierarchyView_, 1);
-    connect(
-        hierarchyInsertShortcut,
-        &QShortcut::activated,
-        hierarchyAddButton_,
-        &QPushButton::click);
+    quickNavigationMenu_->setTitle(tr("Favorites and recent objects"));
+    auto* quickNavigationShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+K")), this);
+    quickNavigationShortcut->setObjectName(QStringLiteral("quickNavigationShortcut"));
+    connect(quickNavigationShortcut, &QShortcut::activated, this, [this] {
+        if (quickNavigationMenu_->isEnabled())
+            quickNavigationMenu_->popup(handbook_->mapToGlobal(QPoint(8, 36)));
+    });
 
     auto* registerTable = new RegisterTableView(this);
     registerView_ = registerTable;
@@ -4644,8 +4205,7 @@ void MainWindow::buildUi()
             }
             return index.data(openFieldsRole).toBool() ||
                    index.column() == registerTagsColumn ||
-                   index.column() == registerAccessColumn ||
-                   index.column() == registerLocationColumn;
+                   index.column() == registerAccessColumn;
         });
     registerTable->setKeyboardActionHandler(
         [this](const QModelIndex& index) {
@@ -4657,11 +4217,6 @@ void MainWindow::buildUi()
                 editRegisterTags(index);
             } else if (index.column() == registerAccessColumn) {
                 editRegisterAccess(index);
-            } else if (
-                index.column() ==
-                registerLocationColumn) {
-                openRegisterLocationAt(
-                    index);
             }
         });
     auto* registerInsertShortcut =
@@ -4680,58 +4235,6 @@ void MainWindow::buildUi()
         [this] {
             addRegister();
         });
-
-    pageContextLabel_ = WorkbenchControls::label(QStringLiteral("Page: —"), this);
-    pageContextLabel_->setObjectName(QStringLiteral("contextTitle"));
-    pageBaseEdit_ = WorkbenchControls::lineEdit(this);
-    pageBaseEdit_->setObjectName(QStringLiteral("pageBaseEdit"));
-    pageBaseEdit_->setPlaceholderText(QStringLiteral("0x00000000"));
-    pageBaseEdit_->setAccessibleName(QStringLiteral("Page base address"));
-    pageBaseEdit_->setToolTip(
-        QStringLiteral(
-            "Absolute base address of this Page. Enter a 64-bit unsigned decimal value or 0x-prefixed hexadecimal."));
-    pageBaseEdit_->setMaximumWidth(120);
-    pageBaseEdit_->setMinimumWidth(110);
-    pageWidthEdit_ = WorkbenchControls::lineEdit(this);
-    pageWidthEdit_->setObjectName(QStringLiteral("pageWidthEdit"));
-    pageWidthEdit_->setPlaceholderText(QStringLiteral("32"));
-    pageWidthEdit_->setAccessibleName(QStringLiteral("Page address width in bits"));
-    pageWidthEdit_->setToolTip(
-        QStringLiteral(
-            "Address width in bits for this Page. Enter a decimal value from 1 to 64."));
-    pageWidthEdit_->setMaximumWidth(90);
-    pageWidthEdit_->setMinimumWidth(40);
-    pageDescriptionEdit_ = WorkbenchControls::lineEdit(this);
-    pageDescriptionEdit_->setObjectName(QStringLiteral("pageDescriptionEdit"));
-    pageDescriptionEdit_->setPlaceholderText(QStringLiteral("Optional page description"));
-    pageDescriptionEdit_->setAccessibleName(QStringLiteral("Page description"));
-    pageDescriptionEdit_->setMinimumWidth(170);
-
-    blockContextLabel_ = WorkbenchControls::label(QStringLiteral("Block: —"), this);
-    blockContextLabel_->setObjectName(QStringLiteral("contextTitle"));
-    blockBaseEdit_ = WorkbenchControls::lineEdit(this);
-    blockBaseEdit_->setObjectName(QStringLiteral("blockBaseEdit"));
-    blockBaseEdit_->setPlaceholderText(QStringLiteral("0x0000"));
-    blockBaseEdit_->setAccessibleName(QStringLiteral("Block base offset"));
-    blockBaseEdit_->setToolTip(
-        QStringLiteral(
-            "Base offset of this Block relative to its Page. Enter a 64-bit unsigned decimal value or 0x-prefixed hexadecimal."));
-    blockBaseEdit_->setMaximumWidth(120);
-    blockBaseEdit_->setMinimumWidth(80);
-    blockSizeEdit_ = WorkbenchControls::lineEdit(this);
-    blockSizeEdit_->setObjectName(QStringLiteral("blockSizeEdit"));
-    blockSizeEdit_->setPlaceholderText(QStringLiteral("0x1000"));
-    blockSizeEdit_->setAccessibleName(QStringLiteral("Block size in bytes"));
-    blockSizeEdit_->setToolTip(
-        QStringLiteral(
-            "Reserved address span of this Block in bytes. Enter a positive decimal value or 0x-prefixed hexadecimal; clear to leave the size unspecified."));
-    blockSizeEdit_->setMaximumWidth(120);
-    blockSizeEdit_->setMinimumWidth(80);
-    blockDescriptionEdit_ = WorkbenchControls::lineEdit(this);
-    blockDescriptionEdit_->setObjectName(QStringLiteral("blockDescriptionEdit"));
-    blockDescriptionEdit_->setPlaceholderText(QStringLiteral("Optional block description"));
-    blockDescriptionEdit_->setAccessibleName(QStringLiteral("Block description"));
-    blockDescriptionEdit_->setMinimumWidth(170);
 
     tagFilter_ = WorkbenchControls::comboBox(this);
     tagFilter_->setObjectName(QStringLiteral("tagFilter"));
@@ -4793,7 +4296,8 @@ void MainWindow::buildUi()
                 ->installEventFilter(this);
         }
     }
-    auto* registerPanel = new QWidget(this);
+    auto* registerPanel = registerRange_ = new QWidget(this);
+    registerPanel->setObjectName(QStringLiteral("handbookRangeEditor"));
     registerPanel->setMinimumHeight(140);
     QSizePolicy registerPanelPolicy =
         registerPanel->sizePolicy();
@@ -4806,59 +4310,20 @@ void MainWindow::buildUi()
     auto* registerLayout = new QVBoxLayout(registerPanel);
     registerLayout->setContentsMargins(0, 0, 0, 0);
     registerLayout->setSpacing(density.baseSpacing * 2);
-    auto* contextBar = new QWidget(registerPanel);
-    contextBar->setObjectName(QStringLiteral("registerContextBar"));
-    auto* contextLayout = new QVBoxLayout(contextBar);
-    contextLayout->setContentsMargins(
-        density.panelHeaderHorizontalPadding,
-        density.panelHeaderVerticalPadding,
-        density.panelHeaderHorizontalPadding,
-        density.panelHeaderVerticalPadding);
-    contextLayout->setSpacing(density.baseSpacing);
-
-    auto* pageRow = new QHBoxLayout;
-    pageRow->setContentsMargins(0, 0, 0, 0);
-    pageRow->addWidget(pageContextLabel_);
-    auto* baseCaption = WorkbenchControls::label(QStringLiteral("Base"), contextBar);
-    baseCaption->setToolTip(QStringLiteral("Page base address"));
-    pageRow->addWidget(baseCaption);
-    pageRow->addWidget(pageBaseEdit_);
-    auto* widthCaption = WorkbenchControls::label(QStringLiteral("Bits"), contextBar);
-    widthCaption->setToolTip(QStringLiteral("Page address width in bits"));
-    pageRow->addWidget(widthCaption);
-    pageRow->addWidget(pageWidthEdit_);
-    pageDescriptionLabel_ =
-        WorkbenchControls::label(
-            QStringLiteral("Description"),
-            contextBar);
-    pageRow->addWidget(
-        pageDescriptionLabel_);
-    pageRow->addWidget(pageDescriptionEdit_, 1);
-    contextLayout->addLayout(pageRow);
-
-    auto* blockRow = new QHBoxLayout;
-    blockRow->setContentsMargins(0, 0, 0, 0);
-    blockRow->addWidget(blockContextLabel_);
-    auto* offsetCaption = WorkbenchControls::label(QStringLiteral("Offset"), contextBar);
-    offsetCaption->setToolTip(QStringLiteral("Block base offset"));
-    blockRow->addWidget(offsetCaption);
-    blockRow->addWidget(blockBaseEdit_);
-    auto* sizeCaption = WorkbenchControls::label(QStringLiteral("Bytes"), contextBar);
-    sizeCaption->setToolTip(QStringLiteral("Block size in bytes"));
-    blockRow->addWidget(sizeCaption);
-    blockRow->addWidget(blockSizeEdit_);
-    blockDescriptionLabel_ =
-        WorkbenchControls::label(
-            QStringLiteral("Description"),
-            contextBar);
-    blockRow->addWidget(
-        blockDescriptionLabel_);
-    blockRow->addWidget(blockDescriptionEdit_, 1);
-    auto* tagLabel = WorkbenchControls::label(QStringLiteral("Filter by tag"), contextBar);
-    tagLabel->setBuddy(tagFilter_);
-    blockRow->addWidget(tagLabel);
-    blockRow->addWidget(tagFilter_);
-    contextLayout->addLayout(blockRow);
+    auto* rangeHeader = new QHBoxLayout;
+    auto* rangeTitle = new QLabel(tr("Register range"), registerPanel);
+    rangeTitle->setObjectName(QStringLiteral("rangeTitle"));
+    rangeHeader->addWidget(rangeTitle, 1);
+    rangeHeader->addWidget(tagFilter_);
+    auto* done = WorkbenchControls::pushButton(tr("Done"), registerPanel);
+    done->setObjectName(QStringLiteral("closeRegisterRange"));
+    done->setProperty("requiresEditorCommit", true);
+    done->installEventFilter(this);
+    rangeHeader->addWidget(done);
+    connect(done, &QPushButton::clicked, this, [this] {
+        if (commitActiveEditor()) closeTools();
+    });
+    registerLayout->addLayout(rangeHeader);
 
     registerFeedbackBar_ =
         new QWidget(registerPanel);
@@ -4896,7 +4361,6 @@ void MainWindow::buildUi()
         &QWidget::hide);
     registerFeedbackBar_->setVisible(false);
 
-    registerLayout->addWidget(contextBar);
     registerLayout->addWidget(registerFeedbackBar_);
     registerLayout->addWidget(registerView_, 1);
 
@@ -4906,7 +4370,7 @@ void MainWindow::buildUi()
     fieldView_->setObjectName(QStringLiteral("fieldView"));
     fieldView_->setModel(fieldModel_);
     regmap::ui::configureDataTable(fieldView_);
-    fieldView_->setMinimumHeight(104);
+    fieldView_->setMinimumHeight(140);
     regmap::ui::configureRowSelectionGutter(fieldView_);
     fieldView_->setItemDelegate(
         new WorkbenchItemDelegate(
@@ -5279,42 +4743,17 @@ void MainWindow::buildUi()
     makePanelScrollable(registerPanel, QStringLiteral("registerPanelScroll"), registerView_);
     makePanelScrollable(fieldPanel, QStringLiteral("fieldPanelScroll"));
 
-    editorSplitter_ = new QSplitter(Qt::Vertical, this);
-    editorSplitter_->setObjectName(
-        QStringLiteral("editorSplitter"));
-    editorSplitter_->setSizePolicy(
-        QSizePolicy::Ignored,
-        QSizePolicy::Ignored);
-    editorSplitter_->addWidget(registerPanel);
-    editorSplitter_->addWidget(fieldPanel);
-    editorSplitter_->setStretchFactor(0, 3);
-    editorSplitter_->setStretchFactor(1, 2);
-    editorSplitter_->setChildrenCollapsible(false);
-    editorSplitter_->setHandleWidth(8);
-    editorSplitter_->handle(1)->setFocusPolicy(
-        Qt::StrongFocus);
-    editorSplitter_->handle(1)->setAccessibleName(
-        QStringLiteral(
-            "Resize Register canvas and Field inspector"));
-
-    workspaceSplitter_ = new QSplitter(Qt::Horizontal, this);
-    workspaceSplitter_->setObjectName(
-        QStringLiteral("workspaceSplitter"));
-    workspaceSplitter_->setSizePolicy(
-        QSizePolicy::Ignored,
-        QSizePolicy::Ignored);
-    workspaceSplitter_->addWidget(hierarchyPanel);
-    workspaceSplitter_->addWidget(editorSplitter_);
-    workspaceSplitter_->setStretchFactor(0, 0);
-    workspaceSplitter_->setStretchFactor(1, 1);
-    workspaceSplitter_->setChildrenCollapsible(false);
-    workspaceSplitter_->setHandleWidth(8);
-    workspaceSplitter_->handle(1)->setFocusPolicy(
-        Qt::StrongFocus);
-    workspaceSplitter_->handle(1)->setAccessibleName(
-        QStringLiteral(
-            "Resize Workspace navigation"));
-    workspaceSplitter_->setSizes({270, 1220});
+    // Only one scoped editing tool is shown below the handbook at a time.
+    content_ = new QSplitter(Qt::Vertical, this);
+    content_->setObjectName(QStringLiteral("handbookContent"));
+    content_->addWidget(handbook_);
+    content_->addWidget(registerRange_);
+    content_->addWidget(fieldPanel_);
+    content_->setChildrenCollapsible(false);
+    content_->setStretchFactor(0, 1);
+    content_->setHandleWidth(6);
+    registerRange_->hide();
+    fieldPanel_->hide();
 
     problemsView_ = WorkbenchControls::resultTable(this);
     problemsView_->setObjectName(QStringLiteral("problemsView"));
@@ -5368,25 +4807,10 @@ void MainWindow::buildUi()
             ->installEventFilter(this);
     }
     for (QWidget* auxiliaryControl :
-         std::array<QWidget*, 8>{bitfieldView_, tagFilter_, closeFieldsButton_, favoriteToggleButton_,
-                                 quickNavigationButton_, customizeBooleanValuesButton_, hierarchyAddButton_,
-                                 fieldBatchEditButton_}) {
+         std::array<QWidget*, 5>{bitfieldView_, tagFilter_, closeFieldsButton_,
+                                 customizeBooleanValuesButton_, fieldBatchEditButton_}) {
         auxiliaryControl->installEventFilter(this);
     }
-    for (QLineEdit* contextEdit :
-         {pageBaseEdit_,
-          pageWidthEdit_,
-          pageDescriptionEdit_,
-          blockBaseEdit_,
-          blockSizeEdit_,
-          blockDescriptionEdit_}) {
-        contextEdit->installEventFilter(this);
-    }
-    hierarchyView_->viewport()
-        ->installEventFilter(this);
-    hierarchyView_
-        ->installEventFilter(this);
-
     tabs_ = WorkbenchControls::tabWidget(this);
     tabs_->setObjectName(QStringLiteral("resultTabs"));
     tabs_->setDocumentMode(true);
@@ -5520,7 +4944,7 @@ void MainWindow::buildUi()
         QKeySequence(QStringLiteral("Alt+A")));
     acceptExternalButton_->setToolTip(
         QStringLiteral(
-            "Apply selected Disk / CLI changes as one undoable Workbench edit without writing disk. Shortcut: Alt+A."));
+            "Apply selected Disk / CLI changes as one undoable Csrio edit without writing disk. Shortcut: Alt+A."));
     rejectExternalButton_ = WorkbenchControls::pushButton(
         QStringLiteral("&Reject selected"), externalDecisionBar_);
     rejectExternalButton_->setObjectName(
@@ -5531,7 +4955,7 @@ void MainWindow::buildUi()
         QKeySequence(QStringLiteral("Alt+R")));
     rejectExternalButton_->setToolTip(
         QStringLiteral(
-            "Keep Workbench values for the selected changes in this observed disk revision. Shortcut: Alt+R."));
+            "Keep Csrio values for the selected changes in this observed disk revision. Shortcut: Alt+R."));
     acceptAllExternalButton_ = WorkbenchControls::pushButton(
         QStringLiteral("Accept all"), externalDecisionBar_);
     acceptAllExternalButton_->setObjectName(
@@ -5542,7 +4966,7 @@ void MainWindow::buildUi()
         QKeySequence(QStringLiteral("Ctrl+Alt+A")));
     acceptAllExternalButton_->setToolTip(
         QStringLiteral(
-            "Validate and apply every pending Disk / CLI change as one undoable Workbench edit."));
+            "Validate and apply every pending Disk / CLI change as one undoable Csrio edit."));
     rejectAllExternalButton_ = WorkbenchControls::pushButton(
         QStringLiteral("Reject all"), externalDecisionBar_);
     rejectAllExternalButton_->setObjectName(
@@ -5553,11 +4977,21 @@ void MainWindow::buildUi()
         QKeySequence(QStringLiteral("Ctrl+Alt+R")));
     rejectAllExternalButton_->setToolTip(
         QStringLiteral(
-            "Keep all current Workbench values for this observed disk revision."));
+            "Keep all current Csrio values for this observed disk revision."));
+    resolveExternalSaveButton_ = WorkbenchControls::pushButton(
+        QStringLiteral("Resolve save..."), externalDecisionBar_);
+    resolveExternalSaveButton_->setObjectName(QStringLiteral("resolveExternalSaveButton"));
+    resolveExternalSaveButton_->setToolTip(QStringLiteral(
+        "Choose whether to reload the disk version or overwrite it with Csrio edits."));
+    connect(resolveExternalSaveButton_, &QPushButton::clicked, this, [this] {
+        if (!controller_.hasExternalProjectChange()) return;
+        lastSaveConflictRevision_.clear();
+        saveCurrentProject();
+    });
     for (QPushButton* button :
          {previewExternalButton_, acceptExternalButton_,
           rejectExternalButton_, acceptAllExternalButton_,
-          rejectAllExternalButton_}) {
+          rejectAllExternalButton_, resolveExternalSaveButton_}) {
         button->setMinimumHeight(density.compactControlHeight);
         button->setFocusPolicy(Qt::StrongFocus);
         externalDecisionLayout->addWidget(button);
@@ -5577,9 +5011,7 @@ void MainWindow::buildUi()
     resultsSplitter_->setSizePolicy(
         QSizePolicy::Ignored,
         QSizePolicy::Ignored);
-    workspaceViews_ = new QStackedWidget(resultsSplitter_);
-    workspaceViews_->addWidget(workspaceSplitter_);
-    resultsSplitter_->addWidget(workspaceViews_);
+    resultsSplitter_->addWidget(content_);
     resultsPanel_ = new QWidget(this);
     resultsPanel_->setObjectName(QStringLiteral("resultsPanel"));
     auto* resultsLayout = new QVBoxLayout(resultsPanel_);
@@ -5599,24 +5031,9 @@ void MainWindow::buildUi()
     resultsSplitter_->setContentsMargins(0, 0, 0, 0);
     resultsSplitter_->setSizes({690, 230});
 
-    auto* workbenchCanvas =
-        new QWidget(this);
-    workbenchCanvas->setObjectName(
-        QStringLiteral("workbenchCanvas"));
-    workbenchCanvas->setSizePolicy(
-        QSizePolicy::Ignored,
-        QSizePolicy::Ignored);
-    auto* canvasLayout =
-        new QVBoxLayout(workbenchCanvas);
-    canvasLayout->setContentsMargins(
-        density.baseSpacing * 2,
-        density.baseSpacing * 2,
-        density.baseSpacing * 2,
-        density.baseSpacing * 2);
-    canvasLayout->setSpacing(density.baseSpacing * 2);
-    canvasLayout->addWidget(
-        resultsSplitter_, 1);
-    resultsToggleButton_ = WorkbenchControls::toolButton(workbenchCanvas);
+    setCentralWidget(resultsSplitter_);
+    resultsToggleButton_ = WorkbenchControls::toolButton(this);
+    resultsToggleButton_->hide();
     resultsToggleButton_->setObjectName(QStringLiteral("resultsToggleButton"));
     resultsToggleButton_->setToolButtonStyle(Qt::ToolButtonTextOnly);
     resultsToggleButton_->setText(QStringLiteral("Results"));
@@ -5624,85 +5041,17 @@ void MainWindow::buildUi()
     resultsToggleButton_->setCheckable(true);
     resultsToggleButton_->setEnabled(false);
     resultsToggleButton_->installEventFilter(this);
-    auto* footer = new QHBoxLayout;
-    footer->addWidget(resultsToggleButton_);
-    switchViewButton_ = WorkbenchControls::toolButton(workbenchCanvas);
-    switchViewButton_->setObjectName(QStringLiteral("switchProjectView"));
-    switchViewButton_->setToolButtonStyle(Qt::ToolButtonTextOnly);
-    switchViewButton_->setText(tr("Handbook"));
-    switchViewButton_->setVisible(!deskGridManaged_);
-    footer->addWidget(switchViewButton_);
-    footer->addStretch();
-    canvasLayout->addLayout(footer);
-    connect(switchViewButton_, &QToolButton::clicked, this, [this] {
-        const bool toHandbook = !handbookActive();
-        const auto changeView = [this, toHandbook] {
-            const QString id = selectedSessionObjectId();
-            showHandbook(toHandbook);
-            QSettings{}.setValue("ui/openProjectsInHandbook", toHandbook);
-            if (toHandbook) {
-                if (!id.isEmpty()) handbook_->locateObject(id);
-            } else {
-                navigateToObjectImpl(id.toStdString(), true);
-            }
-        };
-        if (handbookActive()) handbook_->requestNavigation(changeView);
-        else if (commitActiveEditor()) changeView();
-    });
-    setCentralWidget(workbenchCanvas);
-    const std::array<QAbstractScrollArea*, 7> scrollAreas{
-        hierarchyView_, registerView_, fieldView_, enumView_, problemsView_,
+    const std::array<QAbstractScrollArea*, 6> scrollAreas{
+        registerView_, fieldView_, enumView_, problemsView_,
         generatedView_, diffView_};
     for (auto* area : scrollAreas) WorkbenchControls::styleScrollArea(area);
-    WorkbenchControls::installPanelMotion(fieldPanel_, Qt::RightEdge);
-}
-
-bool MainWindow::handbookActive() const
-{
-    return handbook_ && workspaceViews_->currentWidget() == handbook_;
 }
 
 bool MainWindow::deferHandbookNavigation(std::function<void()> continuation)
 {
-    if (!handbookActive() || !handbook_->hasActiveEditor()) return false;
+    if (!handbook_->hasActiveEditor()) return false;
     handbook_->requestNavigation(std::move(continuation));
     return true;
-}
-
-void MainWindow::showHandbook(bool enabled)
-{
-    if (enabled && !handbook_) {
-        handbook_ = new RegisterHandbook(&controller_, workspaceViews_);
-        workspaceViews_->addWidget(handbook_);
-        workspaceHeader_->setChangesButton(handbook_->changesButton());
-        connect(handbook_, &RegisterHandbook::openRequested, openProjectAction_, &QAction::trigger);
-        connect(handbook_, &RegisterHandbook::firstRegisterRequested, this, [this] {
-            showHandbook(false);
-            addFirstRegister();
-        });
-        connect(handbook_, &RegisterHandbook::workbenchRequested, switchViewButton_, &QToolButton::click);
-        connect(handbook_, &RegisterHandbook::editorStateChanged, this, [this] {
-            if (controller_.hasExternalProjectChange())
-                QTimer::singleShot(0, this, &MainWindow::adoptExternalRevisionIfClean);
-        });
-    }
-    if (enabled && !handbook_->hasActiveEditor()) handbook_->refresh();
-    workspaceViews_->setCurrentWidget(enabled ? static_cast<QWidget*>(handbook_) : workspaceSplitter_);
-    const int margin = enabled ? 0 : WorkbenchTheme::metrics().baseSpacing * 2;
-    centralWidget()->layout()->setContentsMargins(margin, margin, margin, margin);
-    centralWidget()->layout()->setSpacing(margin);
-    workspaceHeader_->setHandbookMode(enabled);
-    resultsToggleButton_->setVisible(!enabled);
-    switchViewButton_->setVisible(!enabled && !deskGridManaged_);
-    activeContextLabel_->setVisible(!enabled);
-    updateDocumentTitle();
-    for (auto* action : {deleteAction_, copyAction_, pasteAction_, openSourceAction_,
-                         navigateBackAction_, navigateForwardAction_, toggleFavoriteAction_}) {
-        if (enabled) removeAction(action);
-        else if (!actions().contains(action)) addAction(action);
-    }
-    switchViewButton_->setText(enabled ? tr("Workbench") : tr("Handbook"));
-    if (enabled) handbook_->setFocus(Qt::OtherFocusReason);
 }
 
 void MainWindow::installWorkspaceHeader()
@@ -5728,17 +5077,28 @@ void MainWindow::installWorkspaceHeader()
         auto* more = new TextButton(QStringLiteral("…"), TextButton::Icon, tools);
         more->setObjectName(QStringLiteral("handbookMenu"));
         more->setAccessibleName(tr("Project and view options"));
-        more->setToolTip(tr("Project, Results and Workbench"));
+        more->setToolTip(tr("Project, editing and results"));
         workspaceHeader_->setHandbookActions(search, more);
-        auto* menu = WorkbenchControls::menu(more);
-        auto* separator = menu->addSeparator();
-        connect(workspaceViews_, &QStackedWidget::currentChanged, menu, [this, menu, separator] {
-            // Workbench already exposes these actions next to its project tree.
-            for (auto* action : {openProjectAction_, newProjectAction_, recentProjectsMenu_->menuAction()}) {
-                if (handbookActive()) menu->insertAction(separator, action);
-                else menu->removeAction(action);
-            }
+        auto* menu = projectMenu_ = WorkbenchControls::menu(more);
+        menu->addActions({openProjectAction_, newProjectAction_, recentProjectsMenu_->menuAction()});
+        menu->addSeparator();
+        auto* page = menu->addAction(tr("Add page"));
+        page->setObjectName(QStringLiteral("newPageContextAction"));
+        connect(page, &QAction::triggered, this, [this] {
+            handbook_->requestNavigation([this] { if (commitActiveEditor()) { closeTools(); addAddressSpace(); } });
         });
+        auto* properties = menu->addAction(tr("Rename project"));
+        properties->setObjectName(QStringLiteral("renameProjectAction"));
+        connect(properties, &QAction::triggered, this, [this] {
+            handbook_->requestNavigation([this] {
+                if (controller_.workspace())
+                    handbook_->renameObject(fromUtf8(controller_.workspace()->id));
+            });
+        });
+        auto* references = menu->addAction(tr("Check References"));
+        connect(references, &QAction::triggered, this, [this] { showReferenceChecks({}); });
+        menu->addMenu(quickNavigationMenu_);
+        menu->addSeparator();
         auto* find = menu->addAction(tr("Search"));
         find->setObjectName(QStringLiteral("handbookMenuSearch"));
         // The popup restores focus to its owner as it closes. Enter the
@@ -5757,8 +5117,6 @@ void MainWindow::installWorkspaceHeader()
             results->setEnabled(resultsToggleButton_->isEnabled());
             results->setChecked(resultsToggleButton_->isChecked());
         });
-        auto* workbench = menu->addAction(tr("Workbench"), switchViewButton_, &QToolButton::click);
-        workbench->setObjectName(QStringLiteral("openWorkbench"));
         connect(more, &QPushButton::clicked, this, [more, menu] {
             menu->popup(more->mapToGlobal(QPoint(more->width() - menu->sizeHint().width(), more->height())));
         });
@@ -5791,8 +5149,7 @@ void MainWindow::buildActions()
         } else if (confirmProjectReplacement()) {
             untitledDirectory_ = projectChooserDirectory(controller_.manifestPath(), untitledDirectory_);
             finalizeProjectReplacement(controller_.beginUntitled(discardRecoveryAfterReplacement_));
-            if (controller_.isUntitled()) showHandbook(QSettings{}.value("ui/openProjectsInHandbook", true).toBool());
-            if (!handbookActive()) registerView_->setFocus();
+            handbook_->setFocus();
         }
     });
 
@@ -5843,10 +5200,10 @@ void MainWindow::buildActions()
             const std::size_t changeCount = controller_.savedChanges().size();
             const QString changeSummary =
                 changeCount == 0
-                    ? QStringLiteral("the unsaved Workbench edits")
+                    ? QStringLiteral("the unsaved Csrio edits")
                     : (changeCount == 1
-                           ? QStringLiteral("1 unsaved Workbench change")
-                           : QStringLiteral("%1 unsaved Workbench changes")
+                           ? QStringLiteral("1 unsaved Csrio change")
+                           : QStringLiteral("%1 unsaved Csrio changes")
                                  .arg(changeCount));
             QMessageBox dialog(this);
             dialog.setIcon(QMessageBox::Warning);
@@ -5859,7 +5216,7 @@ void MainWindow::buildActions()
                             .fileName()));
             dialog.setInformativeText(
                 QStringLiteral(
-                    "The current Workbench model will be replaced by the saved "
+                    "The current Csrio model will be replaced by the saved "
                     "project. Undo history for the discarded "
                     "local edits will be cleared.\n\nUse Save first if "
                     "you need to keep these edits."));
@@ -5875,15 +5232,13 @@ void MainWindow::buildActions()
             if (dialog.clickedButton() != reload) {
                 statusBar()->showMessage(
                     QStringLiteral(
-                        "Reload cancelled · unsaved Workbench edits kept"),
+                        "Reload cancelled · unsaved Csrio edits kept"),
                     7000);
                 return;
             }
         }
         controller_.reload();
-        if (!controller_.isDirty() && !controller_.recoveryDraftDeferred()) {
-            controller_.discardRecoveryDraft();
-        }
+        if (!controller_.isDirty()) controller_.discardCurrentEditBackup();
     });
 
     undoAction_ = new QAction(QStringLiteral("Undo"), this);
@@ -5891,7 +5246,17 @@ void MainWindow::buildActions()
         QStringLiteral("undoAction"));
     undoAction_->setShortcut(QKeySequence::Undo);
     undoAction_->setEnabled(false);
-    connect(undoAction_, &QAction::triggered, this, [this] {
+    const auto followRegister = [this](const std::string& id) {
+        const auto* block = rangeRequested_ && openFieldsRegisterId_.empty()
+            ? findBlock(selectedBlockId_) : nullptr;
+        if (block && std::ranges::find(block->registers, id, &regmap::Register::id) != block->registers.end()) {
+            selectedRegisterId_ = id;
+            selectRegister(id);
+        } else {
+            navigateToObject(id, true);
+        }
+    };
+    connect(undoAction_, &QAction::triggered, this, [this, followRegister] {
         QWidget* focus = QApplication::focusWidget();
         if (auto* edit =
                 commandTextEditor(
@@ -5951,13 +5316,7 @@ void MainWindow::buildActions()
                          restored->tags,
                          selectedTagFilter_) !=
                          restored->tags.end());
-                if (visible) {
-                    static_cast<void>(
-                        navigateToObject(
-                            restoredIds
-                                .front(),
-                            true));
-                }
+                if (visible) followRegister(restoredIds.front());
             }
         }
         statusBar()->showMessage(
@@ -5978,7 +5337,7 @@ void MainWindow::buildActions()
         QStringLiteral("redoAction"));
     redoAction_->setShortcut(QKeySequence::Redo);
     redoAction_->setEnabled(false);
-    connect(redoAction_, &QAction::triggered, this, [this] {
+    connect(redoAction_, &QAction::triggered, this, [this, followRegister] {
         QWidget* focus = QApplication::focusWidget();
         if (auto* edit =
                 commandTextEditor(
@@ -6072,12 +5431,7 @@ void MainWindow::buildActions()
                         }
                     }
                 }
-                if (!replacement.empty()) {
-                    static_cast<void>(
-                        navigateToObject(
-                            replacement,
-                            true));
-                }
+                if (!replacement.empty()) followRegister(replacement);
             }
         }
         statusBar()->showMessage(
@@ -6313,37 +5667,10 @@ void MainWindow::buildActions()
     addAction(reloadAction_);
     addAction(exitAction);
     addActions({undoAction_, redoAction_, copyAction_, pasteAction_, deleteAction_});
-    auto* workspacePane = hierarchyView_->parentWidget();
-    auto* footer = new QWidget(workspacePane);
-    footer->setObjectName(QStringLiteral("workspaceProjectActions"));
-    auto* projectButtons = new QHBoxLayout(footer);
-    projectButtons->setContentsMargins(6, 7, 6, 6);
-    projectButtons->setSpacing(6);
-    int projectButtonWidth = 0;
-    for (auto* action : {newProjectAction_, openProjectAction_}) {
-        auto* button = WorkbenchControls::toolButton(footer);
-        button->setObjectName(action == newProjectAction_ ? QStringLiteral("newProjectButton")
-                                                         : QStringLiteral("openProjectButton"));
-        button->setDefaultAction(action);
-        if (action == openProjectAction_) {
-            recentProjectsMenu_ = WorkbenchControls::menu(button);
-            recentProjectsMenu_->setTitle(QStringLiteral("Open Recent"));
-            recentProjectsMenu_->setObjectName(QStringLiteral("recentProjectsMenu"));
-            button->setMenu(recentProjectsMenu_);
-            button->setPopupMode(QToolButton::MenuButtonPopup);
-            rebuildRecentProjectsMenu();
-        }
-        button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-        button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-        button->setProperty("requiresEditorCommit", true);
-        button->installEventFilter(this);
-        button->ensurePolished();
-        projectButtonWidth = qMax(projectButtonWidth, button->minimumSizeHint().width());
-        projectButtons->addWidget(button, 1);
-    }
-    for (int i = 0; i < projectButtons->count(); ++i)
-        projectButtons->itemAt(i)->widget()->setMinimumWidth(projectButtonWidth);
-    static_cast<QVBoxLayout*>(workspacePane->layout())->addWidget(footer);
+    recentProjectsMenu_ = WorkbenchControls::menu(this);
+    recentProjectsMenu_->setTitle(QStringLiteral("Open Recent"));
+    recentProjectsMenu_->setObjectName(QStringLiteral("recentProjectsMenu"));
+    rebuildRecentProjectsMenu();
     themeButton_ = WorkbenchControls::toolButton(this);
     themeButton_->setObjectName(QStringLiteral("themeButton"));
     themeButton_->setAutoRaise(true);
@@ -6366,26 +5693,6 @@ void MainWindow::buildActions()
         requestDerivedRefresh(true, true);
         refreshProject();
     });
-
-    activeContextLabel_ =
-        WorkbenchControls::label(
-            QStringLiteral("Selected: none"),
-            statusBar());
-    activeContextLabel_->setObjectName(
-        QStringLiteral("activeContextLabel"));
-    activeContextLabel_->setAccessibleName(
-        QStringLiteral(
-            "Current operation target"));
-    activeContextLabel_->setToolTip(
-        QStringLiteral(
-            "Copy, paste, batch edit, delete, and favorite actions apply to this context."));
-    activeContextLabel_->setSizePolicy(
-        QSizePolicy::Ignored,
-        QSizePolicy::Preferred);
-    activeContextLabel_->setMinimumWidth(0);
-    activeContextLabel_->setMaximumWidth(260);
-    statusBar()->addPermanentWidget(
-        activeContextLabel_);
 
     windowSearch_ = new QWidget(this);
     windowSearch_->setObjectName(QStringLiteral("windowSearch"));
@@ -6589,9 +5896,9 @@ void MainWindow::connectSignals()
                     false;
                 if (focusBelongsToWidgetOutsidePopup(
                         current,
-                        hierarchyView_)) {
+                            handbook_)) {
                     lastCommandView_ =
-                        hierarchyView_;
+                            handbook_;
                     updateImmediately =
                         true;
                 } else if (
@@ -6679,43 +5986,15 @@ void MainWindow::connectSignals()
                 fieldView_, position, false);
         });
     connect(
-        editorSplitter_,
-        &QSplitter::splitterMoved,
-        this,
-        [this] {
-            if (
-                ignoreProgrammaticEditorSplitterMoves_) {
-                return;
-            }
-            if (compactLayout_ || enumOnlyEditorLayout_ ||
-                !WorkbenchControls::panelRequestedVisible(fieldPanel_)) {
-                return;
-            }
-            preserveRestoredEditorState_ =
-                false;
-            expandedEditorSplitterState_ =
-                editorSplitter_->saveState();
-            const QList<int> sizes =
-                editorSplitter_->sizes();
-            if (sizes.size() == 2 &&
-                sizes[0] + sizes[1] > 0) {
-                expandedEditorLowerFraction_ =
-                    static_cast<double>(
-                        sizes[1]) /
-                    static_cast<double>(
-                        sizes[0] + sizes[1]);
-            }
-        });
-    connect(
         qApp, &QApplication::focusChanged,
         this, [this](
                   QWidget*,
                   QWidget* current) {
             if (focusBelongsToWidgetOutsidePopup(
                     current,
-                    hierarchyView_)) {
+                    handbook_)) {
                 lastCommandView_ =
-                    hierarchyView_;
+                        handbook_;
             } else if (focusBelongsToWidgetOutsidePopup(
                     current, enumView_)) {
                 fieldEditContextActive_ =
@@ -6869,7 +6148,7 @@ void MainWindow::connectSignals()
                         focus) != nullptr &&
                     (focusBelongsToWidgetOutsidePopup(
                          focus,
-                         hierarchyView_) ||
+                              handbook_) ||
                      focusBelongsToWidgetOutsidePopup(
                          focus,
                          registerView_) ||
@@ -6879,15 +6158,7 @@ void MainWindow::connectSignals()
                      focusBelongsToWidgetOutsidePopup(
                          focus,
                          enumView_));
-                const bool contextEditor =
-                    focus == pageBaseEdit_ ||
-                    focus == pageWidthEdit_ ||
-                    focus ==
-                        pageDescriptionEdit_ ||
-                    focus == blockBaseEdit_ ||
-                    focus == blockSizeEdit_ ||
-                    focus ==
-                        blockDescriptionEdit_;
+                const bool contextEditor = handbook_->hasActiveEditor();
                 if (!navigationControl &&
                     (tableEditor ||
                      contextEditor ||
@@ -6917,8 +6188,6 @@ void MainWindow::connectSignals()
                 updateRecoveryPresentation(
                     text);
             });
-    connect(favoriteToggleButton_, &QToolButton::clicked,
-            this, &MainWindow::toggleFavoriteObject);
     connect(
         quickNavigationMenu_,
         &QMenu::aboutToShow,
@@ -6934,46 +6203,6 @@ void MainWindow::connectSignals()
             }
             rebuildQuickNavigationMenu();
         });
-    connect(hierarchyView_->selectionModel(), &QItemSelectionModel::currentChanged, this,
-            [this](const QModelIndex& current) {
-                if (refreshing_) {
-                    return;
-                }
-                if (hierarchyInteractionBlocked_) {
-                    QTimer::singleShot(
-                        0, this,
-                        [this] {
-                            if (hierarchyInteractionBlocked_) {
-                                populateHierarchy();
-                            }
-                        });
-                    return;
-                }
-                selectedAddressId_ = current.data(addressIdRole).toString().toUtf8().toStdString();
-                selectedBlockId_ = current.data(blockIdRole).toString().toUtf8().toStdString();
-                selectedRegisterId_.clear();
-                selectedFieldId_.clear();
-                openFieldsRegisterId_.clear();
-                const std::string objectId =
-                    current.data(objectIdRole).toString().toUtf8().toStdString();
-                activeNavigationObjectId_ = objectId;
-                updateContextBar();
-                populateRegisters();
-                const auto* workspace = controller_.workspace();
-                addSelectedObjectToRecent();
-                updateFavoritePresentation();
-                if (workspace != nullptr && objectId == workspace->id) {
-                    setCurrentSource({});
-                } else if (const auto* block = findBlock(selectedBlockId_)) {
-                    setCurrentSource(block->source);
-                } else if (const auto* page = findAddressSpace(selectedAddressId_)) {
-                    setCurrentSource(page->source);
-                } else {
-                    setCurrentSource({});
-                }
-                updateHierarchyAddAction();
-                updateEditActions();
-            });
     connect(registerView_->selectionModel(), &QItemSelectionModel::currentChanged, this,
             [this](const QModelIndex& current) {
                 if (refreshing_) {
@@ -7006,7 +6235,6 @@ void MainWindow::connectSignals()
                 const regmap::Register* reg = findRegister(selectedRegisterId_);
                 populateFields(reg);
                 setCurrentSource(reg == nullptr ? regmap::SourceLocation{} : reg->source);
-                updateContextBar();
                 updateEditActions();
             });
     connect(
@@ -7167,30 +6395,6 @@ void MainWindow::connectSignals()
         closeFields();
     });
 
-    connect(hierarchyAddButton_, &QPushButton::clicked, this, [this] {
-        if (hierarchyInteractionBlocked_) return;
-        const auto* workspace =
-            controller_.workspace();
-        if (workspace == nullptr) {
-            return;
-        }
-        if (workspace->addressSpaces
-                .empty()) {
-            addFirstRegister();
-            return;
-        }
-        const QModelIndex current = hierarchyView_->currentIndex();
-        if (current.isValid() && !current.data(blockIdRole).toString().isEmpty()) {
-            addRegister();
-            return;
-        }
-        if (current.isValid() && !current.data(addressIdRole).toString().isEmpty()) {
-            addBlock();
-            return;
-        }
-        addAddressSpace();
-    });
-
     connect(registerView_, &QTableView::clicked, this, [this](const QModelIndex& index) {
         if (index.data(addRowRole).toBool()) {
             if (index.column() == registerNameColumn) {
@@ -7205,12 +6409,6 @@ void MainWindow::connectSignals()
     });
     connect(registerView_, &QTableView::doubleClicked, this,
             [this](const QModelIndex& index) {
-                if (index.column() ==
-                    registerLocationColumn) {
-                    openRegisterLocationAt(
-                        index);
-                    return;
-                }
                 if (index.column() != registerTagsColumn &&
                     index.column() != registerAccessColumn) {
                     return;
@@ -7346,8 +6544,6 @@ void MainWindow::connectSignals()
             deleteEnumValue(id);
         }
     });
-    connect(hierarchyView_, &QWidget::customContextMenuRequested, this,
-            &MainWindow::showHierarchyContextMenu);
     connect(registerView_, &QWidget::customContextMenuRequested, this,
             &MainWindow::showRegisterContextMenu);
     connect(fieldView_, &QWidget::customContextMenuRequested, this,
@@ -7476,48 +6672,6 @@ void MainWindow::connectSignals()
                     });
             });
     }
-    connect(pageBaseEdit_, &QLineEdit::editingFinished, this, [this] {
-        const std::string id =
-            pageBaseEdit_->property("objectId").toString().toUtf8().toStdString();
-        if (const auto* page = findAddressSpace(id)) {
-            applyPropertyEdit(page->id, "base", pageBaseEdit_->text());
-        }
-    });
-    connect(blockBaseEdit_, &QLineEdit::editingFinished, this, [this] {
-        const std::string id =
-            blockBaseEdit_->property("objectId").toString().toUtf8().toStdString();
-        if (const auto* block = findBlock(id)) {
-            applyPropertyEdit(block->id, "base", blockBaseEdit_->text());
-        }
-    });
-    connect(pageWidthEdit_, &QLineEdit::editingFinished, this, [this] {
-        const std::string id =
-            pageWidthEdit_->property("objectId").toString().toUtf8().toStdString();
-        if (const auto* page = findAddressSpace(id)) {
-            applyPropertyEdit(page->id, "address_width", pageWidthEdit_->text());
-        }
-    });
-    connect(pageDescriptionEdit_, &QLineEdit::editingFinished, this, [this] {
-        const std::string id =
-            pageDescriptionEdit_->property("objectId").toString().toUtf8().toStdString();
-        if (const auto* page = findAddressSpace(id)) {
-            applyPropertyEdit(page->id, "description", pageDescriptionEdit_->text());
-        }
-    });
-    connect(blockSizeEdit_, &QLineEdit::editingFinished, this, [this] {
-        const std::string id =
-            blockSizeEdit_->property("objectId").toString().toUtf8().toStdString();
-        if (const auto* block = findBlock(id)) {
-            applyPropertyEdit(block->id, "size", blockSizeEdit_->text());
-        }
-    });
-    connect(blockDescriptionEdit_, &QLineEdit::editingFinished, this, [this] {
-        const std::string id =
-            blockDescriptionEdit_->property("objectId").toString().toUtf8().toStdString();
-        if (const auto* block = findBlock(id)) {
-            applyPropertyEdit(block->id, "description", blockDescriptionEdit_->text());
-        }
-    });
     connect(problemsView_, &QTableView::doubleClicked,
             this, &MainWindow::activateProblemIndex);
     connect(generatedView_, &QTableView::doubleClicked,
@@ -7673,7 +6827,6 @@ void MainWindow::connectSignals()
             }
         }
     };
-    connect(hierarchyModel_, &QStandardItemModel::itemChanged, this, handleModelEdit);
     connect(registerModel_, &QStandardItemModel::itemChanged, this, handleModelEdit);
     connect(fieldModel_, &QStandardItemModel::itemChanged, this, handleModelEdit);
     connect(enumModel_, &QStandardItemModel::itemChanged, this, handleModelEdit);
@@ -7681,19 +6834,9 @@ void MainWindow::connectSignals()
 
 bool MainWindow::commitActiveEditor()
 {
-    if (handbookActive() && handbook_->hasActiveEditor()) return handbook_->commitEditor();
+    if (handbook_->hasActiveEditor()) return handbook_->commitEditor();
     activeEditorCommitRejected_ = false;
     QWidget* focused = QApplication::focusWidget();
-    QLineEdit* contextEditor =
-        qobject_cast<QLineEdit*>(focused);
-    if (contextEditor != pageBaseEdit_ &&
-        contextEditor != pageWidthEdit_ &&
-        contextEditor != pageDescriptionEdit_ &&
-        contextEditor != blockBaseEdit_ &&
-        contextEditor != blockSizeEdit_ &&
-        contextEditor != blockDescriptionEdit_) {
-        contextEditor = nullptr;
-    }
     QAbstractItemView* ownerView = nullptr;
     if (focusBelongsToWidgetOutsidePopup(
             focused, enumView_)) {
@@ -7706,10 +6849,6 @@ bool MainWindow::commitActiveEditor()
         focusBelongsToWidgetOutsidePopup(
             focused, registerView_)) {
         ownerView = registerView_;
-    } else if (
-        focusBelongsToWidgetOutsidePopup(
-            focused, hierarchyView_)) {
-        ownerView = hierarchyView_;
     }
     QComboBox* combo = nullptr;
     for (QWidget* current = focused; current != nullptr;
@@ -7808,18 +6947,6 @@ bool MainWindow::commitActiveEditor()
                 guardedView->setFocus(Qt::OtherFocusReason);
             }
         });
-    } else if (
-        activeEditorCommitRejected_ &&
-        contextEditor != nullptr) {
-        const QPointer<QLineEdit> guardedEditor(
-            contextEditor);
-        QTimer::singleShot(0, this, [guardedEditor] {
-            if (guardedEditor != nullptr) {
-                guardedEditor->setFocus(
-                    Qt::OtherFocusReason);
-                guardedEditor->selectAll();
-            }
-        });
     }
     return !activeEditorCommitRejected_;
 }
@@ -7830,7 +6957,7 @@ bool MainWindow::eventFilter(
 {
     if (watched == diffView_ && event->type() == QEvent::Show)
         QTimer::singleShot(0, this, &MainWindow::ensureCurrentDiffRow);
-    if (!handbookActive() && watched->property("requiresEditorCommit").toBool() &&
+    if (watched->property("requiresEditorCommit").toBool() &&
         event->type() == QEvent::MouseButtonPress && !commitActiveEditor()) {
         event->accept();
         return true;
@@ -7915,8 +7042,6 @@ bool MainWindow::eventFilter(
             &MainWindow::updateEditActions);
     }
     const bool clipboardCommandSurface =
-        watched == hierarchyView_ ||
-        isViewportOf(hierarchyView_) ||
         watched == registerView_ ||
         isViewportOf(registerView_) ||
         watched == fieldView_ ||
@@ -8008,8 +7133,6 @@ bool MainWindow::eventFilter(
         isViewportOf(problemsView_) ||
         isViewportOf(generatedView_) ||
         isViewportOf(diffView_);
-    const bool hierarchyInteraction =
-        isViewportOf(hierarchyView_) || watched == hierarchyAddButton_;
     const bool editorTableViewport =
         isViewportOf(registerView_) ||
         isViewportOf(fieldView_) ||
@@ -8022,10 +7145,6 @@ bool MainWindow::eventFilter(
         watched == tagFilterPopup ||
         isViewportOf(tagFilterPopup) ||
         watched == closeFieldsButton_ ||
-        watched ==
-            favoriteToggleButton_ ||
-        watched ==
-            quickNavigationButton_ ||
         watched ==
             customizeBooleanValuesButton_ ||
         watched == retryOutputsButton_ ||
@@ -8040,14 +7159,11 @@ bool MainWindow::eventFilter(
          event->type() ==
              QEvent::MouseButtonDblClick);
     if ((resultViewport ||
-         hierarchyInteraction ||
          editorTableViewport ||
          directAuxiliaryInteraction) &&
         mouseActivation) {
         if ((resultViewport &&
              resultInteractionBlocked_) ||
-            (hierarchyInteraction &&
-             hierarchyInteractionBlocked_) ||
             (editorTableViewport &&
              tableInteractionBlocked_) ||
             (directAuxiliaryInteraction &&
@@ -8057,12 +7173,7 @@ bool MainWindow::eventFilter(
         QWidget* focused =
             QApplication::focusWidget();
         QWidget* editorContext = nullptr;
-        if (focusBelongsToWidgetOutsidePopup(
-                focused,
-                hierarchyView_)) {
-            editorContext =
-                hierarchyView_;
-        } else if (
+        if (
             focusBelongsToWidgetOutsidePopup(
                 focused,
                 registerView_)) {
@@ -8080,25 +7191,11 @@ bool MainWindow::eventFilter(
                 enumView_)) {
             editorContext =
                 enumView_;
-        } else if (
-            focused == pageBaseEdit_ ||
-            focused == pageWidthEdit_ ||
-            focused ==
-                pageDescriptionEdit_ ||
-            focused == blockBaseEdit_ ||
-            focused == blockSizeEdit_ ||
-            focused ==
-                blockDescriptionEdit_) {
-            editorContext = focused;
         }
         if (editorContext != nullptr &&
             !commitActiveEditor()) {
             if (resultViewport) {
                 resultInteractionBlocked_ =
-                    true;
-            } else if (
-                hierarchyInteraction) {
-                hierarchyInteractionBlocked_ =
                     true;
             } else if (
                 editorTableViewport) {
@@ -8118,17 +7215,11 @@ bool MainWindow::eventFilter(
                 this,
                 [this,
                  resultViewport,
-                 hierarchyInteraction,
                  editorTableViewport,
                  guardedEditorContext] {
                     if (resultViewport) {
                         resultInteractionBlocked_ =
                             false;
-                    } else if (
-                        hierarchyInteraction) {
-                        hierarchyInteractionBlocked_ =
-                            false;
-                        populateHierarchy();
                     } else if (
                         editorTableViewport) {
                         tableInteractionBlocked_ =
@@ -8200,33 +7291,6 @@ void MainWindow::restoreUiState()
             }
         };
     restoreSplitter(
-        workspaceSplitter_, workspaceSplitterSettingsKey);
-    const QByteArray editorState =
-        settings.value(
-                    QString::fromLatin1(
-                        editorSplitterSettingsKey))
-            .toByteArray();
-    if (!editorState.isEmpty()) {
-        static_cast<void>(
-            editorSplitter_->restoreState(
-                editorState));
-        expandedEditorSplitterState_ =
-            editorState;
-    } else {
-        expandedEditorSplitterState_ =
-            editorSplitter_->saveState();
-    }
-    const double savedEditorFraction =
-        settings.value(
-                    QString::fromLatin1(
-                        editorSplitterFractionSettingsKey),
-                    0.58)
-            .toDouble();
-    expandedEditorLowerFraction_ =
-        std::clamp(
-            savedEditorFraction,
-            0.1, 0.9);
-    restoreSplitter(
         resultsSplitter_, resultsSplitterSettingsKey);
     registerHeaderState_ =
         settings.value(
@@ -8256,63 +7320,7 @@ void MainWindow::restoreUiState()
 
 void MainWindow::updateResponsiveLayout()
 {
-    if (editorSplitter_ == nullptr) {
-        return;
-    }
-    const bool nextCompact =
-        width() < compactLayoutThreshold;
-    const Qt::Orientation nextOrientation =
-        nextCompact
-            ? Qt::Vertical
-            : Qt::Horizontal;
-    const bool orientationChanged =
-        editorSplitter_->orientation() != nextOrientation;
-    if (orientationChanged) {
-        if (!compactLayout_ && !enumOnlyEditorLayout_ && uiStateRestoreComplete_ &&
-            fieldPanel_ != nullptr &&
-            WorkbenchControls::panelRequestedVisible(fieldPanel_)) {
-            const QList<int> oldSizes =
-                editorSplitter_->sizes();
-            if (oldSizes.size() == 2 &&
-                oldSizes[0] + oldSizes[1] > 0) {
-                expandedEditorLowerFraction_ =
-                    static_cast<double>(
-                        oldSizes[1]) /
-                    static_cast<double>(
-                        oldSizes[0] +
-                        oldSizes[1]);
-            }
-        }
-        const QSignalBlocker blocker(
-            editorSplitter_);
-        editorSplitter_->setOrientation(
-            nextOrientation);
-        const int total =
-            nextOrientation == Qt::Horizontal
-                ? editorSplitter_->width()
-                : editorSplitter_->height();
-        if (total > 1 &&
-            fieldPanel_ != nullptr &&
-            WorkbenchControls::panelRequestedVisible(fieldPanel_)) {
-            const int inspector =
-                std::clamp(
-                    static_cast<int>(
-                        static_cast<double>(
-                            total) *
-                        expandedEditorLowerFraction_),
-                    1, total - 1);
-            editorSplitter_->setSizes(
-                {total - inspector,
-                 inspector});
-        }
-    }
-    compactLayout_ = nextCompact;
-    if (auto* hierarchyPanel =
-            findChild<QWidget*>(
-                QStringLiteral(
-                    "hierarchyPanel"))) {
-        hierarchyPanel->setMinimumWidth(qMax(compactLayout_ ? 224 : 264, hierarchyPanel->minimumSizeHint().width()));
-    }
+    compactLayout_ = width() < compactLayoutThreshold;
     if (bitfieldView_ != nullptr) {
         // The bitfield painter includes endpoints, a 54px bar and a legend.
         // Keep the complete canvas; the surrounding panel scrolls in short panes.
@@ -8322,20 +7330,6 @@ void MainWindow::updateResponsiveLayout()
     if (enumView_ != nullptr) {
         enumView_->setFixedHeight(
             compactLayout_ ? 96 : 112);
-    }
-    if (pageDescriptionLabel_ != nullptr) {
-        const bool showContextDescriptions =
-            !compactLayout_ &&
-            (fieldPanel_ == nullptr ||
-             !WorkbenchControls::panelRequestedVisible(fieldPanel_));
-        pageDescriptionLabel_->setVisible(
-            showContextDescriptions);
-        pageDescriptionEdit_->setVisible(
-            showContextDescriptions);
-        blockDescriptionLabel_->setVisible(
-            showContextDescriptions);
-        blockDescriptionEdit_->setVisible(
-            showContextDescriptions);
     }
     if (diagnosticsFilterEdit_ != nullptr) {
         diagnosticsFilterEdit_->setMaximumWidth(
@@ -8347,38 +7341,7 @@ void MainWindow::updateResponsiveLayout()
         problemsView_->setColumnHidden(
             4, compactLayout_);
     }
-    if (fieldPanel_ != nullptr) {
-        if (enumOnlyEditorLayout_) {
-            fieldPanel_->setMinimumWidth(
-                compactLayout_ ? 0 : 280);
-            fieldPanel_->setMaximumHeight(
-                compactLayout_
-                    ? fieldHeaderBar_->sizeHint()
-                              .height() +
-                          enumPanel_->sizeHint()
-                              .height() +
-                          8
-                    : QWIDGETSIZE_MAX);
-        } else {
-            fieldPanel_->setMaximumHeight(
-                QWIDGETSIZE_MAX);
-            fieldPanel_->setMinimumWidth(
-                compactLayout_ ? 0 : 300);
-        }
-    }
-    updateHierarchyAddAction();
-    updateContextBar();
     updateFocusedEditorLayout();
-    if (orientationChanged && !compactLayout_ && !enumOnlyEditorLayout_ &&
-        WorkbenchControls::panelRequestedVisible(fieldPanel_)) {
-        const QSignalBlocker blocker(editorSplitter_);
-        const int total = std::max(2, editorSplitter_->width() - editorSplitter_->handleWidth());
-        const int inspector = std::clamp(
-            static_cast<int>(total * expandedEditorLowerFraction_ + 0.5), 1, total - 1);
-        editorSplitter_->setSizes({total - inspector, inspector});
-    }
-    ensureSafeSplitterSizes();
-    updateOutputStatus();
 }
 
 void MainWindow::ensureSafeSplitterSizes()
@@ -8429,12 +7392,6 @@ void MainWindow::ensureSafeSplitterSizes()
                     {first, total - first});
             }
         };
-    clampSplitter(
-        workspaceSplitter_, 190, 360);
-    clampSplitter(
-        editorSplitter_,
-        compactLayout_ ? 150 : 360,
-        compactLayout_ ? 150 : 280);
     clampSplitter(
         resultsSplitter_, 260, 150);
 }
@@ -8497,40 +7454,6 @@ void MainWindow::saveUiState() const
         QString::fromLatin1(mainWindowGeometrySettingsKey),
         saveGeometry());
     settings.setValue(
-        QString::fromLatin1(workspaceSplitterSettingsKey),
-        workspaceSplitter_->saveState());
-    QByteArray editorState =
-        expandedEditorSplitterState_;
-    if (!compactLayout_ && !enumOnlyEditorLayout_ &&
-        WorkbenchControls::panelRequestedVisible(fieldPanel_)) {
-        editorState = editorSplitter_->saveState();
-    }
-    if (editorState.isEmpty()) {
-        editorState = editorSplitter_->saveState();
-    }
-    settings.setValue(
-        QString::fromLatin1(editorSplitterSettingsKey),
-        editorState);
-    double editorLowerFraction =
-        expandedEditorLowerFraction_;
-    if (!compactLayout_ && !enumOnlyEditorLayout_ &&
-        WorkbenchControls::panelRequestedVisible(fieldPanel_)) {
-        const QList<int> sizes =
-            editorSplitter_->sizes();
-        if (sizes.size() == 2 &&
-            sizes[0] + sizes[1] > 0) {
-            editorLowerFraction =
-                static_cast<double>(
-                    sizes[1]) /
-                static_cast<double>(
-                    sizes[0] + sizes[1]);
-        }
-    }
-    settings.setValue(
-        QString::fromLatin1(
-            editorSplitterFractionSettingsKey),
-        editorLowerFraction);
-    settings.setValue(
         QString::fromLatin1(resultsSplitterSettingsKey),
         resultsSplitter_->saveState());
     settings.setValue(
@@ -8565,118 +7488,15 @@ void MainWindow::saveUiState() const
 void MainWindow::updateEditorPanelMode(
     bool hasOpenFieldEditor, bool hasEnumEditor)
 {
+    const bool details = hasOpenFieldEditor || hasEnumEditor;
+    const bool opening = details && fieldPanel_->isHidden();
+    fieldPanel_->setVisible(details);
+    registerRange_->setVisible(rangeRequested_ && !details);
     updateFocusedEditorLayout();
-    const auto updateContextDescriptionVisibility =
-        [this](const bool inspectorVisible) {
-            if (pageDescriptionLabel_ ==
-                nullptr) {
-                return;
-            }
-            const bool visible =
-                !compactLayout_ &&
-                !inspectorVisible;
-            pageDescriptionLabel_->setVisible(
-                visible);
-            pageDescriptionEdit_->setVisible(
-                visible);
-            blockDescriptionLabel_->setVisible(
-                visible);
-            blockDescriptionEdit_->setVisible(
-                visible);
-        };
-    const bool nextEnumOnly =
-        hasEnumEditor && !hasOpenFieldEditor;
-    const bool returningFromEnumOnly =
-        enumOnlyEditorLayout_ &&
-        hasOpenFieldEditor;
-    if (!compactLayout_ && !enumOnlyEditorLayout_ &&
-        WorkbenchControls::panelRequestedVisible(fieldPanel_)) {
-        if (!preserveRestoredEditorState_) {
-            expandedEditorSplitterState_ =
-                editorSplitter_->saveState();
-            const QList<int> sizes =
-                editorSplitter_->sizes();
-            if (sizes.size() == 2 &&
-                sizes[0] + sizes[1] > 0) {
-                expandedEditorLowerFraction_ =
-                    static_cast<double>(
-                        sizes[1]) /
-                    static_cast<double>(
-                        sizes[0] + sizes[1]);
-            }
-        }
-    }
-
-    if (nextEnumOnly) {
-        enumOnlyEditorLayout_ = true;
-        preserveRestoredEditorState_ =
-            true;
-        fieldPanel_->setMinimumHeight(0);
-        fieldPanel_->setMinimumWidth(
-            compactLayout_ ? 0 : 280);
-        fieldPanel_->setMaximumHeight(
-            compactLayout_
-                ? fieldHeaderBar_->sizeHint().height() +
-                      enumPanel_->sizeHint().height() +
-                      8
-                : QWIDGETSIZE_MAX);
-        WorkbenchControls::setPanelVisible(fieldPanel_, true);
-        fieldPanel_->updateGeometry();
-        updateContextDescriptionVisibility(
-            true);
-        updateContextBar();
-        return;
-    }
-
-    enumOnlyEditorLayout_ = false;
-    fieldPanel_->setMinimumHeight(
-        hasOpenFieldEditor && compactLayout_
-            ? 140
-            : 0);
-    fieldPanel_->setMinimumWidth(
-        hasOpenFieldEditor && !compactLayout_
-            ? 300
-            : 0);
-    fieldPanel_->setMaximumHeight(
-        QWIDGETSIZE_MAX);
-    WorkbenchControls::setPanelVisible(fieldPanel_,
-        hasOpenFieldEditor);
-    fieldPanel_->updateGeometry();
-    updateContextDescriptionVisibility(
-        hasOpenFieldEditor);
-    updateContextBar();
-    if (hasOpenFieldEditor) {
-        const QSignalBlocker blocker(
-            editorSplitter_);
-        const QList<int> sizes =
-            editorSplitter_->sizes();
-        if (sizes.size() == 2) {
-            const int total =
-                sizes[0] + sizes[1];
-            if (total > 1) {
-                const int lower =
-                    std::clamp(
-                        static_cast<int>(
-                            static_cast<double>(
-                                total) *
-                                expandedEditorLowerFraction_ +
-                            0.5),
-                        1, total - 1);
-                editorSplitter_->setSizes(
-                    {total - lower, lower});
-            }
-        }
-        ensureSafeSplitterSizes();
-        if (returningFromEnumOnly) {
-            ignoreProgrammaticEditorSplitterMoves_ =
-                true;
-            QTimer::singleShot(
-                100, this,
-                [this] {
-                    ignoreProgrammaticEditorSplitterMoves_ =
-                        false;
-                });
-        }
+    if (opening) {
+        const int height = content_->height();
+        const int preferred = hasOpenFieldEditor ? std::min(height * 4 / 5, 560) : std::min(height / 2, 220);
+        content_->setSizes({height - preferred, 0, preferred});
     }
 }
 
@@ -8705,12 +7525,12 @@ MainWindow::UnsavedChoice MainWindow::promptUnsavedChanges(bool closing)
     dialog.setInformativeText(
         closing
             ? QStringLiteral(
-                  "Save writes the current Workbench model and updates the XLSX workbook.\n\nDiscard closes the application without "
+                  "Save writes the current Csrio model and updates the XLSX workbook.\n\nDiscard closes the application without "
                   "saving these local edits. Their Undo history is cleared, "
                   "and the edits cannot be recovered after the application "
                   "closes.")
             : QStringLiteral(
-                  "Save writes the current Workbench model before "
+                  "Save writes the current Csrio model before "
                   "the project changes.\n\nDiscard lets the selected project "
                   "replace this one without saving these local edits. If "
                   "replacement succeeds, their Undo history is cleared and "
@@ -8803,13 +7623,10 @@ bool MainWindow::confirmProjectReplacement()
 
 bool MainWindow::openProjectPath(const QString& path, bool offerRecovery)
 {
-    if (handbookActive() && handbook_->hasActiveEditor()) return false;
+    if (handbook_->hasActiveEditor()) return false;
     const bool opened = controller_.openProject(path, discardRecoveryAfterReplacement_);
     finalizeProjectReplacement(opened);
-    if (opened && !deskGridManaged_) {
-        showHandbook(QSettings{}.value("ui/openProjectsInHandbook", true).toBool());
-        if (handbookActive() && !controller_.hasProjectErrors()) setResultsPanelRequested(false);
-    }
+    if (opened && !controller_.hasProjectErrors()) setResultsPanelRequested(false);
     if (opened && offerRecovery) promptRecoveryDraft();
     return opened;
 }
@@ -8878,6 +7695,7 @@ void MainWindow::dropEvent(
 void MainWindow::finalizeProjectReplacement(bool succeeded)
 {
     if (succeeded) {
+        handbook_->refresh();
         resetGuiSession();
         blockedAutoRevision_.clear();
         lastSaveConflictRevision_.clear();
@@ -8911,7 +7729,7 @@ bool MainWindow::keepCurrentProjectIfSame(
     statusBar()->showMessage(
         controller_.isDirty()
             ? QStringLiteral(
-                  "Project already open · pending Workbench edits kept · use Reload from Disk to reload")
+                  "Project already open · pending Csrio edits kept · use Reload from Disk to reload")
             : QStringLiteral(
                   "Project already open · use Reload from Disk to reload"),
         7000);
@@ -8981,7 +7799,7 @@ void MainWindow::promptRecoveryDraft()
         info->projectChangedSinceDraft) {
         dialog.setText(
             QStringLiteral(
-                "An unsaved Workbench draft and newer saved project "
+                "An unsaved Csrio draft and newer saved project "
                 "changes are available."));
         dialog.setInformativeText(
             QStringLiteral(
@@ -8997,18 +7815,14 @@ void MainWindow::promptRecoveryDraft()
         restoreDraft->setObjectName(
             QStringLiteral(
                 "mergeRecoveryDraftButton"));
-    } else if (
-        !info->mergeBaseAvailable &&
-        info->projectChangedSinceDraft) {
+    } else if (!info->mergeBaseAvailable) {
         dialog.setText(
             QStringLiteral(
-                "A legacy recovery draft exists, but its saved-project "
-                "baseline is unavailable."));
+                "The recovery draft has no verified baseline."));
         dialog.setInformativeText(
             QStringLiteral(
-                "The project may have changed after this draft was saved "
-                "at %1. Restoring loads the complete draft into Workbench "
-                "and may replace newer disk values in the working model. "
+                "This draft from %1 cannot be merged safely. Restore Entire Draft replaces "
+                "the current model, including unsaved edits. Not Now keeps both versions. "
                 "No file changes until Save.")
                 .arg(savedAt));
         restoreDraft =
@@ -9022,11 +7836,11 @@ void MainWindow::promptRecoveryDraft()
     } else {
         dialog.setText(
             QStringLiteral(
-                "An unsaved Workbench draft is available for this project."));
+                "An unsaved Csrio draft is available for this project."));
         dialog.setInformativeText(
             QStringLiteral(
                 "The draft was saved automatically at %1. Restoring changes "
-                "only the Workbench model; the project file and read-only "
+                "only the Csrio model; the project file and read-only "
                 "outputs remain unchanged until Save.")
                 .arg(savedAt));
         restoreDraft =
@@ -9047,16 +7861,12 @@ void MainWindow::promptRecoveryDraft()
     dialog.setDefaultButton(
         restoreDiskConflicts != nullptr
             ? restoreDiskConflicts
-            : info->mergeBaseAvailable ||
-                      !info->
-                           projectChangedSinceDraft
-            ? restoreDraft
-            : later);
+            : info->mergeBaseAvailable ? restoreDraft : later);
     dialog.setEscapeButton(later);
     if (controller_.isDirty()) {
-        dialog.setText(dialog.text().replace("saved project", "current Workbench"));
+        dialog.setText(dialog.text().replace("saved project", "current Csrio"));
         dialog.setInformativeText(dialog.informativeText() +
-            QStringLiteral("\nCurrent values include your pending Workbench edits."));
+            QStringLiteral("\nCurrent values include your pending Csrio edits."));
         if (restoreDiskConflicts) restoreDiskConflicts->setText("Use Current for Conflicts");
     }
     QStringList preview;
@@ -9083,10 +7893,13 @@ void MainWindow::promptRecoveryDraft()
         restoreDraft) {
         if (!controller_.restoreRecoveryDraft(
                 regmap::MergePreference::
-                    workbench, info->revision)) {
+                    workbench, info->revision, info->mergeBaseAvailable
+                        ? ProjectController::RecoveryMode::merge
+                        : ProjectController::RecoveryMode::replaceEntireDraft)) {
             QMessageBox::warning(
                 this, QStringLiteral("Restore Recovery Draft"),
-                QStringLiteral("The recovery draft could not be restored. If the preview changed, open Recovery Draft again to review the latest values."));
+                QStringLiteral("The preview changed or the merge is invalid. The draft was kept. "
+                               "Review disk changes and reopen Recovery Draft."));
         }
         return;
     }
@@ -9111,7 +7924,7 @@ void MainWindow::promptRecoveryDraft()
     }
     controller_.deferRecoveryDraft();
     statusBar()->showMessage(
-        QStringLiteral("Recovery draft kept · Right-click the project to reopen Recovery Draft"), 5000);
+        QStringLiteral("Recovery draft kept · Open Recovery Draft from the top menu"), 5000);
 }
 bool MainWindow::openStartupProjectPath(
     const QString& path,
@@ -9128,9 +7941,10 @@ bool MainWindow::openStartupProjectPath(
     const std::string objectId =
         selectedObjectId.toUtf8()
             .toStdString();
-    if (navigateToObject(
-            objectId,
-            true)) {
+    if (navigateToObject(objectId, true)) {
+        const auto& object = controller_.currentInspection().value(selectedObjectId);
+        const auto kind = object.kind == "address-space" ? tr("page") : object.kind;
+        statusBar()->showMessage(tr("Located %1 · %2").arg(kind, object.path), 5000);
         return true;
     }
     QMessageBox::warning(
@@ -9159,8 +7973,10 @@ bool MainWindow::openProjectForSuite(const QString& path,
             *failureReason = reason;
         return false;
     };
+    const bool sameProjectRename = handbook_->renamingProject() &&
+        currentWorkspaceForSuite(path) != nullptr;
     if (QApplication::activeModalWidget() != nullptr ||
-        (handbookActive() && handbook_->hasActiveEditor()) || !commitActiveEditor()) {
+        (handbook_->hasActiveEditor() && !sameProjectRename) || !commitActiveEditor()) {
         return fail(QStringLiteral("Finish the current dialog or edit before opening a Suite resource"));
     }
     if (!keepCurrentProjectIfSame(path)) {
@@ -9260,7 +8076,7 @@ QJsonObject MainWindow::guiSession(const QJsonObject& parameters)
         if (activeEditor())
             return state(QStringLiteral("active_editor"), QStringLiteral("Finish the active editor before changing the session."));
         if (controller_.isDirty())
-            return state(QStringLiteral("dirty"), QStringLiteral("Save or resolve local Workbench edits before changing the session."));
+            return state(QStringLiteral("dirty"), QStringLiteral("Save or resolve local Csrio edits before changing the session."));
         if (adopt) {
             QString reason;
             const QString before = controller_.adoptedRevision();
@@ -9646,7 +8462,6 @@ bool MainWindow::refreshIncrementalEdit()
     setProperty("incrementalTableRefreshCount",
                 QVariant::fromValue<qulonglong>(incrementalTableRefreshCount_));
     updateSelectedFieldSummary();
-    updateContextBar();
     requestDerivedRefresh(false, true);
     updateRowSelectionPresentation();
     updateEditActions();
@@ -9668,7 +8483,7 @@ void MainWindow::refreshProject()
     updateNavigationActions();
     rebuildInlineDiagnosticIndex();
     const auto& manifestPath = controller_.manifestPath();
-    if (manifestPath == displayedManifestPath_ &&
+    if (toolsOpen() && manifestPath == displayedManifestPath_ &&
         !incrementalRefreshAmbiguous_ && refreshIncrementalEdit()) {
         pendingIncrementalObjectId_.clear();
         pendingIncrementalProperty_.clear();
@@ -9704,7 +8519,9 @@ void MainWindow::refreshProject()
         searchRefreshPending_ = false;
         globalSearchEdit_->clear();
         searchResultLabel_->clear();
-        hierarchyInitialized_ = false;
+        rangeRequested_ = false;
+        registerRange_->hide();
+        fieldPanel_->hide();
         navigationWorkspaceId_.clear();
         activeNavigationObjectId_.clear();
     }
@@ -9717,75 +8534,15 @@ void MainWindow::refreshProject()
         loadNavigationState();
     }
     cleanupNavigationState();
-    if (!hierarchyInitialized_ &&
-        activeNavigationObjectId_.empty() &&
-        selectedAddressId_.empty() &&
-        selectedBlockId_.empty() &&
-        selectedRegisterId_.empty() &&
-        !recentObjectIds_.empty() &&
-        navigationWorkspace != nullptr) {
-        const std::string& recentId =
-            recentObjectIds_.front();
-        bool restored = false;
-        for (const auto& page :
-             navigationWorkspace
-                 ->addressSpaces) {
-            if (page.id == recentId) {
-                selectedAddressId_ =
-                    page.id;
-                activeNavigationObjectId_ =
-                    page.id;
-                lastCommandView_ =
-                    hierarchyView_;
-                restored = true;
-                break;
-            }
-            for (const auto& block :
-                 page.blocks) {
-                if (block.id ==
-                    recentId) {
-                    selectedAddressId_ =
-                        page.id;
-                    selectedBlockId_ =
-                        block.id;
-                    activeNavigationObjectId_ =
-                        block.id;
-                    lastCommandView_ =
-                        hierarchyView_;
-                    restored = true;
-                    break;
-                }
-                const auto recentRegister =
-                    std::ranges::find(
-                        block.registers,
-                        recentId,
-                        &regmap::Register::id);
-                if (recentRegister !=
-                    block.registers.end()) {
-                    selectedAddressId_ =
-                        page.id;
-                    selectedBlockId_ =
-                        block.id;
-                    selectedRegisterId_ =
-                        recentRegister->id;
-                    activeNavigationObjectId_ =
-                        recentRegister->id;
-                    lastCommandView_ =
-                        registerView_;
-                    restored = true;
-                    break;
-                }
-            }
-            if (restored) {
-                break;
-            }
-        }
+    if (rangeRequested_) {
+        updateTagFilter();
+        populateRegisters();
+    } else if (!openFieldsRegisterId_.empty()) {
+        populateFields(findRegister(openFieldsRegisterId_));
+    } else {
+        fieldPanel_->hide();
+        registerRange_->hide();
     }
-    populateHierarchy();
-    updateHierarchyAddAction();
-    updateContextBar();
-    updateTagFilter();
-    populateRegisters();
     updateFavoritePresentation();
     requestDerivedRefresh(false, true);
     if (searchRefreshPending_) {
@@ -9813,7 +8570,7 @@ void MainWindow::updateDocumentTitle()
         const QString manifestPath =
             fromPath(controller_.manifestPath());
         const QString name = fromUtf8(workspace->name);
-        workspaceHeader_->setDocument(controller_.isUntitled() || handbookActive() ? name : QFileInfo(manifestPath).fileName(),
+        workspaceHeader_->setDocument(name,
                                       manifestPath, controller_.isDirty());
         setWindowFilePath(manifestPath);
         setWindowTitle(controller_.isUntitled() ? name + QStringLiteral("[*] — Csrio")
@@ -9825,344 +8582,6 @@ void MainWindow::updateDocumentTitle()
         setWindowFilePath(QString{});
         setWindowModified(false);
         setWindowTitle(QStringLiteral("Csrio"));
-    }
-}
-
-void MainWindow::updateContextBar()
-{
-    std::string pageId = selectedAddressId_;
-    std::string blockId = selectedBlockId_;
-    if (const auto* workspace = controller_.workspace()) {
-        bool foundContext = false;
-        for (const auto& candidatePage : workspace->addressSpaces) {
-            for (const auto& candidateBlock : candidatePage.blocks) {
-                const bool selectedBlock = !blockId.empty() && candidateBlock.id == blockId;
-                const bool selectedRegister =
-                    !selectedRegisterId_.empty() &&
-                    std::ranges::any_of(candidateBlock.registers, [&](const regmap::Register& reg) {
-                        return reg.id == selectedRegisterId_;
-                    });
-                if (selectedBlock || selectedRegister) {
-                    pageId = candidatePage.id;
-                    blockId = candidateBlock.id;
-                    foundContext = true;
-                    break;
-                }
-            }
-            if (foundContext) {
-                break;
-            }
-        }
-    }
-    const auto* page = findAddressSpace(pageId);
-    const auto* block = findBlock(blockId);
-    const bool explicitBlockScope =
-        !selectedBlockId_.empty() &&
-        activeNavigationObjectId_ ==
-            selectedBlockId_ &&
-        findBlock(selectedBlockId_) != nullptr;
-    const QSignalBlocker pageBaseBlocker(pageBaseEdit_);
-    const QSignalBlocker pageWidthBlocker(pageWidthEdit_);
-    const QSignalBlocker pageDescriptionBlocker(pageDescriptionEdit_);
-    const QSignalBlocker blockBaseBlocker(blockBaseEdit_);
-    const QSignalBlocker blockSizeBlocker(blockSizeEdit_);
-    const QSignalBlocker blockDescriptionBlocker(blockDescriptionEdit_);
-
-    const QString pageObjectId = page == nullptr ? QString{} : fromUtf8(page->id);
-    for (QLineEdit* edit : {pageBaseEdit_, pageWidthEdit_, pageDescriptionEdit_}) {
-        edit->setProperty("objectId", pageObjectId);
-        edit->setEnabled(page != nullptr);
-        edit->setReadOnly(!explicitBlockScope);
-        edit->setProperty(
-            "aggregateReadOnly",
-            page != nullptr && !explicitBlockScope);
-    }
-    const QString pageContext =
-        page == nullptr
-        ? QStringLiteral("Page: select in tree")
-        : QStringLiteral("Page: %1%2")
-              .arg(
-                  fromUtf8(page->name),
-                  explicitBlockScope
-                      ? QString{}
-                      : QStringLiteral(
-                            " · read-only aggregate"));
-    const bool constrainedContext =
-        compactLayout_ ||
-        (fieldPanel_ != nullptr &&
-         WorkbenchControls::panelRequestedVisible(fieldPanel_));
-    pageContextLabel_->setText(
-        constrainedContext && page != nullptr
-            ? QStringLiteral("Page: %1")
-                  .arg(fromUtf8(page->name))
-            : pageContext);
-    pageContextLabel_->setToolTip(
-        pageContext);
-    pageBaseEdit_->setText(page == nullptr ? QString{} : hex(page->baseAddress));
-    pageWidthEdit_->setText(page == nullptr ? QString{} : QString::number(page->addressWidth));
-    pageDescriptionEdit_->setText(page == nullptr ? QString{} : fromUtf8(page->description));
-
-    const QString blockObjectId = block == nullptr ? QString{} : fromUtf8(block->id);
-    for (QLineEdit* edit : {blockBaseEdit_, blockSizeEdit_, blockDescriptionEdit_}) {
-        edit->setProperty("objectId", blockObjectId);
-        edit->setEnabled(block != nullptr);
-        edit->setReadOnly(!explicitBlockScope);
-        edit->setProperty(
-            "aggregateReadOnly",
-            block != nullptr && !explicitBlockScope);
-    }
-    const QString blockContext =
-        block == nullptr
-        ? QStringLiteral("Block: select in tree")
-        : QStringLiteral("Block: %1%2")
-              .arg(
-                  fromUtf8(block->name),
-                  explicitBlockScope
-                      ? QString{}
-                      : QStringLiteral(
-                            " · open Block to edit"));
-    blockContextLabel_->setText(
-        constrainedContext && block != nullptr
-            ? QStringLiteral("Block: %1")
-                  .arg(fromUtf8(block->name))
-            : blockContext);
-    blockContextLabel_->setToolTip(
-        blockContext);
-    blockBaseEdit_->setText(block == nullptr ? QString{} : hex(block->baseAddress));
-    blockSizeEdit_->setText(block == nullptr || !block->size ? QString{} : hex(*block->size));
-    blockDescriptionEdit_->setText(block == nullptr ? QString{} : fromUtf8(block->description));
-}
-
-void MainWindow::populateHierarchy()
-{
-    const PhaseTimer phaseTimer(this, "phasepopulateHierarchyMs");
-    QScopedValueRollback guard(refreshing_, true);
-    const bool restoreExpansion =
-        hierarchyInitialized_;
-    std::set<std::string> expandedObjects;
-    QString previousCurrentObject;
-    const int previousVerticalScroll =
-        restoreExpansion
-            ? hierarchyView_->verticalScrollBar()->value() : 0;
-    if (restoreExpansion) {
-        previousCurrentObject =
-            hierarchyView_->currentIndex()
-                .data(objectIdRole)
-                .toString();
-        const auto captureExpansion =
-            [&](const auto& self,
-                const QModelIndex& parent) -> void {
-                for (int row = 0;
-                     row < hierarchyModel_->rowCount(parent);
-                     ++row) {
-                    const QModelIndex index =
-                        hierarchyModel_->index(row, 0, parent);
-                    if (hierarchyView_->isExpanded(index)) {
-                        expandedObjects.insert(
-                            index.data(objectIdRole)
-                                .toString()
-                                .toUtf8()
-                                .toStdString());
-                    }
-                    self(self, index);
-                }
-            };
-        captureExpansion(captureExpansion, {});
-    }
-    hierarchyModel_->clear();
-    hierarchyModel_->setHorizontalHeaderLabels({QStringLiteral("Workspace / Pages / Blocks")});
-    const regmap::Workspace* workspace = controller_.workspace();
-    if (workspace == nullptr) {
-        hierarchyInitialized_ = false;
-        return;
-    }
-
-    const auto node = [](const std::string& name, const regmap::ObjectId& id, WorkspaceGlyph glyph) {
-        auto* entry = editableItem(fromUtf8(name), id, "name", objectIdRole, propertyRole);
-        entry->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-        entry->setIcon(workspaceIcon(glyph));
-        entry->setToolTip(entry->text());
-        return entry;
-    };
-    auto* workspaceItem = node(workspace->name, workspace->id, WorkspaceGlyph::folder);
-    Qt::ItemFlags workspaceFlags = workspaceItem->flags();
-    workspaceFlags.setFlag(Qt::ItemIsDragEnabled, false);
-    workspaceFlags.setFlag(Qt::ItemIsDropEnabled, true);
-    workspaceItem->setFlags(workspaceFlags);
-    hierarchyModel_->appendRow(workspaceItem);
-    QModelIndex selected = workspaceItem->index();
-    QModelIndex firstPageIndex;
-    QModelIndex firstBlockIndex;
-    for (const auto& addressSpace : workspace->addressSpaces) {
-        auto* addressItem = node(addressSpace.name, addressSpace.id, WorkspaceGlyph::page);
-        addressItem->setData(fromUtf8(addressSpace.id), addressIdRole);
-        Qt::ItemFlags addressFlags = addressItem->flags();
-        addressFlags.setFlag(Qt::ItemIsDragEnabled, true);
-        addressFlags.setFlag(Qt::ItemIsDropEnabled, true);
-        addressItem->setFlags(addressFlags);
-        workspaceItem->appendRow(addressItem);
-        if (!firstPageIndex.isValid()) {
-            firstPageIndex =
-                addressItem->index();
-        }
-        if (addressSpace.id == selectedAddressId_ && selectedBlockId_.empty()) {
-            selected = addressItem->index();
-        }
-        for (const auto& block : addressSpace.blocks) {
-            auto* blockItem = node(block.name, block.id, WorkspaceGlyph::block);
-            blockItem->setData(fromUtf8(addressSpace.id), addressIdRole);
-            blockItem->setData(fromUtf8(block.id), blockIdRole);
-            Qt::ItemFlags blockFlags = blockItem->flags();
-            blockFlags.setFlag(Qt::ItemIsDragEnabled, true);
-            blockFlags.setFlag(Qt::ItemIsDropEnabled, true);
-            blockItem->setFlags(blockFlags);
-            addressItem->appendRow(blockItem);
-            if (!firstBlockIndex.isValid()) {
-                firstBlockIndex =
-                    blockItem->index();
-            }
-            if (addressSpace.id == selectedAddressId_ && block.id == selectedBlockId_) {
-                selected = blockItem->index();
-            }
-        }
-    }
-    if (!restoreExpansion &&
-        selectedAddressId_.empty() &&
-        selectedBlockId_.empty()) {
-        if (firstBlockIndex.isValid()) {
-            selected = firstBlockIndex;
-        } else if (firstPageIndex.isValid()) {
-            selected = firstPageIndex;
-        }
-    }
-    if (!restoreExpansion) {
-        hierarchyView_->expandAll();
-    } else {
-        const auto restoreObjectExpansion =
-            [&](const auto& self,
-                const QModelIndex& parent) -> void {
-                for (int row = 0;
-                     row < hierarchyModel_->rowCount(parent);
-                     ++row) {
-                    const QModelIndex index =
-                        hierarchyModel_->index(row, 0, parent);
-                    const std::string id =
-                        index.data(objectIdRole)
-                            .toString()
-                            .toUtf8()
-                            .toStdString();
-                    hierarchyView_->setExpanded(
-                        index, expandedObjects.contains(id));
-                    self(self, index);
-                }
-            };
-        restoreObjectExpansion(restoreObjectExpansion, {});
-    }
-    if (selected.isValid()) {
-        const std::string newAddressId =
-            selected.data(addressIdRole).toString().toUtf8().toStdString();
-        const std::string newBlockId = selected.data(blockIdRole).toString().toUtf8().toStdString();
-        if (newAddressId != selectedAddressId_ || newBlockId != selectedBlockId_) {
-            selectedRegisterId_.clear();
-            selectedFieldId_.clear();
-            openFieldsRegisterId_.clear();
-        }
-        selectedAddressId_ = newAddressId;
-        selectedBlockId_ = newBlockId;
-        hierarchyView_->setCurrentIndex(selected);
-        const QString selectedObject =
-            selected.data(objectIdRole).toString();
-        if (activeNavigationObjectId_.empty() &&
-            !selectedObject.isEmpty()) {
-            const std::string selectedId =
-                selectedObject.toUtf8()
-                    .toStdString();
-            if (isNavigationObject(
-                    selectedId)) {
-                activeNavigationObjectId_ =
-                    selectedId;
-                addSelectedObjectToRecent();
-            }
-        }
-        if (restoreExpansion &&
-            selectedObject != previousCurrentObject) {
-            for (QModelIndex parent = selected.parent();
-                 parent.isValid();
-                 parent = parent.parent()) {
-                hierarchyView_->setExpanded(parent, true);
-            }
-            hierarchyView_->scrollTo(selected);
-        } else if (restoreExpansion) {
-            hierarchyView_->verticalScrollBar()->setValue(
-                previousVerticalScroll);
-        }
-    }
-    hierarchyInitialized_ = true;
-}
-
-void MainWindow::updateHierarchyAddAction()
-{
-    const auto setPresentation =
-        [this](const QString& wideText,
-               const QString& accessibleName,
-               const QString& toolTip,
-               const bool enabled) {
-            hierarchyAddButton_->setText(wideText);
-            hierarchyAddButton_
-                ->setAccessibleName(
-                    accessibleName);
-            hierarchyAddButton_->setToolTip(
-                toolTip);
-            hierarchyAddButton_->setEnabled(
-                enabled);
-            static_cast<HierarchyTreeView*>(hierarchyView_)->syncRowAction();
-        };
-    const auto* workspace =
-        controller_.workspace();
-    if (workspace == nullptr) {
-        setPresentation(
-            QStringLiteral("+ Page"),
-            QStringLiteral("Add Page"),
-            QStringLiteral(
-                "Open or create a project before adding a Page"),
-            false);
-        return;
-    }
-    if (workspace->addressSpaces
-            .empty()) {
-        setPresentation(
-            QStringLiteral(
-                "+ First Register"),
-            QStringLiteral(
-                "Create First Register"),
-            QStringLiteral(
-                "Create the first Register. Workbench will create a default Page and Block when needed. Shortcut: Insert."),
-            true);
-        return;
-    }
-
-    const QModelIndex current = hierarchyView_->currentIndex();
-    if (current.isValid() && !current.data(blockIdRole).toString().isEmpty()) {
-        setPresentation(
-            QStringLiteral("+ Register"),
-            QStringLiteral("Add Register"),
-            QStringLiteral(
-                "Add a Register to the selected Block. Shortcut: Insert."),
-            true);
-    } else if (current.isValid() && !current.data(addressIdRole).toString().isEmpty()) {
-        setPresentation(
-            QStringLiteral("+ Block"),
-            QStringLiteral("Add Register Block"),
-            QStringLiteral(
-                "Add a Register Block to the selected Page. Shortcut: Insert."),
-            true);
-    } else {
-        setPresentation(
-            QStringLiteral("+ Page"),
-            QStringLiteral("Add Page"),
-            QStringLiteral(
-                "Add a Page to this Workspace. Shortcut: Insert."),
-            true);
     }
 }
 
@@ -10184,8 +8603,7 @@ void MainWindow::populateRegisters()
          QStringLiteral("Width / Bits"), QStringLiteral("Value Type"), QStringLiteral("Details"),
          QStringLiteral("Value Range"), QStringLiteral("Initial Value"),
          QStringLiteral("Reset Value"),
-         QStringLiteral("Access"), QStringLiteral("Tags"), QStringLiteral("Description"),
-         QStringLiteral("Location")});
+         QStringLiteral("Access"), QStringLiteral("Tags"), QStringLiteral("Description")});
     registerModel_->horizontalHeaderItem(
         registerRangeColumn)
         ->setToolTip(
@@ -10226,14 +8644,8 @@ void MainWindow::populateRegisters()
         ->setToolTip(
             QStringLiteral(
                 "Open this Register's Field or Enum details when available"));
-    registerModel_->horizontalHeaderItem(
-        registerLocationColumn)
-        ->setToolTip(
-            QStringLiteral(
-                "Read-only parent Page / Register Block. Shown in aggregate Page and Workspace views. Double-click or press Enter or Space to open that Block."));
-
     const regmap::Workspace* workspace = controller_.workspace();
-    if (workspace == nullptr) {
+    if (!workspace || !findBlock(selectedBlockId_)) {
         static_cast<RegisterTableView*>(
             registerView_)
             ->setRowReorderEnabled(false);
@@ -10242,30 +8654,21 @@ void MainWindow::populateRegisters()
                 registerHeaderState_)) {
             registerColumnsInitialized_ = true;
         }
-        openFieldsRegisterId_.clear();
+        closeTools(false);
         populateFields(nullptr);
         setCurrentSource({});
         return;
     }
 
-    const bool explicitBlockScope =
-        !selectedBlockId_.empty() &&
-        findBlock(selectedBlockId_) !=
-            nullptr;
-    static_cast<RegisterTableView*>(
-        registerView_)
-        ->setRowReorderEnabled(
-            explicitBlockScope &&
-            selectedTagFilter_
-                .empty());
+    static_cast<RegisterTableView*>(registerView_)->setRowReorderEnabled(selectedTagFilter_.empty());
 
     int preferredRow = -1;
     for (const auto& addressSpace : workspace->addressSpaces) {
-        if (!selectedAddressId_.empty() && addressSpace.id != selectedAddressId_) {
+        if (addressSpace.id != selectedAddressId_) {
             continue;
         }
         for (const auto& block : addressSpace.blocks) {
-            if (!selectedBlockId_.empty() && block.id != selectedBlockId_) {
+            if (block.id != selectedBlockId_) {
                 continue;
             }
             for (const auto& reg : block.registers) {
@@ -10288,10 +8691,7 @@ void MainWindow::populateRegisters()
                     reg.addressFixed,
                     fixedAddressRole);
                 name->setToolTip(
-                    !explicitBlockScope
-                        ? QStringLiteral(
-                              "Select this Register's Block in Workspace before reordering.")
-                        : !selectedTagFilter_.empty()
+                    !selectedTagFilter_.empty()
                         ? QStringLiteral(
                               "Clear the Tag Filter before reordering Registers so hidden rows keep their positions.")
                         : reg.addressFixed
@@ -10473,37 +8873,6 @@ void MainWindow::populateRegisters()
                 reset->setToolTip(
                     QStringLiteral(
                         "Double-click and enter decimal or 0x-prefixed hexadecimal fitting Width; clear to unset. Enum/Bool Field slices must match existing values."));
-                auto* location =
-                    item(
-                        QStringLiteral("%1 / %2")
-                            .arg(
-                                fromUtf8(addressSpace.name),
-                                fromUtf8(block.name)));
-                location->setTextAlignment(
-                    Qt::AlignLeft |
-                    Qt::AlignVCenter);
-                location->setData(
-                    fromUtf8(reg.id),
-                    objectIdRole);
-                location->setData(
-                    fromUtf8(addressSpace.id),
-                    addressIdRole);
-                location->setData(
-                    fromUtf8(block.id),
-                    blockIdRole);
-                location->setForeground(
-                    QApplication::palette()
-                        .brush(
-                            QPalette::Link));
-                location->setFont(
-                    fontWithWeight(
-                        QFont::Medium));
-                location->setToolTip(
-                    QStringLiteral(
-                        "Read-only location: Page %1 / Register Block %2. Double-click or press Enter or Space to open this Block while keeping the Register selected.")
-                        .arg(
-                            fromUtf8(addressSpace.name),
-                            fromUtf8(block.name)));
                 row << name
                     << offset
                     << absoluteAddress
@@ -10516,8 +8885,7 @@ void MainWindow::populateRegisters()
                     << access
                     << tags
                     << editableItem(fromUtf8(reg.description), reg.id, "description", objectIdRole,
-                                    propertyRole)
-                    << location;
+                                    propertyRole);
                 for (const int column :
                      {registerOffsetColumn,
                       registerAddressColumn,
@@ -10558,56 +8926,23 @@ void MainWindow::populateRegisters()
         }
     }
 
-    const bool canAddToSelectedBlock =
-        explicitBlockScope;
-    const bool canBootstrapFirstRegister =
-        workspace->addressSpaces.empty();
-    const bool showRegisterAddRow =
-        canAddToSelectedBlock ||
-        canBootstrapFirstRegister;
-    QString registerTableDescription =
-        canAddToSelectedBlock
-            ? QStringLiteral(
-                  "Single-click selects cells. Double-click edits editable values. Press Insert anywhere in this table, or activate the final plus row, to add a Register to the selected Block.")
-            : canBootstrapFirstRegister
-            ? QStringLiteral(
-                  "This project is empty. Press Insert or activate the plus row to create a default Page, Block, and first Register.")
-            : QStringLiteral(
-                  "This table is an aggregate Page or Workspace view. Select a Register Block in the Workspace pane before adding a Register.");
-    if (canAddToSelectedBlock &&
-        !selectedTagFilter_.empty()) {
+    QString registerTableDescription = tr(
+        "Double-click a cell to edit it. Press Insert or use the final plus row to add a register to this block.");
+    if (!selectedTagFilter_.empty()) {
         registerTableDescription +=
             QStringLiteral(
                 " Register reordering is disabled while the Tag Filter hides rows; clear the filter to reorder.");
     }
     registerView_->setAccessibleDescription(
         registerTableDescription);
-    if (showRegisterAddRow) {
-        QList<QStandardItem*> addRow;
-        for (int column = 0;
-             column <=
-             registerLocationColumn;
-             ++column) {
-            addRow << addRowItem(
-                column ==
-                        registerNameColumn
-                    ? QStringLiteral("+")
-                    : QString{},
-                addRowRole);
-        }
-        addRow[registerNameColumn]
-            ->setToolTip(
-                canBootstrapFirstRegister
-                    ? QStringLiteral(
-                          "Create a default Page, Block, and first Register. Click, activate this cell with Enter or Space, or press Insert anywhere in the Register table.")
-                    : QStringLiteral(
-                          "Add a Register at the next available address in the selected Block. Click, activate this cell with Enter or Space, or press Insert anywhere in the Register table."));
-        registerModel_->appendRow(
-            addRow);
+    const int dataRowCount = registerModel_->rowCount();
+    QList<QStandardItem*> addRow;
+    for (int column = 0; column < registerModel_->columnCount(); ++column) {
+        addRow << addRowItem(column == registerNameColumn ? QStringLiteral("+") : QString{}, addRowRole);
     }
-    const int dataRowCount =
-        registerModel_->rowCount() -
-        (showRegisterAddRow ? 1 : 0);
+    addRow[registerNameColumn]->setToolTip(tr(
+        "Add a register at the next available address. Click, press Enter or Space, or use Insert in this table."));
+    registerModel_->appendRow(addRow);
     const bool restoredHeader =
         !registerHeaderState_.isEmpty() &&
         registerView_->horizontalHeader()->restoreState(
@@ -10661,7 +8996,6 @@ void MainWindow::populateRegisters()
         restoreTableSelection(
             registerView_, previousSelection, objectIdRole, propertyRole);
     }
-    updateContextBar();
     updateRowSelectionPresentation();
 }
 
@@ -11713,7 +10047,7 @@ void MainWindow::refreshDiagnostics()
             : QStringLiteral("warning"));
     problemsSummaryLabel_->setAccessibleDescription(
         QStringLiteral(
-            "Summary of validation results for the current Workbench model."));
+            "Summary of validation results for the current Csrio model."));
     problemsSummaryLabel_->style()->unpolish(
         problemsSummaryLabel_);
     problemsSummaryLabel_->style()->polish(
@@ -11813,7 +10147,7 @@ void MainWindow::refreshGenerated()
             status = QStringLiteral("Failed");
             outputFailed = true;
             ++retryCount;
-        } else if (artifact.binaryContent.empty() && controller_.generationPending()) {
+        } else if (controller_.generationPending()) {
             status = modelDirty ? QStringLiteral("Out of date") : QStringLiteral("Generating");
         } else if (!information.exists()) {
             status = QStringLiteral("Missing");
@@ -11821,8 +10155,11 @@ void MainWindow::refreshGenerated()
         } else if (modelDirty || artifact.binaryContent.empty()) {
             status = QStringLiteral("Out of date");
             if (!modelDirty) ++retryCount;
-        } else if (!controller_.generatedArtifactIsCurrent(index)) {
-            status = QStringLiteral("Externally changed");
+        } else if (const auto state = controller_.generatedArtifactState(index);
+                   state != ProjectController::ArtifactState::current) {
+            const bool previous = state == ProjectController::ArtifactState::previousVersion;
+            status = previous ? QStringLiteral("Out of date") : QStringLiteral("Externally changed");
+            if (!previous) outputFailed = true;
             ++retryCount;
         }
         auto* statusItem = item(status);
@@ -11837,7 +10174,7 @@ void MainWindow::refreshGenerated()
         } else if (status == QStringLiteral("Externally changed")) {
             statusItem->setToolTip(
                 QStringLiteral(
-                    "This output differs from the saved Workbench model "
+                    "This output differs from the saved Csrio model "
                     "or is writable; use Retry outputs to restore it."));
         }
         if (status == QStringLiteral("Out of date") ||
@@ -11890,7 +10227,7 @@ void MainWindow::refreshGenerated()
     tabs_->setTabText(1, QStringLiteral("Generated (%1)").arg(artifacts.size()));
     retryOutputsButton_->setVisible(
         retryCount > 0 && !modelDirty);
-    if (retryCount > 0 && !modelDirty && (!handbookActive() || outputFailed)) {
+    if (retryCount > 0 && !modelDirty && outputFailed) {
         tabs_->setCurrentIndex(1);
         resultsPanelRequested_ = true;
     }
@@ -12030,7 +10367,7 @@ void MainWindow::refreshDiff()
             presentedExternalGeneration_;
     updateExternalDecisionBar();
     if (controller_.hasExternalProjectChange() &&
-        (!handbookActive() || controller_.isDirty() || hasActiveGuiEditor() ||
+        (controller_.isDirty() || hasActiveGuiEditor() ||
          controller_.recoveryDraftAvailable() || !blockedAutoRevision_.isEmpty())) {
         resultsPanelRequested_ = true;
     }
@@ -12123,6 +10460,7 @@ void MainWindow::updateExternalDecisionBar()
     acceptAllExternalButton_->setEnabled(
         hasChanges && !invalid);
     rejectAllExternalButton_->setEnabled(hasChanges && !invalid);
+    resolveExternalSaveButton_->setVisible(!hasChanges && !invalid);
 }
 
 void MainWindow::previewExternalSelection(const bool all)
@@ -12219,9 +10557,9 @@ void MainWindow::acceptExternalSelection(const bool all)
                            this);
         dialog.setInformativeText(
             QStringLiteral(
-                "Dependencies are included and validation passed. Workbench changes in one undoable step; the project file is not written until an explicit Save choice."));
+                "Dependencies are included and validation passed. Csrio changes in one undoable step; the project file is not written until an explicit Save choice."));
         QPushButton* accept = dialog.addButton(
-            QStringLiteral("Accept into Workbench"), QMessageBox::AcceptRole);
+            QStringLiteral("Accept into Csrio"), QMessageBox::AcceptRole);
         accept->setObjectName(
             QStringLiteral("confirmExternalAcceptButton"));
         dialog.setDefaultButton(QMessageBox::Cancel);
@@ -12229,7 +10567,7 @@ void MainWindow::acceptExternalSelection(const bool all)
         if (dialog.clickedButton() != accept) {
             externalDecisionStatusLabel_->setText(
                 QStringLiteral(
-                    "External Accept canceled; Workbench and disk are unchanged"));
+                    "External Accept canceled; Csrio and disk are unchanged"));
             return;
         }
     }
@@ -12242,6 +10580,7 @@ void MainWindow::acceptExternalSelection(const bool all)
             QStringLiteral("Accept blocked: %1").arg(failure));
         return;
     }
+    if (controller_.externalChanges().empty()) lastSaveConflictRevision_.clear();
     updateExternalDecisionBar();
 }
 
@@ -12266,6 +10605,7 @@ void MainWindow::rejectExternalSelection(const bool all)
             QStringLiteral("Reject blocked: %1").arg(failure));
         return;
     }
+    if (controller_.externalChanges().empty()) lastSaveConflictRevision_.clear();
     updateExternalDecisionBar();
 }
 
@@ -12396,7 +10736,7 @@ void MainWindow::activateGeneratedIndex(
             "Out of date")) {
         statusBar()->showMessage(
             QStringLiteral(
-                "Opened last saved %1; unsaved Workbench changes are not included")
+                "Opened last saved %1; unsaved Csrio changes are not included")
                 .arg(target),
             7000);
     } else if (
@@ -12414,7 +10754,7 @@ void MainWindow::activateGeneratedIndex(
             "Externally changed")) {
         statusBar()->showMessage(
             QStringLiteral(
-                "Opened externally changed %1; use Retry outputs to restore the Workbench version")
+                "Opened externally changed %1; use Retry outputs to restore the Csrio version")
                 .arg(target),
             7000);
     } else {
@@ -12465,12 +10805,12 @@ void MainWindow::activateDiffIndex(
             statusBar()->showMessage(
                 origin == QStringLiteral("external")
                     ? QStringLiteral(
-                          "Incoming disk / CLI %1 %2 is not loaded because the current Workbench model is protected")
+                          "Incoming disk / CLI %1 %2 is not loaded because the current Csrio model is protected")
                           .arg(
                               fromUtf8(regmap::toString(change.objectKind)),
                               fromUtf8(change.name))
                     : QStringLiteral(
-                          "Removed %1 %2 is not present in the current Workbench model · Undo (Ctrl+Z) can restore the deletion")
+                          "Removed %1 %2 is not present in the current Csrio model · Undo (Ctrl+Z) can restore the deletion")
                           .arg(
                               fromUtf8(regmap::toString(change.objectKind)),
                               fromUtf8(change.name)),
@@ -12491,7 +10831,7 @@ void MainWindow::activateDiffIndex(
                     Qt::OtherFocusReason);
                 statusBar()->showMessage(
                     QStringLiteral(
-                        "Could not locate changed %1 %2 in the current Workbench model")
+                        "Could not locate changed %1 %2 in the current Csrio model")
                         .arg(
                             fromUtf8(
                                 regmap::toString(
@@ -12517,7 +10857,7 @@ void MainWindow::activateDiffIndex(
             Qt::OtherFocusReason);
         statusBar()->showMessage(
             QStringLiteral(
-                "Could not locate the conflict object in the current Workbench model"),
+                "Could not locate the conflict object in the current Csrio model"),
             7000);
     }
 }
@@ -13017,14 +11357,14 @@ void MainWindow::updateOutputStatus(const QString& message)
         controller_.
                 hasExternalProjectChange()
             ? QStringLiteral(
-                  "The project file changed outside Workbench. "
+                  "The project file changed outside Csrio. "
                   "Save will ask whether to reload the disk "
                   "version or explicitly overwrite it.")
             : generatedOutputsNeedingRetry_ > 0 &&
                 !controller_.isDirty() && !outputFailure
             ? QStringLiteral(
                   "One or more read-only outputs differ from the "
-                  "saved Workbench model. Open Generated and use "
+                  "saved Csrio model. Open Generated and use "
                   "Retry outputs.")
             : lastSyncMessage_);
 }
@@ -13038,9 +11378,9 @@ void MainWindow::updateRecoveryPresentation(
     if (controller_.recoveryDraftDeferred()) {
         recoveryStateLabel_->setText(controller_.isDirty()
             ? QStringLiteral("Earlier draft kept · new edits not backed up")
-            : QStringLiteral("Earlier draft available · Right-click the project to review it"));
+            : QStringLiteral("Earlier draft available · Open Recovery Draft from the top menu"));
         recoveryStateLabel_->setToolTip(QStringLiteral(
-            "Right-click the project and open Recovery Draft to review or discard the earlier draft and resume automatic backups."));
+            "Use Recovery Draft in the top menu to review or discard the earlier draft and resume automatic backups."));
         recoveryStateLabel_->setVisible(true);
         return;
     }
@@ -13138,7 +11478,9 @@ void MainWindow::resolveExternalProjectSaveConflict()
     const auto revision = controller_.diskRevision();
     if (!revision.isEmpty() && revision == lastSaveConflictRevision_) {
         updateExternalDecisionBar();
-        statusBar()->showMessage(QStringLiteral("Workbench edits and disk changes are retained. Review the Disk / CLI changes below."));
+        statusBar()->showMessage(controller_.externalChanges().empty()
+            ? QStringLiteral("Both versions are retained. Choose Resolve save... in the Diff panel.")
+            : QStringLiteral("Csrio edits and disk changes are retained. Review the Disk / CLI changes below."));
         return;
     }
     lastSaveConflictRevision_ = revision;
@@ -13159,19 +11501,19 @@ void MainWindow::resolveExternalProjectSaveConflict()
             "Project Changed on Disk"));
     dialog.setText(
         QStringLiteral(
-            "%1 changed outside Workbench while it was open.")
+            "%1 changed outside Csrio while it was open.")
             .arg(projectName));
     QString impact =
         QStringLiteral(
             "Saving now would replace the external project changes. "
             "Reload keeps the disk version; Overwrite keeps the current "
-            "Workbench version. No file has been overwritten.");
+            "Csrio version. No file has been overwritten.");
     if (controller_.isDirty()) {
         impact.prepend(
             unsavedChangeSummary(
                 controller_.savedChanges().size()) +
             QStringLiteral(
-                " are still retained in Workbench. "));
+                " are still retained in Csrio. "));
     }
     dialog.setInformativeText(
         impact);
@@ -13186,11 +11528,12 @@ void MainWindow::resolveExternalProjectSaveConflict()
     auto* overwrite =
         dialog.addButton(
             QStringLiteral(
-                "Overwrite with Workbench"),
+                "Overwrite with Csrio"),
             QMessageBox::DestructiveRole);
     overwrite->setObjectName(
         QStringLiteral(
             "overwriteExternalProjectButton"));
+    overwrite->setEnabled(!revision.isEmpty());
     auto* cancel =
         dialog.addButton(
             QMessageBox::Cancel);
@@ -13207,19 +11550,18 @@ void MainWindow::resolveExternalProjectSaveConflict()
         reload) {
         controller_.reload();
         if (!controller_.isDirty()) {
-            controller_.discardRecoveryDraft();
+            controller_.discardCurrentEditBackup();
         }
         return;
     }
     if (dialog.clickedButton() ==
         overwrite) {
-        controller_.
-            saveOverExternalProjectChange();
+        controller_.saveOverExternalProjectChange(revision);
         return;
     }
     statusBar()->showMessage(
         QStringLiteral(
-            "Save cancelled; Workbench edits and the external project "
+            "Save cancelled; Csrio edits and the external project "
             "version were both retained"),
         7000);
 }
@@ -13239,13 +11581,6 @@ void MainWindow::applyRegisterColumnVisibility()
         registerRangeColumn, !detailed);
     registerView_->setColumnHidden(
         registerInitialColumn, false);
-    const bool explicitBlockScope =
-        !selectedBlockId_.empty() &&
-        findBlock(selectedBlockId_) !=
-            nullptr;
-    registerView_->setColumnHidden(
-        registerLocationColumn,
-        explicitBlockScope);
 }
 
 void MainWindow::applyFieldColumnVisibility()
@@ -13451,16 +11786,11 @@ void MainWindow::updateFocusedSource()
     regmap::SourceLocation source;
     if (const auto* workspace = controller_.workspace()) {
         const auto id = selectedSessionObjectId().toStdString();
-        if (lastCommandView_ == registerView_) {
-            if (const auto* reg = findRegister(id)) source = reg->source;
-        } else if (lastCommandView_ == fieldView_) {
-            if (const auto* field = regmap::findField(*workspace, id)) source = field->source;
-        } else if (lastCommandView_ == enumView_) {
-            if (const auto* value = regmap::findEnumValue(*workspace, id)) source = value->source;
-        } else if (lastCommandView_ == hierarchyView_) {
-            if (const auto* block = findBlock(id)) source = block->source;
-            else if (const auto* page = findAddressSpace(id)) source = page->source;
-        }
+        if (const auto* reg = findRegister(id)) source = reg->source;
+        else if (const auto* field = regmap::findField(*workspace, id)) source = field->source;
+        else if (const auto* value = regmap::findEnumValue(*workspace, id)) source = value->source;
+        else if (const auto* block = findBlock(id)) source = block->source;
+        else if (const auto* page = findAddressSpace(id)) source = page->source;
     }
     setCurrentSource(source);
 }
@@ -13562,50 +11892,8 @@ MainWindow::applyPropertyEdit(const std::string& objectId, const std::string& pr
             objectId) != nullptr) {
         rejectedEditContext =
             registerView_;
-    } else if (
-        regmap::findAddressSpace(
-            *workspace,
-            objectId) != nullptr) {
-        if (property == "base") {
-            rejectedEditContext =
-                pageBaseEdit_;
-        } else if (
-            property ==
-            "address_width") {
-            rejectedEditContext =
-                pageWidthEdit_;
-        } else if (
-            property ==
-            "description") {
-            rejectedEditContext =
-                pageDescriptionEdit_;
-        } else {
-            rejectedEditContext =
-                hierarchyView_;
-        }
-    } else if (
-        regmap::findRegisterBlock(
-            *workspace,
-            objectId) != nullptr) {
-        if (property == "base") {
-            rejectedEditContext =
-                blockBaseEdit_;
-        } else if (
-            property == "size") {
-            rejectedEditContext =
-                blockSizeEdit_;
-        } else if (
-            property ==
-            "description") {
-            rejectedEditContext =
-                blockDescriptionEdit_;
-        } else {
-            rejectedEditContext =
-                hierarchyView_;
-        }
     } else {
-        rejectedEditContext =
-            hierarchyView_;
+        rejectedEditContext = handbook_;
     }
     const auto markRejected =
         [this,
@@ -13631,10 +11919,6 @@ MainWindow::applyPropertyEdit(const std::string& objectId, const std::string& pr
             focusBelongsToWidgetOutsidePopup(
                 focused,
                 diffView_);
-        const bool hierarchyFocused =
-            focusBelongsToWidgetOutsidePopup(
-                focused,
-                hierarchyView_);
         const bool tableFocused =
             focusBelongsToWidgetOutsidePopup(
                 focused,
@@ -13662,9 +11946,7 @@ MainWindow::applyPropertyEdit(const std::string& objectId, const std::string& pr
             tableFocused &&
             rejectedTableEditorVisible;
         const bool auxiliaryFocused =
-            focusBelongsToWidgetOutsidePopup(
-                focused,
-                quickNavigationButton_) ||
+            focusBelongsToWidgetIncludingPopup(focused, handbook_) ||
             focusBelongsToWidgetIncludingPopup(
                 focused,
                 bitfieldView_) ||
@@ -13679,9 +11961,6 @@ MainWindow::applyPropertyEdit(const std::string& objectId, const std::string& pr
                 closeFieldsButton_) ||
             focusBelongsToWidgetIncludingPopup(
                 focused,
-                favoriteToggleButton_) ||
-            focusBelongsToWidgetIncludingPopup(
-                focused,
                 customizeBooleanValuesButton_) ||
             focusBelongsToWidgetIncludingPopup(
                 focused,
@@ -13693,7 +11972,6 @@ MainWindow::applyPropertyEdit(const std::string& objectId, const std::string& pr
                     activePopupWidget() ==
                 quickNavigationMenu_;
         if ((!resultFocused &&
-             !hierarchyFocused &&
              !tableEditorRejected &&
              !auxiliaryFocused) ||
             rejectedEditContext ==
@@ -13702,9 +11980,6 @@ MainWindow::applyPropertyEdit(const std::string& objectId, const std::string& pr
         }
         if (resultFocused) {
             resultInteractionBlocked_ =
-                true;
-        } else if (hierarchyFocused) {
-            hierarchyInteractionBlocked_ =
                 true;
         } else if (tableEditorRejected) {
             tableInteractionBlocked_ =
@@ -13723,17 +11998,11 @@ MainWindow::applyPropertyEdit(const std::string& objectId, const std::string& pr
             this,
             [this,
              resultFocused,
-             hierarchyFocused,
              tableEditorRejected,
              guardedContext] {
                 if (resultFocused) {
                     resultInteractionBlocked_ =
                         false;
-                } else if (
-                    hierarchyFocused) {
-                    hierarchyInteractionBlocked_ =
-                        false;
-                    populateHierarchy();
                 } else if (
                     tableEditorRejected) {
                     tableInteractionBlocked_ =
@@ -14824,7 +13093,7 @@ MainWindow::applyPropertyEdit(const std::string& objectId, const std::string& pr
             const PropertyEditResult result = commit(mutation);
             if (result.status ==
                     PropertyEditStatus::changed &&
-                enumerationLike) {
+                enumerationLike && !stagedWorkspace && toolsOpen()) {
                 openFieldsRegisterId_ =
                     objectId;
             }
@@ -15136,6 +13405,135 @@ MainWindow::applyPropertyEdit(const std::string& objectId, const std::string& pr
     return reject(QStringLiteral("a supported editable property"));
 }
 
+void MainWindow::editProperties(std::string id)
+{
+    const auto* workspace = controller_.workspace();
+    if (!workspace) return;
+    const auto revision = controller_.modelRevision();
+    QDialog dialog(this);
+    dialog.setObjectName("handbookProperties");
+    auto* layout = new QFormLayout(&dialog);
+    layout->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    struct Input {
+        std::string property;
+        QString original;
+        QWidget* editor;
+        std::function<QString()> read;
+    };
+    std::vector<Input> inputs;
+    const auto add = [&](const char* property, const QString& label, const QString& value,
+                         const QStringList& choices = {}) {
+        QWidget* editor;
+        std::function<QString()> read;
+        if (choices.isEmpty()) {
+            auto* edit = WorkbenchControls::lineEdit(&dialog);
+            edit->setText(value);
+            editor = edit;
+            read = [edit] { return edit->text(); };
+        } else {
+            auto* combo = WorkbenchControls::comboBox(&dialog);
+            combo->setEditable(true);
+            combo->addItems(choices);
+            combo->setCurrentText(value);
+            editor = combo;
+            read = [combo] { return combo->currentText(); };
+        }
+        editor->setObjectName("property_" + QString::fromLatin1(property));
+        layout->addRow(label, editor);
+        inputs.push_back({property, value, editor, read});
+    };
+    std::optional<std::string> description;
+    const auto identify = [&](const QString& title, const auto& object) {
+        dialog.setWindowTitle(title);
+        add("name", tr("Name"), fromUtf8(object.name));
+        description = object.description;
+    };
+    if (const auto* page = findAddressSpace(id)) {
+        identify(tr("Edit page"), *page);
+        add("base", tr("Base address"), hex(page->baseAddress));
+        add("address_width", tr("Address bits"), QString::number(page->addressWidth));
+    } else if (const auto* block = findBlock(id)) {
+        identify(tr("Edit block"), *block);
+        add("base", tr("Offset"), hex(block->baseAddress));
+        add("size", tr("Size in bytes"), block->size ? hex(*block->size) : QString{});
+        static_cast<QLineEdit*>(inputs.back().editor)->setPlaceholderText(tr("Automatic"));
+    } else if (const auto* reg = findRegister(id)) {
+        identify(tr("Edit register"), *reg);
+        add("offset", tr("Offset"), hex(reg->offset));
+        add("type", tr("Type"), registerTypeText(*reg), registerValueTypeChoices());
+        add("width", tr("Width in bits"), QString::number(reg->width));
+        if (!reg->reserved) {
+            add("access", tr("Access"), accessText(reg->access), {"RW", "RO", "WO"});
+            add("initial", tr("Initial"), reg->initialValue ? fromUtf8(reg->initialValue->toHexString()) : QString{});
+            add("reset", tr("Reset"), reg->resetValue ? fromUtf8(reg->resetValue->toHexString()) : QString{});
+        }
+        add("tags", tr("Tags"), tagsText(reg->tags));
+    } else if (const auto* field = regmap::findField(*workspace, id)) {
+        identify(tr("Edit field"), *field);
+        add("type", tr("Type"), fieldTypeText(*field), valueTypeChoices());
+        add("field_width", tr("Width in bits"), QString::number(field->width()));
+        add("sw_access", tr("Software access"), accessText(field->softwareAccess), {"RW", "RO", "WO", "None"});
+        add("hw_access", tr("Hardware access"), accessText(field->hardwareAccess), {"RW", "RO", "WO", "None"});
+    } else {
+        return;
+    }
+    if (description) {
+        auto* edit = new QPlainTextEdit(fromUtf8(*description), &dialog);
+        edit->setObjectName("property_description");
+        edit->setTabChangesFocus(true);
+        edit->setFixedHeight(edit->fontMetrics().lineSpacing() * 5);
+        layout->addRow(tr("Description"), edit);
+        inputs.push_back({"description", edit->document()->toRawText(), edit, [edit] { return edit->document()->toRawText(); }});
+    }
+    auto* error = new QLabel(&dialog);
+    error->setObjectName("propertyError");
+    error->setTextFormat(Qt::PlainText);
+    error->setWordWrap(true);
+    error->hide();
+    layout->addRow(error);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    layout->addRow(buttons);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+        const auto fail = [&](const QString& message) {
+            error->setText(message);
+            error->show();
+        };
+        if (controller_.modelRevision() != revision || !controller_.workspace())
+            return fail(tr("The project changed. Close this dialog and reopen the properties."));
+        std::vector<Input*> changed;
+        for (auto& input : inputs) if (input.read() != input.original) changed.push_back(&input);
+        if (changed.empty()) return dialog.accept();
+        // Reuse the cell editor's individual confirmations. Multi-property changes
+        // use the same staged, single-undo path as a range paste.
+        std::optional<regmap::Workspace> candidate;
+        if (changed.size() > 1) candidate = *controller_.workspace();
+        for (auto* input : changed) {
+            auto value = input->read();
+            if (input->property == "description") value.replace(QChar::ParagraphSeparator, '\n');
+            const auto result = applyPropertyEdit(id, input->property, value, !candidate, true,
+                                                  candidate ? &*candidate : nullptr);
+            if (result.status == PropertyEditStatus::rejected) {
+                input->editor->setFocus();
+                return fail(tr("Expected %1.").arg(result.expectation));
+            }
+        }
+        if (candidate) {
+            auto prepared = controller_.prepareReplacement(std::move(*candidate), revision);
+            if (!prepared || !workspaceEditDoesNotWorsen(*controller_.workspace(), prepared->workspace(),
+                                          &controller_.modelDiagnostics(), &prepared->diagnostics()))
+                return fail(tr("These properties conflict with the existing layout or values."));
+            controller_.commitPreparedEdit(dialog.windowTitle(), std::move(*prepared));
+        }
+        dialog.accept();
+    });
+    auto* name = static_cast<QLineEdit*>(inputs.front().editor);
+    name->selectAll();
+    name->setFocus();
+    dialog.resize(std::clamp(width() - 40, 280, 440), dialog.sizeHint().height());
+    dialog.exec();
+}
+
 void MainWindow::addAddressSpace()
 {
     if (tableInteractionBlocked_ ||
@@ -15264,12 +13662,8 @@ void MainWindow::addFirstRegister()
     if (workspace == nullptr) {
         return;
     }
-    if (std::ranges::any_of(
-            workspace->addressSpaces,
-            [](const regmap::AddressSpace& page) {
-                return !page.blocks.empty();
-            })) {
-        addRegister();
+    if (findBlock(selectedBlockId_)) {
+        addRegister(selectedBlockId_);
         return;
     }
 
@@ -15472,7 +13866,7 @@ void MainWindow::addRegister(
         if (hasBlock) {
             statusBar()->showMessage(
                 QStringLiteral(
-                    "Select a Register Block in the Workspace pane before adding a Register; no change was made"),
+                    "Select a Block in the handbook before adding a Register; no change was made"),
                 7000);
             return;
         }
@@ -16496,7 +14890,7 @@ void MainWindow::showInlineFailure(
         QApplication::focusWidget();
     const bool fieldContext =
         fieldPanel_ != nullptr &&
-        WorkbenchControls::panelRequestedVisible(fieldPanel_) &&
+        !fieldPanel_->isHidden() &&
         (focusBelongsToWidgetOutsidePopup(
              focus, fieldPanel_) ||
          lastCommandView_ == fieldView_ ||
@@ -16841,265 +15235,6 @@ void MainWindow::addObjectContextActions(QMenu& menu, const std::string& id, con
     menu.addSeparator();
 }
 
-void MainWindow::showHierarchyContextMenu(const QPoint& position)
-{
-    if (hierarchyInteractionBlocked_ ||
-        tableInteractionBlocked_ ||
-        auxiliaryNavigationBlocked_ ||
-        !commitActiveEditor()) {
-        return;
-    }
-    const auto* workspace = controller_.workspace();
-    if (workspace == nullptr) {
-        return;
-    }
-
-    if (QWidget* active = QApplication::activePopupWidget()) {
-        active->close();
-    }
-    const QModelIndex index = hierarchyView_->indexAt(position);
-    if (index.isValid()) {
-        hierarchyView_->setCurrentIndex(index);
-        hierarchyView_->setFocus(Qt::OtherFocusReason);
-    }
-
-    const std::string objectId =
-        index.data(objectIdRole).toString().toUtf8().toStdString();
-    const std::string addressId =
-        index.data(addressIdRole).toString().toUtf8().toStdString();
-    const std::string blockId =
-        index.data(blockIdRole).toString().toUtf8().toStdString();
-    const bool workspaceItem = index.isValid() && objectId == workspace->id;
-    const bool pageItem = index.isValid() && !addressId.empty() && blockId.empty();
-    const bool blockItem = index.isValid() && !blockId.empty();
-
-    auto* menu = WorkbenchControls::menu(hierarchyView_);
-    menu->setObjectName(QStringLiteral("hierarchyContextMenu"));
-    menu->setAttribute(Qt::WA_DeleteOnClose);
-    const auto action = [menu](const QString& text, const QString& objectName) {
-        QAction* result = menu->addAction(text);
-        result->setObjectName(objectName);
-        return result;
-    };
-
-    QAction* newPage = nullptr;
-    QAction* newBlock = nullptr;
-    QAction* newRegister = nullptr;
-    if (index.isValid()) {
-        regmap::SourceLocation source;
-        if (const auto* block = findBlock(blockId)) source = block->source;
-        else if (const auto* page = findAddressSpace(addressId)) source = page->source;
-        addObjectContextActions(*menu, objectId, source);
-        if (workspaceItem && controller_.recoveryDraftAvailable())
-            menu->addAction(recoveryDraftAction_);
-    }
-    if (!index.isValid() || workspaceItem) {
-        newPage = action(QStringLiteral("New Page"), QStringLiteral("newPageContextAction"));
-    } else if (pageItem) {
-        newBlock = action(QStringLiteral("New Register Block"),
-                          QStringLiteral("newBlockContextAction"));
-    } else if (blockItem) {
-        newRegister =
-            action(QStringLiteral("New Register"), QStringLiteral("newRegisterContextAction"));
-    }
-
-    menu->addSeparator();
-    QAction* copyObject = nullptr;
-    if (pageItem || blockItem) {
-        copyObject =
-            action(
-                pageItem
-                    ? QStringLiteral(
-                          "Copy Page")
-                    : QStringLiteral(
-                          "Copy Register Block"),
-                QStringLiteral(
-                    "copyHierarchyContextAction"));
-        copyObject->setShortcut(
-            QKeySequence::Copy);
-        copyObject->setToolTip(
-            QStringLiteral(
-                "Copy the complete selected %1, including all contained objects")
-                .arg(
-                    pageItem
-                    ? QStringLiteral(
-                          "Page")
-                    : QStringLiteral(
-                          "Register Block")));
-    }
-    QAction* pasteObject =
-        action(
-            hierarchyClipboardValid_ &&
-                    hierarchyClipboardKind_ ==
-                        QByteArrayLiteral(
-                            "page")
-                ? QStringLiteral(
-                      "Paste Page")
-                : (hierarchyClipboardValid_ &&
-                           hierarchyClipboardKind_ ==
-                               QByteArrayLiteral(
-                                   "block")
-                       ? QStringLiteral(
-                             "Paste Register Block")
-                       : QStringLiteral(
-                             "Paste Page / Block")),
-            QStringLiteral(
-                "pasteHierarchyContextAction"));
-    pasteObject->setShortcut(
-        QKeySequence::Paste);
-    const HierarchyPasteDestination
-        pasteDestination =
-            hierarchyClipboardValid_
-            ? hierarchyPasteDestination(
-                  *workspace,
-                  objectId,
-                  hierarchyClipboardKind_)
-            : HierarchyPasteDestination{};
-    pasteObject->setEnabled(
-        hierarchyClipboardValid_ &&
-        pasteDestination.valid);
-    pasteObject->setToolTip(
-        !hierarchyClipboardPresent_
-            ? QStringLiteral(
-                  "Copy a Page or Register Block first")
-        : !hierarchyClipboardValid_
-            ? QStringLiteral(
-                  "The clipboard contains invalid or incompatible Page / Block data")
-        : !pasteDestination.valid
-            ? (hierarchyClipboardKind_ ==
-                       QByteArrayLiteral(
-                           "block")
-                   ? QStringLiteral(
-                         "Select a destination Page or Register Block")
-                   : QStringLiteral(
-                         "Select the Workspace, a Page, or a Register Block"))
-            : QStringLiteral(
-                  "Paste %1 %2")
-                  .arg(
-                      hierarchyClipboardKind_ ==
-                              QByteArrayLiteral(
-                                  "page")
-                          ? QStringLiteral(
-                                "Page")
-                          : QStringLiteral(
-                                "Register Block"),
-                      pasteDestination
-                          .description));
-    menu->setToolTipsVisible(
-        true);
-
-    QAction* rename = nullptr;
-    QAction* remove = nullptr;
-    QAction* favorite = nullptr;
-    if (index.isValid()) {
-        menu->addSeparator();
-        rename = action(QStringLiteral("Rename"), QStringLiteral("renameContextAction"));
-        rename->setShortcut(QKeySequence(Qt::Key_F2));
-        if (pageItem || blockItem) {
-            const bool alreadyFavorite =
-                std::ranges::find(
-                    favoriteObjectIds_,
-                    objectId) !=
-                favoriteObjectIds_.end();
-            favorite = action(
-                alreadyFavorite
-                    ? QStringLiteral(
-                          "Remove from Favorites")
-                    : QStringLiteral(
-                          "Add to Favorites"),
-                QStringLiteral(
-                    "toggleFavoriteContextAction"));
-        }
-        if (pageItem || blockItem) {
-            remove = action(pageItem ? QStringLiteral("Delete Page")
-                                     : QStringLiteral("Delete Register Block"),
-                            QStringLiteral("deleteContextAction"));
-            remove->setShortcut(QKeySequence::Delete);
-        }
-    }
-    menu->addSeparator();
-    QAction* expand =
-        action(QStringLiteral("Expand All"), QStringLiteral("expandAllContextAction"));
-    QAction* collapse =
-        action(QStringLiteral("Collapse All"), QStringLiteral("collapseAllContextAction"));
-
-    if (newPage != nullptr) {
-        connect(newPage, &QAction::triggered, this, [this, menu] {
-            menu->close();
-            addAddressSpace();
-        });
-    }
-    if (newBlock != nullptr) {
-        connect(newBlock, &QAction::triggered, this, [this, menu, objectId] {
-            menu->close();
-            addBlock(objectId);
-        });
-    }
-    if (newRegister != nullptr) {
-        connect(newRegister, &QAction::triggered, this, [this, menu, objectId] {
-            menu->close();
-            addRegister(objectId);
-        });
-    }
-    if (copyObject != nullptr) {
-        connect(
-            copyObject,
-            &QAction::triggered,
-            this,
-            [this, menu] {
-                menu->close();
-                copyHierarchySelection();
-            });
-    }
-    connect(
-        pasteObject,
-        &QAction::triggered,
-        this,
-        [this, menu] {
-            menu->close();
-            pasteHierarchySelection();
-        });
-    if (rename != nullptr) {
-        connect(rename, &QAction::triggered, this, [this, menu, objectId] {
-            menu->close();
-            if (!navigateToObject(objectId)) {
-                statusBar()->showMessage(
-                    QStringLiteral("The target no longer exists; reopen the menu and try again"),
-                    5000);
-                return;
-            }
-            beginHierarchyRename(objectId);
-        });
-    }
-    if (remove != nullptr) {
-        connect(remove, &QAction::triggered, this, [this, menu, objectId] {
-            menu->close();
-            deleteObject(objectId);
-        });
-    }
-    if (favorite != nullptr) {
-        connect(
-            favorite, &QAction::triggered,
-            this,
-            [this, menu, objectId] {
-                menu->close();
-                if (navigateToObject(objectId)) {
-                    toggleFavoriteObject();
-                }
-            });
-    }
-    connect(expand, &QAction::triggered, this, [this, menu] {
-        menu->close();
-        hierarchyView_->expandAll();
-    });
-    connect(collapse, &QAction::triggered, this, [this, menu] {
-        menu->close();
-        hierarchyView_->collapseAll();
-    });
-
-    menu->popup(hierarchyView_->viewport()->mapToGlobal(position));
-}
-
 void MainWindow::openFieldsAt(const QModelIndex& index)
 {
     if (!index.isValid() || !index.data(openFieldsRole).toBool()) {
@@ -17113,70 +15248,6 @@ void MainWindow::openFieldsAt(const QModelIndex& index)
             .toStdString();
     openFieldsForRegister(
         registerId, true);
-}
-
-void MainWindow::openRegisterLocationAt(
-    const QModelIndex& index)
-{
-    if (!index.isValid() ||
-        index.column() !=
-            registerLocationColumn ||
-        tableInteractionBlocked_ ||
-        auxiliaryNavigationBlocked_ ||
-        !commitActiveEditor()) {
-        return;
-    }
-    const QModelIndex name =
-        registerModel_->index(
-            index.row(),
-            registerNameColumn);
-    const std::string registerId =
-        name.data(objectIdRole)
-            .toString()
-            .toUtf8()
-            .toStdString();
-    const auto* workspace =
-        controller_.workspace();
-    const auto* reg =
-        workspace == nullptr
-        ? nullptr
-        : regmap::findRegister(
-              *workspace,
-              registerId);
-    const auto* block =
-        workspace == nullptr
-        ? nullptr
-        : registerBlockContaining(
-              *workspace,
-              registerId);
-    if (reg == nullptr ||
-        block == nullptr) {
-        statusBar()->showMessage(
-            QStringLiteral(
-                "The Register location is no longer available; refresh the view and try again"),
-            5000);
-        return;
-    }
-    const QString registerName =
-        fromUtf8(reg->name);
-    const QString blockName =
-        fromUtf8(block->name);
-    if (!navigateToObject(registerId)) {
-        statusBar()->showMessage(
-            QStringLiteral(
-                "The Register location is no longer available; refresh the view and try again"),
-            5000);
-        return;
-    }
-    registerView_->setFocus(
-        Qt::OtherFocusReason);
-    statusBar()->showMessage(
-        QStringLiteral(
-            "Opened Block %1 at Register %2")
-            .arg(
-                blockName,
-                registerName),
-        4000);
 }
 
 void MainWindow::openFieldsForRegister(
@@ -17208,7 +15279,7 @@ void MainWindow::openFieldsForRegister(
     if (toggleIfOpen &&
         openFieldsRegisterId_ ==
             registerId &&
-        WorkbenchControls::panelRequestedVisible(fieldPanel_)) {
+        !fieldPanel_->isHidden()) {
         closeFields();
         return;
     }
@@ -17219,7 +15290,6 @@ void MainWindow::openFieldsForRegister(
     selectedFieldId_.clear();
     selectRegister(registerId);
     populateFields(reg);
-    WorkbenchControls::setPanelVisible(fieldPanel_, true);
     if (previousRegisterId != registerId) {
         updateFieldsAction(previousRegisterId);
     }
@@ -17343,23 +15413,17 @@ void MainWindow::updateFieldsAction(const std::string& registerId)
 
 void MainWindow::closeFields()
 {
-    if (openFieldsRegisterId_.empty()) {
+    if (!rangeRequested_) {
+        closeTools();
         return;
     }
-    const std::string closedRegisterId = openFieldsRegisterId_;
+    const auto id = openFieldsRegisterId_;
     openFieldsRegisterId_.clear();
-    updateFieldsAction(closedRegisterId);
     selectedFieldId_.clear();
     fieldEditContextActive_ = false;
-    const auto* reg = findRegister(selectedRegisterId_);
-    populateFields(reg);
-    setCurrentSource(reg == nullptr ? regmap::SourceLocation{} : reg->source);
+    updateFieldsAction(id);
+    populateFields(findRegister(selectedRegisterId_));
     registerView_->setFocus(Qt::OtherFocusReason);
-    statusBar()->showMessage(
-        reg == nullptr
-            ? QStringLiteral("Closed details")
-            : QStringLiteral("Closed details for %1").arg(fromUtf8(reg->name)),
-        3000);
 }
 
 void MainWindow::duplicateFocusedObject()
@@ -17606,6 +15670,7 @@ void MainWindow::duplicateSelectedRegister()
 
 std::vector<std::string> MainWindow::selectedRegisterIds() const
 {
+    if (!rangeRequested_) return {};
     std::set<std::string, std::less<>> selected;
     if (registerView_ != nullptr && registerView_->selectionModel() != nullptr) {
         for (const int row :
@@ -17638,6 +15703,7 @@ std::vector<std::string> MainWindow::selectedRegisterIds() const
 
 std::vector<std::string> MainWindow::selectedFieldIds() const
 {
+    if (openFieldsRegisterId_.empty()) return {};
     std::set<std::string, std::less<>> selected;
     if (fieldView_ != nullptr && fieldView_->selectionModel() != nullptr) {
         for (const int row :
@@ -17670,6 +15736,7 @@ std::vector<std::string> MainWindow::selectedFieldIds() const
 
 std::vector<std::string> MainWindow::selectedEnumValueIds() const
 {
+    if (openFieldsRegisterId_.empty()) return {};
     std::set<std::string, std::less<>>
         selected;
     if (enumView_ != nullptr &&
@@ -17966,17 +16033,11 @@ void MainWindow::moveRegisters(
 
     std::vector<std::string> orderedIds;
     QStringList fixedNames;
-    std::vector<int> sourceRows;
-    for (std::size_t index = 0;
-         index < sourceBlock->registers.size();
-         ++index) {
-        const auto& reg = sourceBlock->registers[index];
+    for (const auto& reg : sourceBlock->registers) {
         if (!requestedIds.contains(reg.id)) {
             continue;
         }
         orderedIds.push_back(reg.id);
-        sourceRows.push_back(
-            static_cast<int>(index));
         if (reg.addressFixed) {
             fixedNames.push_back(
                 fromUtf8(reg.name));
@@ -18012,57 +16073,13 @@ void MainWindow::moveRegisters(
         insertionRow, 0,
         static_cast<int>(
             sourceBlock->registers.size()));
-    int adjustedInsertion = insertionRow;
-    for (const int row : sourceRows) {
-        if (row < insertionRow) {
-            --adjustedInsertion;
-        }
-    }
-    adjustedInsertion = std::max(
-        0, adjustedInsertion);
-
-    std::vector<regmap::Register> moved;
-    std::vector<regmap::Register> reordered;
-    moved.reserve(orderedIds.size());
-    reordered.reserve(
-        sourceBlock->registers.size());
-    for (const auto& reg : sourceBlock->registers) {
-        if (requestedIds.contains(reg.id)) {
-            moved.push_back(reg);
-        } else {
-            reordered.push_back(reg);
-        }
-    }
-    adjustedInsertion = std::min(
-        adjustedInsertion,
-        static_cast<int>(reordered.size()));
-    reordered.insert(
-        reordered.begin() + adjustedInsertion,
-        moved.begin(), moved.end());
-
-    std::vector<std::uint64_t> movableOffsets;
-    for (const auto& reg : sourceBlock->registers) {
-        if (!reg.addressFixed) {
-            movableOffsets.push_back(reg.offset);
-        }
-    }
-    std::ranges::sort(movableOffsets);
-    std::size_t offsetIndex = 0;
-    for (auto& reg : reordered) {
-        if (!reg.addressFixed) {
-            reg.offset = movableOffsets[offsetIndex++];
-        }
-    }
-    std::ranges::stable_sort(
-        reordered, [](const regmap::Register& left, const regmap::Register& right) {
-            return left.offset < right.offset;
-        });
-    if (std::ranges::equal(
-            reordered, sourceBlock->registers,
-            [](const regmap::Register& left,
-               const regmap::Register& right) {
-                return left.id == right.id;
-            })) {
+    const auto& original = sourceBlock->registers;
+    const auto anchor = std::find_if(original.begin() + insertionRow, original.end(),
+        [&](const auto& reg) { return !requestedIds.contains(reg.id); });
+    auto reordered = original;
+    const auto moves = regmap::moveRegisterSlots(reordered, orderedIds,
+        anchor == original.end() ? std::string{} : anchor->id, regmap::RegisterSlotOrder::table);
+    if (!moves || moves->empty()) {
         statusBar()->showMessage(
             QStringLiteral("Register order unchanged"),
             3000);
@@ -20120,38 +18137,6 @@ void MainWindow::showRegisterContextMenu(const QPoint& position)
     menu.addAction(copyAction_);
     menu.addAction(pasteAction_);
     menu.addSeparator();
-    QAction* openContainingBlock =
-        nullptr;
-    const auto* workspace =
-        controller_.workspace();
-    const auto* containingBlock =
-        workspace == nullptr
-        ? nullptr
-        : registerBlockContaining(
-              *workspace,
-              reg->id);
-    if (containingBlock !=
-            nullptr &&
-        selectedBlockId_ !=
-            containingBlock->id) {
-        openContainingBlock =
-            menu.addAction(
-                QStringLiteral(
-                    "Open Register Block %1")
-                    .arg(
-                        fromUtf8(
-                            containingBlock
-                                ->name)));
-        openContainingBlock
-            ->setObjectName(
-                QStringLiteral(
-                    "openContainingBlockAction"));
-        openContainingBlock
-            ->setToolTip(
-                QStringLiteral(
-                    "Open this Register's Block and keep the Register selected"));
-        menu.addSeparator();
-    }
     QAction* openDetails = nullptr;
     if (registerModel_
             ->index(
@@ -20162,7 +18147,7 @@ void MainWindow::showRegisterContextMenu(const QPoint& position)
         const bool detailsOpen =
             openFieldsRegisterId_ ==
                 reg->id &&
-            WorkbenchControls::panelRequestedVisible(fieldPanel_);
+            !fieldPanel_->isHidden();
         openDetails =
             menu.addAction(
                 QStringLiteral(
@@ -20420,16 +18405,6 @@ void MainWindow::showRegisterContextMenu(const QPoint& position)
             });
         return;
     }
-    if (openContainingBlock !=
-            nullptr &&
-        chosen ==
-            openContainingBlock) {
-        openRegisterLocationAt(
-            registerModel_->index(
-                index.row(),
-                registerLocationColumn));
-        return;
-    }
     if (openDetails != nullptr &&
         chosen == openDetails) {
         openFieldsForRegister(
@@ -20601,7 +18576,7 @@ void MainWindow::duplicateSelectedField()
                 }
             })) {
         selectedRegisterId_ = registerId;
-        openFieldsRegisterId_ = registerId;
+        if (toolsOpen()) openFieldsRegisterId_ = registerId;
         selectedFieldId_ = newId;
         refreshProject();
         selectRegister(registerId);
@@ -22780,11 +20755,6 @@ void MainWindow::deleteSelection()
             focus, registerView_)) {
         commandView =
             registerView_;
-    } else if (
-        focusBelongsToWidgetOutsidePopup(
-            focus, hierarchyView_)) {
-        commandView =
-            hierarchyView_;
     } else {
         commandView =
             lastCommandView_;
@@ -22831,8 +20801,6 @@ void MainWindow::deleteSelection()
     } else if (commandView == registerView_) {
         deleteSelectedRegisterAndShift();
         return;
-    } else if (commandView == hierarchyView_) {
-        id = !selectedBlockId_.empty() ? selectedBlockId_ : selectedAddressId_;
     } else {
         statusBar()->showMessage(
             QStringLiteral(
@@ -23101,362 +21069,35 @@ void MainWindow::deleteObject(const std::string& id)
                 });
         }
         if (restoreHierarchyFocus) {
-            QTimer::singleShot(
-                0,
-                hierarchyView_,
-                [this, view =
-                           hierarchyView_] {
-                    view->window()
-                        ->activateWindow();
-                    view->setFocus(
-                        Qt::OtherFocusReason);
-                    lastCommandView_ =
-                        view;
-                    updateEditActions();
-                });
+            handbook_->locateObject(fromUtf8(activeNavigationObjectId_));
+            handbook_->setFocus();
         }
         statusBar()->showMessage(QStringLiteral("Deleted %1 · Ctrl+Z to restore").arg(label), 5000);
     }
 }
 
-bool MainWindow::navigateToObjectImpl(
-    const std::string& id,
-    const bool focusTarget)
+bool MainWindow::navigateToObjectImpl(const std::string& id, bool focusTarget)
 {
-    const auto* workspace = controller_.workspace();
-    if (workspace == nullptr || id.empty()) {
-        return false;
-    }
-    const bool hierarchyHadFocus =
-        hierarchyView_->hasFocus();
-    const auto navigationMessage =
-        [](const QString& message,
-           const bool clearedTagFilter) {
-            return clearedTagFilter
-                ? message +
-                      QStringLiteral(
-                          " · Tag filter cleared")
-                : message;
-        };
-
-    if (workspace->id == id) {
-        selectedAddressId_.clear();
-        selectedBlockId_.clear();
-        selectedRegisterId_.clear();
-        selectedFieldId_.clear();
-        openFieldsRegisterId_.clear();
-        activeNavigationObjectId_.clear();
-        lastCommandView_ =
-            hierarchyView_;
-        refreshProject();
-        updateFavoritePresentation();
-        if (focusTarget) {
-            hierarchyView_->setFocus(
-                Qt::OtherFocusReason);
-        }
-        statusBar()->showMessage(
-            navigationMessage(
-                QStringLiteral(
-                    "Located workspace"),
-                false),
-            3000);
-        return true;
-    }
-
-    for (const auto& page : workspace->addressSpaces) {
-        if (page.id == id) {
-            selectedAddressId_ = page.id;
-            selectedBlockId_.clear();
-            selectedRegisterId_.clear();
-            selectedFieldId_.clear();
-            openFieldsRegisterId_.clear();
-            activeNavigationObjectId_ = page.id;
-            lastCommandView_ =
-                hierarchyView_;
-            refreshProject();
-            addSelectedObjectToRecent();
-            if (focusTarget) {
-                hierarchyView_->setFocus(
-                    Qt::OtherFocusReason);
-            }
-            statusBar()->showMessage(
-                navigationMessage(
-                    QStringLiteral(
-                        "Located page %1")
-                        .arg(
-                            fromUtf8(
-                                page.name)),
-                    false),
-                3000);
-            return true;
-        }
-        for (const auto& block : page.blocks) {
-            if (block.id == id) {
-                selectedAddressId_ = page.id;
-                selectedBlockId_ = block.id;
-                selectedRegisterId_.clear();
-                selectedFieldId_.clear();
-                openFieldsRegisterId_.clear();
-                activeNavigationObjectId_ = block.id;
-                lastCommandView_ =
-                    hierarchyView_;
-                refreshProject();
-                addSelectedObjectToRecent();
-                if (focusTarget) {
-                    hierarchyView_->setFocus(
-                        Qt::OtherFocusReason);
-                }
-                statusBar()->showMessage(
-                    navigationMessage(
-                        QStringLiteral(
-                            "Located block %1")
-                            .arg(
-                                fromUtf8(
-                                    block.name)),
-                        false),
-                    3000);
-                return true;
-            }
-            for (const auto& reg : block.registers) {
-                bool registerMatch = reg.id == id;
-                std::string enumValueId;
-                if (!registerMatch) {
-                    const auto enumValue = std::ranges::find_if(
-                        reg.enumValues, [&](const regmap::EnumValue& value) {
-                            return value.id == id;
-                        });
-                    if (enumValue != reg.enumValues.end()) {
-                        registerMatch = true;
-                        enumValueId = enumValue->id;
-                    }
-                }
-                std::string fieldId;
-                const auto findFieldOwner =
-                    [&](const auto& self, const std::vector<regmap::Field>& fields) -> bool {
-                    for (const auto& field : fields) {
-                        if (field.id == id) {
-                            fieldId = field.id;
-                            return true;
-                        }
-                        const auto enumValue = std::ranges::find_if(
-                            field.enumValues, [&](const regmap::EnumValue& value) {
-                                return value.id == id;
-                            });
-                        if (enumValue != field.enumValues.end()) {
-                            fieldId = field.id;
-                            enumValueId = enumValue->id;
-                            return true;
-                        }
-                        if (self(self, field.members)) {
-                            return true;
-                        }
-                    }
-                    return false;
-                };
-                if (!registerMatch && !findFieldOwner(findFieldOwner, reg.fields)) {
-                    continue;
-                }
-
-                selectedAddressId_ = page.id;
-                selectedBlockId_ = block.id;
-                selectedRegisterId_ = reg.id;
-                const bool canOpenField =
-                    !fieldId.empty() && !reg.reserved &&
-                    reg.type == regmap::FieldType::structure;
-                if (canOpenField) {
-                    selectedFieldId_ = fieldId;
-                    openFieldsRegisterId_ = reg.id;
-                } else if (
-                    !enumValueId.empty() &&
-                    fieldId.empty() &&
-                    (reg.type ==
-                         regmap::FieldType::
-                             boolean ||
-                     reg.type ==
-                         regmap::FieldType::
-                             enumeration ||
-                     !reg.enumValues.empty())) {
-                    selectedFieldId_.clear();
-                    openFieldsRegisterId_ =
-                        reg.id;
-                } else {
-                    selectedFieldId_.clear();
-                    openFieldsRegisterId_.clear();
-                }
-                const bool clearsTagFilter =
-                    !selectedTagFilter_.empty() &&
-                    std::ranges::find(
-                        reg.tags,
-                        selectedTagFilter_) ==
-                        reg.tags.end();
-                if (clearsTagFilter) {
-                    selectedTagFilter_.clear();
-                }
-                activeNavigationObjectId_ = reg.id;
-                if (!enumValueId.empty() &&
-                    (fieldId.empty() ||
-                     canOpenField)) {
-                    fieldEditContextActive_ =
-                        false;
-                    lastCellTable_ =
-                        enumView_;
-                    lastCommandView_ =
-                        enumView_;
-                } else if (canOpenField) {
-                    fieldEditContextActive_ =
-                        true;
-                    lastCellTable_ =
-                        fieldView_;
-                    lastCommandView_ =
-                        fieldView_;
-                } else {
-                    fieldEditContextActive_ =
-                        false;
-                    lastCellTable_ =
-                        registerView_;
-                    lastCommandView_ =
-                        registerView_;
-                }
-                refreshProject();
-                selectRegister(reg.id);
-                if (canOpenField) {
-                    selectField(fieldId);
-                } else if (!fieldId.empty() && registerView_->currentIndex().isValid()) {
-                    const QModelIndex typeIndex =
-                        registerModel_->index(registerView_->currentIndex().row(),
-                                              registerTypeColumn);
-                    registerView_->setCurrentIndex(typeIndex);
-                    registerView_->scrollTo(typeIndex);
-                    registerView_->setFocus(Qt::OtherFocusReason);
-                }
-                const bool canOpenEnum =
-                    !enumValueId.empty() && (fieldId.empty() || canOpenField);
-                if (canOpenEnum) {
-                    for (int row = 0; row < enumModel_->rowCount(); ++row) {
-                        const QModelIndex enumIndex =
-                            enumModel_->index(row, enumNameColumn);
-                        if (enumIndex.data(objectIdRole).toString().toUtf8().toStdString() !=
-                            enumValueId) {
-                            continue;
-                        }
-                        enumView_->setCurrentIndex(enumIndex);
-                        enumView_->scrollTo(enumIndex);
-                        WorkbenchControls::focusWhenVisible(enumView_, Qt::OtherFocusReason);
-                        break;
-                    }
-                }
-                if (canOpenEnum) {
-                    fieldEditContextActive_ =
-                        false;
-                    lastCellTable_ =
-                        enumView_;
-                    lastCommandView_ =
-                        enumView_;
-                } else if (canOpenField) {
-                    fieldEditContextActive_ =
-                        true;
-                    lastCellTable_ =
-                        fieldView_;
-                    lastCommandView_ =
-                        fieldView_;
-                } else {
-                    fieldEditContextActive_ =
-                        false;
-                    lastCellTable_ =
-                        registerView_;
-                    lastCommandView_ =
-                        registerView_;
-                }
-                updateEditActions();
-                if (hierarchyHadFocus ||
-                    focusTarget) {
-                    if (canOpenEnum) {
-                        WorkbenchControls::focusWhenVisible(enumView_,
-                            Qt::OtherFocusReason);
-                    } else if (
-                        canOpenField) {
-                        WorkbenchControls::focusWhenVisible(fieldView_,
-                            Qt::OtherFocusReason);
-                    } else {
-                        registerView_->setFocus(
-                            Qt::OtherFocusReason);
-                    }
-                }
-                const std::string navigatedRegisterId =
-                    reg.id;
-                QTimer::singleShot(
-                    0, this,
-                    [this,
-                     navigatedRegisterId,
-                     canOpenEnum,
-                     canOpenField] {
-                        if (selectedRegisterId_ !=
-                            navigatedRegisterId) {
-                            return;
-                        }
-                        if (canOpenEnum) {
-                            fieldEditContextActive_ =
-                                false;
-                            lastCellTable_ =
-                                enumView_;
-                            lastCommandView_ =
-                                enumView_;
-                        } else if (
-                            canOpenField) {
-                            fieldEditContextActive_ =
-                                true;
-                            lastCellTable_ =
-                                fieldView_;
-                            lastCommandView_ =
-                                fieldView_;
-                        } else {
-                            fieldEditContextActive_ =
-                                false;
-                            lastCellTable_ =
-                                registerView_;
-                            lastCommandView_ =
-                                registerView_;
-                        }
-                        updateEditActions();
-                    });
-                addSelectedObjectToRecent();
-                QString located =
-                    QStringLiteral("Located register %1").arg(fromUtf8(reg.name));
-                if (!fieldId.empty()) {
-                    if (const auto* field = findField(reg, fieldId)) {
-                        located = QStringLiteral("Located field %1").arg(fromUtf8(field->name));
-                    } else {
-                        located = QStringLiteral("Located field");
-                    }
-                }
-                if (canOpenEnum) {
-                    if (const auto* enumValue =
-                            regmap::findEnumValue(*workspace, enumValueId)) {
-                        located = QStringLiteral("Located enum value %1")
-                                      .arg(fromUtf8(enumValue->name));
-                    }
-                }
-                if (!fieldId.empty() && !canOpenField) {
-                    const auto* field = findField(reg, fieldId);
-                    located =
-                        QStringLiteral("Located register %1; set Type to field to edit %2")
-                            .arg(fromUtf8(reg.name),
-                                 field == nullptr ? QStringLiteral("this field")
-                                                  : fromUtf8(field->name));
-                }
-                statusBar()->showMessage(
-                    navigationMessage(
-                        located,
-                        clearsTagFilter),
-                    fieldId.empty() ||
-                            canOpenField
-                        ? 3000
-                        : 6000);
-                return true;
-            }
+    const QString key = fromUtf8(id);
+    if (id.empty() || !controller_.currentInspection().contains(key)) return false;
+    if (toolsOpen()) closeTools();
+    handbook_->locateObject(key);
+    if (focusTarget) handbook_->setFocus(Qt::OtherFocusReason);
+    if (controller_.workspace() && regmap::findEnumValue(*controller_.workspace(), id)) {
+        useHandbookSelection(key);
+        openFieldsRegisterId_ = selectedRegisterId_;
+        populateFields(findRegister(selectedRegisterId_));
+        for (int row = 0; row < enumModel_->rowCount(); ++row) {
+            const auto index = enumModel_->index(row, enumNameColumn);
+            if (index.data(objectIdRole).toString() != key) continue;
+            enumView_->setCurrentIndex(index);
+            enumView_->scrollTo(index);
+            lastCommandView_ = enumView_;
+            if (focusTarget) enumView_->setFocus(Qt::OtherFocusReason);
+            break;
         }
     }
-    return false;
+    return true;
 }
 
 void MainWindow::rebuildSearchResults()
@@ -23779,7 +21420,7 @@ void MainWindow::refreshSearchCompletion()
         QRect popupRect =
             globalSearchEdit_->rect();
         const int preferred = std::max(460, globalSearchEdit_->width());
-        popupRect.setWidth(handbookActive() ? std::min(preferred, width() - 24) : preferred);
+        popupRect.setWidth(std::min(preferred, width() - 24));
         searchCompleter_->complete(
             popupRect);
     }
@@ -23857,18 +21498,8 @@ void MainWindow::clearSearch()
     if (searchCompleter_->popup() != nullptr) {
         searchCompleter_->popup()->hide();
     }
-    if (handbookActive()) {
-        workspaceHeader_->setSearchExpanded(false);
-        handbook_->setFocus(Qt::ShortcutFocusReason);
-        return;
-    } else if (registerView_->currentIndex().isValid()) {
-        registerView_->setFocus(Qt::ShortcutFocusReason);
-    } else {
-        hierarchyView_->setFocus(Qt::ShortcutFocusReason);
-    }
-    statusBar()->showMessage(
-        QStringLiteral("Search cleared"),
-        2000);
+    workspaceHeader_->setSearchExpanded(false);
+    handbook_->setFocus(Qt::ShortcutFocusReason);
 }
 
 void MainWindow::copySelection()
@@ -23885,10 +21516,6 @@ void MainWindow::copySelection()
     if (focusUsesChoiceEditor(focus)) {
         return;
     }
-    if (focusBelongsToWidgetOutsidePopup(focus, hierarchyView_)) {
-        copyHierarchySelection();
-        return;
-    }
     QTableView* view = nullptr;
     for (QTableView* candidate :
          {registerView_, fieldView_, enumView_, problemsView_, generatedView_, diffView_}) {
@@ -23896,14 +21523,6 @@ void MainWindow::copySelection()
             view = candidate;
             break;
         }
-    }
-    if (view == nullptr &&
-        lastCommandView_ == hierarchyView_ &&
-        hierarchyView_->isVisible() &&
-        hierarchyView_->currentIndex()
-            .isValid()) {
-        copyHierarchySelection();
-        return;
     }
     auto* rememberedTable =
         qobject_cast<QTableView*>(
@@ -24112,24 +21731,12 @@ void MainWindow::pasteSelection()
     if (focusUsesChoiceEditor(focus)) {
         return;
     }
-    if (focusBelongsToWidgetOutsidePopup(focus, hierarchyView_)) {
-        pasteHierarchySelection();
-        return;
-    }
     QTableView* view = nullptr;
     for (QTableView* candidate : {registerView_, fieldView_, enumView_}) {
         if (focusBelongsToWidgetOutsidePopup(focus, candidate)) {
             view = candidate;
             break;
         }
-    }
-    if (view == nullptr &&
-        lastCommandView_ == hierarchyView_ &&
-        hierarchyView_->isVisible() &&
-        hierarchyView_->currentIndex()
-            .isValid()) {
-        pasteHierarchySelection();
-        return;
     }
     auto* rememberedTable =
         qobject_cast<QTableView*>(
@@ -24726,16 +22333,10 @@ void MainWindow::pasteSelection()
     statusBar()->showMessage(message, 4000);
 }
 
-void MainWindow::copyHierarchySelection()
+void MainWindow::copyHierarchySelection(const std::string& objectId)
 {
     const auto* workspace = controller_.workspace();
-    const QModelIndex current = hierarchyView_->currentIndex();
-    if (workspace == nullptr || !current.isValid()) {
-        return;
-    }
-
-    const std::string objectId =
-        current.data(objectIdRole).toString().toUtf8().toStdString();
+    if (!workspace) return;
     QByteArray kind;
     QString label;
     regmap::Workspace clipboardWorkspace;
@@ -24791,7 +22392,7 @@ void MainWindow::copyHierarchySelection()
         3000);
 }
 
-void MainWindow::pasteHierarchySelection()
+void MainWindow::pasteHierarchySelection(const std::string& targetId)
 {
     const auto* workspace = controller_.workspace();
     const QMimeData* mimeData = QApplication::clipboard()->mimeData();
@@ -24802,9 +22403,6 @@ void MainWindow::pasteHierarchySelection()
         return;
     }
 
-    const QModelIndex current = hierarchyView_->currentIndex();
-    const std::string targetId =
-        current.data(objectIdRole).toString().toUtf8().toStdString();
     const QByteArray kind =
         mimeData->data(QString::fromLatin1(hierarchyClipboardMimeType));
 
@@ -24964,13 +22562,12 @@ void MainWindow::pasteHierarchySelection()
 }
 
 void MainWindow::moveHierarchyObject(const std::string& sourceId,
-                                     const std::string& targetId, int placementValue)
+                                     const std::string& targetId, Placement placement)
 {
     const auto* workspace = controller_.workspace();
     if (workspace == nullptr || sourceId.empty() || sourceId == targetId) {
         return;
     }
-    const auto placement = static_cast<HierarchyDropPlacement>(placementValue);
 
     if (const auto sourcePage = pagePosition(*workspace, sourceId)) {
         std::size_t insertion = workspace->addressSpaces.size();
@@ -24978,10 +22575,10 @@ void MainWindow::moveHierarchyObject(const std::string& sourceId,
             insertion = workspace->addressSpaces.size();
         } else if (const auto targetPage = pagePosition(*workspace, targetId)) {
             insertion = *targetPage +
-                (placement == HierarchyDropPlacement::aboveItem ? 0U : 1U);
+                (placement == Placement::before ? 0U : 1U);
         } else if (const auto targetBlock = blockPosition(*workspace, targetId)) {
             insertion = targetBlock->page +
-                (placement == HierarchyDropPlacement::aboveItem ? 0U : 1U);
+                (placement == Placement::before ? 0U : 1U);
         } else {
             return;
         }
@@ -25037,7 +22634,7 @@ void MainWindow::moveHierarchyObject(const std::string& sourceId,
     if (const auto targetBlock = blockPosition(*workspace, targetId)) {
         destinationPage = targetBlock->page;
         insertion = targetBlock->block +
-            (placement == HierarchyDropPlacement::aboveItem ? 0U : 1U);
+            (placement == Placement::before ? 0U : 1U);
     } else if (const auto targetPage = pagePosition(*workspace, targetId)) {
         destinationPage = *targetPage;
         insertion = workspace->addressSpaces[destinationPage].blocks.size();
@@ -25369,58 +22966,12 @@ void MainWindow::rebuildQuickNavigationMenu()
 
 void MainWindow::updateFavoritePresentation()
 {
-    if (favoriteToggleButton_ == nullptr ||
-        quickNavigationButton_ == nullptr ||
-        toggleFavoriteAction_ == nullptr) {
-        return;
-    }
+    if (!toggleFavoriteAction_) return;
     const bool valid = isNavigationObject(activeNavigationObjectId_);
     const bool favorite = valid &&
         std::ranges::find(favoriteObjectIds_, activeNavigationObjectId_) !=
             favoriteObjectIds_.end();
-    favoriteToggleButton_->setEnabled(valid);
-    favoriteToggleButton_->setText(
-        favorite ? QStringLiteral("\u2605") : QStringLiteral("\u2606"));
-    favoriteToggleButton_->setToolTip(
-        !valid
-            ? QStringLiteral("Select a Page, Block, or Register")
-            : (favorite
-                   ? QStringLiteral("Remove %1 from Favorites")
-                         .arg(navigationObjectLabel(activeNavigationObjectId_))
-                   : QStringLiteral("Add %1 to Favorites")
-                         .arg(navigationObjectLabel(activeNavigationObjectId_))));
-    quickNavigationButton_->setEnabled(
-        !favoriteObjectIds_.empty() || !recentObjectIds_.empty());
-    const QString favoriteSummary =
-        favoriteObjectIds_.size() == 1
-            ? QStringLiteral(
-                  "1 Favorite")
-            : QStringLiteral(
-                  "%1 Favorites")
-                  .arg(
-                      favoriteObjectIds_
-                          .size());
-    const QString recentSummary =
-        recentObjectIds_.size() == 1
-            ? QStringLiteral(
-                  "1 recent object")
-            : QStringLiteral(
-                  "%1 recent objects")
-                  .arg(
-                      recentObjectIds_
-                          .size());
-    quickNavigationButton_->setToolTip(
-        QStringLiteral(
-            "Open %1 and %2 (Ctrl+K)")
-            .arg(
-                favoriteSummary,
-                recentSummary));
-    quickNavigationButton_->setAccessibleName(
-        QStringLiteral(
-            "Navigate: %1, %2")
-            .arg(
-                favoriteSummary,
-                recentSummary));
+    quickNavigationMenu_->setEnabled(!favoriteObjectIds_.empty() || !recentObjectIds_.empty());
     toggleFavoriteAction_->setEnabled(valid);
     toggleFavoriteAction_->setText(
         !valid
@@ -25431,8 +22982,7 @@ void MainWindow::updateFavoritePresentation()
                          "Remove Selected Object from Favorites")
                    : QStringLiteral(
                          "Add Selected Object to Favorites")));
-    toggleFavoriteAction_->setToolTip(
-        favoriteToggleButton_->toolTip());
+    toggleFavoriteAction_->setToolTip(toggleFavoriteAction_->text());
 }
 
 bool MainWindow::fieldEditContext() const
@@ -25467,7 +23017,7 @@ bool MainWindow::fieldEditContext() const
     return lastCellTable_ != enumView_ &&
         fieldEditContextActive_ &&
         fieldPanel_ != nullptr &&
-        WorkbenchControls::panelRequestedVisible(fieldPanel_) &&
+        !fieldPanel_->isHidden() &&
         fieldsAreOpen;
 }
 
@@ -25653,10 +23203,10 @@ void MainWindow::updateEditActions()
     saveAction_->setToolTip(
         controller_.hasExternalProjectChange()
             ? QStringLiteral(
-                  "The project changed on disk. Save will ask "
-                  "which version to keep before writing.")
+                  "The project changed on disk. Review changes in Diff. "
+                  "Use Resolve save... after review to choose which version to keep.")
             : QStringLiteral(
-                  "Save the Workbench model and refresh read-only outputs."));
+                  "Save the Csrio model and refresh read-only outputs."));
     duplicateAction_->setEnabled(hasWorkspace);
     undoAction_->setEnabled(controller_.canUndo());
     redoAction_->setEnabled(controller_.canRedo());
@@ -25681,9 +23231,6 @@ void MainWindow::updateEditActions()
             focus,
             globalSearchEdit_,
             searchCompleter_);
-    const bool directHierarchyContext =
-        focusBelongsToWidgetOutsidePopup(
-            focus, hierarchyView_);
     const bool directRegisterContext =
         focusBelongsToWidgetOutsidePopup(
             focus, registerView_);
@@ -25707,7 +23254,6 @@ void MainWindow::updateEditActions()
             nullptr ||
         focusUsesChoiceEditor(focus);
     const bool useRememberedTable =
-        !directHierarchyContext &&
         !directRegisterContext &&
         !directFieldContext &&
         !directEnumContext &&
@@ -25723,12 +23269,6 @@ void MainWindow::updateEditActions()
           lastCommandView_ ==
               diffView_) &&
          lastCommandView_->isVisible());
-    const bool hierarchyContext =
-        directHierarchyContext ||
-        (useRememberedTable &&
-         lastCommandView_ ==
-             hierarchyView_ &&
-         hierarchyView_->isVisible());
     const bool registerContext =
         directRegisterContext ||
         (useRememberedTable &&
@@ -25740,7 +23280,6 @@ void MainWindow::updateEditActions()
          lastCommandView_ == enumView_ &&
          enumView_->isVisible());
     const bool fieldContext =
-        !hierarchyContext &&
         !enumContext &&
         fieldEditContext();
     const bool registerAddContext =
@@ -25900,25 +23439,6 @@ void MainWindow::updateEditActions()
                       currentName);
         targetKind =
             QStringLiteral("Enum Value");
-    } else if (hierarchyContext) {
-        const QString label =
-            navigationObjectLabel(
-                activeNavigationObjectId_);
-        operationTarget =
-            label.isEmpty()
-            ? QStringLiteral("Workspace")
-            : label;
-        if (!selectedBlockId_.empty()) {
-            targetKind =
-                QStringLiteral("Block");
-        } else if (
-            !selectedAddressId_.empty()) {
-            targetKind =
-                QStringLiteral("Page");
-        } else {
-            targetKind =
-                QStringLiteral("Workspace");
-        }
     } else if (registerContext &&
                registerIds.size() > 1) {
         const auto* reg =
@@ -26031,15 +23551,6 @@ void MainWindow::updateEditActions()
             : 0U,
         QStringLiteral(
             "Field"));
-    if (activeContextLabel_ != nullptr) {
-        activeContextLabel_->setText(
-            QStringLiteral("Selected: %1")
-                .arg(operationTarget));
-        activeContextLabel_->setToolTip(
-            QStringLiteral(
-                "Object and range commands currently target %1. Copy and paste use an active text editor before this selection.")
-                .arg(operationTarget));
-    }
     const bool registerDeleteContext =
         targetKind ==
         QStringLiteral("Register");
@@ -26126,12 +23637,9 @@ void MainWindow::updateEditActions()
            !deletesAllCompoundMembers)
         : (enumContext
                ? !enumValueIds.empty()
-               : (hierarchyContext
-                      ? (!selectedAddressId_.empty() ||
-                         !selectedBlockId_.empty())
                       : (registerContext &&
                          !registerIds.empty() &&
-                         registersShareParent)));
+                        registersShareParent));
     deleteAction_->setEnabled(
         hasWorkspace &&
         canDeleteTarget);
@@ -26315,15 +23823,7 @@ void MainWindow::updateEditActions()
         lineEditContext
         ? QStringLiteral(
               "Copy Selected Text")
-        : (hierarchyContext
-        ? QStringLiteral(
-              "Copy Selected %1")
-              .arg(
-                  targetKind.isEmpty()
-                  ? QStringLiteral(
-                        "Object")
-                  : targetKind)
-        : resultCellContext
+            : (resultCellContext
         ? QStringLiteral(
               "Copy Selected Result Cells")
         : QStringLiteral(
@@ -26332,55 +23832,11 @@ void MainWindow::updateEditActions()
         lineEditContext
         ? QStringLiteral(
               "Paste into Text")
-        : (hierarchyContext
-        ? (hierarchyClipboardValid_ &&
-                   hierarchyClipboardKind_ ==
-                       QByteArrayLiteral(
-                           "page")
-               ? QStringLiteral(
-                     "Paste Page")
-               : (hierarchyClipboardValid_ &&
-                          hierarchyClipboardKind_ ==
-                              QByteArrayLiteral(
-                                  "block")
-                      ? QStringLiteral(
-                            "Paste Register Block")
-                      : QStringLiteral(
-                            "Paste Page / Block")))
-        : resultCellContext
+            : (resultCellContext
         ? QStringLiteral(
               "Paste Unavailable (Read-only Results)")
         : QStringLiteral(
               "Paste into Selected Cells")));
-    const bool hierarchyCopyable =
-        targetKind ==
-            QStringLiteral("Page") ||
-        targetKind ==
-            QStringLiteral("Block");
-    const bool hierarchyClipboardContext =
-        hierarchyContext &&
-        !lineEditContext;
-    const std::string hierarchyTargetId =
-        hierarchyView_ != nullptr &&
-                hierarchyView_
-                    ->currentIndex()
-                    .isValid()
-        ? hierarchyView_
-              ->currentIndex()
-              .data(objectIdRole)
-              .toString()
-              .toUtf8()
-              .toStdString()
-        : std::string{};
-    const HierarchyPasteDestination
-        hierarchyDestination =
-            workspace != nullptr &&
-                    hierarchyClipboardValid_
-            ? hierarchyPasteDestination(
-                  *workspace,
-                  hierarchyTargetId,
-                  hierarchyClipboardKind_)
-            : HierarchyPasteDestination{};
     if (lineEditContext) {
         copyAction_->setEnabled(
             true);
@@ -26395,47 +23851,6 @@ void MainWindow::updateEditActions()
                       "Paste clipboard text into the active editor")
                 : QStringLiteral(
                       "The clipboard contains no text"));
-    } else if (
-        hierarchyClipboardContext) {
-        copyAction_->setEnabled(
-            hierarchyCopyable);
-        pasteAction_->setEnabled(
-            hierarchyClipboardValid_ &&
-            hierarchyDestination.valid);
-        copyAction_->setToolTip(
-            hierarchyCopyable
-                ? QStringLiteral(
-                      "Copy the complete selected %1, including all contained objects")
-                      .arg(targetKind)
-                : QStringLiteral(
-                      "Select a Page or Register Block to copy"));
-        pasteAction_->setToolTip(
-            !hierarchyClipboardPresent_
-                ? QStringLiteral(
-                      "Copy a Page or Register Block first")
-            : !hierarchyClipboardValid_
-                ? QStringLiteral(
-                      "The clipboard contains invalid or incompatible Page / Block data")
-            : !hierarchyDestination.valid
-                ? (hierarchyClipboardKind_ ==
-                           QByteArrayLiteral(
-                               "block")
-                       ? QStringLiteral(
-                             "Select a destination Page or Register Block")
-                       : QStringLiteral(
-                             "Select the Workspace, a Page, or a Register Block"))
-                : QStringLiteral(
-                      "Paste %1 %2")
-                      .arg(
-                          hierarchyClipboardKind_ ==
-                                  QByteArrayLiteral(
-                                      "page")
-                              ? QStringLiteral(
-                                    "Page")
-                              : QStringLiteral(
-                                    "Register Block"),
-                          hierarchyDestination
-                              .description));
     } else if (
         cellCommandView != nullptr) {
         copyAction_->setEnabled(
@@ -26864,7 +24279,7 @@ void MainWindow::closeEvent(QCloseEvent* event)
         }
         controller_.finishPendingWorkbookSave();
     } else {
-        controller_.discardRecoveryDraft();
+        controller_.discardCurrentEditBackup();
     }
 
     saveUiState();
@@ -26874,6 +24289,10 @@ void MainWindow::closeEvent(QCloseEvent* event)
 
 void MainWindow::selectRegister(const std::string& id)
 {
+    if (!toolsOpen()) {
+        handbook_->locateObject(fromUtf8(id));
+        return;
+    }
     for (int row = 0; row < registerModel_->rowCount(); ++row) {
         if (registerModel_->index(row, 0).data(objectIdRole).toString().toUtf8().toStdString() ==
             id) {
@@ -26886,6 +24305,10 @@ void MainWindow::selectRegister(const std::string& id)
 
 void MainWindow::selectField(const std::string& id)
 {
+    if (!toolsOpen()) {
+        handbook_->locateObject(fromUtf8(id));
+        return;
+    }
     for (int row = 0; row < fieldModel_->rowCount(); ++row) {
         if (fieldModel_->index(row, 0).data(objectIdRole).toString().toUtf8().toStdString() == id) {
             fieldView_->setCurrentIndex(fieldModel_->index(row, 0));
@@ -26897,20 +24320,16 @@ void MainWindow::selectField(const std::string& id)
 
 void MainWindow::beginHierarchyRename(const std::string& id)
 {
-    const std::filesystem::path manifestPath = controller_.manifestPath();
-    QTimer::singleShot(0, this, [this, id, manifestPath] {
-        const QModelIndex current = hierarchyView_->currentIndex();
-        if (controller_.manifestPath() != manifestPath || !current.isValid() ||
-            current.data(objectIdRole).toString().toUtf8().toStdString() != id) {
-            return;
-        }
-        hierarchyView_->setFocus(Qt::OtherFocusReason);
-        hierarchyView_->edit(current);
-    });
+    handbook_->locateObject(fromUtf8(id));
+    editProperties(id);
 }
 
 void MainWindow::beginRegisterRename(const std::string& id)
 {
+    if (!rangeRequested_) {
+        handbook_->renameObject(fromUtf8(id));
+        return;
+    }
     const std::filesystem::path manifestPath = controller_.manifestPath();
     QTimer::singleShot(0, this, [this, id, manifestPath] {
         if (controller_.manifestPath() != manifestPath) {
@@ -26934,6 +24353,10 @@ void MainWindow::beginRegisterRename(const std::string& id)
 
 void MainWindow::beginFieldRename(const std::string& id)
 {
+    if (!toolsOpen()) {
+        handbook_->renameObject(fromUtf8(id));
+        return;
+    }
     const std::string registerId = selectedRegisterId_;
     const std::filesystem::path manifestPath = controller_.manifestPath();
     QTimer::singleShot(0, this, [this, id, registerId, manifestPath] {

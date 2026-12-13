@@ -372,13 +372,12 @@ private slots:
             QTRY_COMPARE(writer.state().value("selectedId").toString(), QStringLiteral("field-error"));
             QVERIFY(writer.key(VK_UP));
             QTRY_COMPARE(writer.state().value("selectedId").toString(), QStringLiteral("field-ready"));
-            QVERIFY(writer.key(VK_END));
             QVERIFY(writer.key(VK_F2));
             QTRY_VERIFY(writer.state().value("activeEditor").toBool());
             QVERIFY(writer.key('A', true));
             QVERIFY(writer.type("RECOVER_NODE"));
             QVERIFY(writer.state().value("activeEditor").toBool());
-            QVERIFY(writer.key(VK_RETURN));
+            QVERIFY(writer.key(VK_RETURN, true));
             QTRY_VERIFY(writer.state().value("dirty").toBool());
             const QDir drafts(QFileInfo(files.a).absoluteDir().filePath(".regmap-workbench"));
             QTRY_COMPARE_WITH_TIMEOUT(drafts.entryList({"*.meta.json"}, QDir::Files).size(), 1, 6000);
@@ -422,8 +421,7 @@ private slots:
         QTRY_COMPARE(a.state().value("selectedId").toString(), "field-error");
         QVERIFY(a.key(VK_UP));
         QTRY_COMPARE(a.state().value("selectedId").toString(), "field-ready");
-        // End selects the actual field Description cell and F2 opens its delegate.
-        QVERIFY(a.key(VK_END));
+        // F2 opens the selected field's inline description editor.
         QVERIFY(a.key(VK_F2));
         QTRY_VERIFY(a.state().value("activeEditor").toBool());
         QVERIFY(a.key('A', true));
@@ -448,7 +446,6 @@ private slots:
         QCOMPARE(other.value("selectedId").toString(), "reg-control");
         QCOMPARE(other.value("workspaceId").toString(), "workspace-b");
         QVERIFY(!other.value("dirty").toBool());
-        QVERIFY(b.key(VK_HOME));
         QVERIFY(b.key(VK_F2));
         QTRY_VERIFY(b.state().value("activeEditor").toBool());
         QVERIFY(b.key('A', true));
@@ -466,7 +463,7 @@ private slots:
         QVERIFY(resumed.value("activeEditor").toBool());
         QVERIFY(!resumed.value("dirty").toBool());
         QTRY_VERIFY(a.ownsFocus());
-        QVERIFY(a.key(VK_RETURN));
+        QVERIFY(a.key(VK_RETURN, true));
         QTRY_VERIFY(a.state().value("dirty").toBool());
         QCOMPARE(fieldProperty(files.a, "field-ready", true), "Hardware is ready.");
         QVERIFY(a.key('Z', true));
@@ -532,7 +529,6 @@ private slots:
         QVERIFY2(node.ready(), qPrintable(node.detail));
         QCOMPARE(node.op("activate", "activated").value("selectedId").toString(), "field-ready");
         QTRY_VERIFY(node.ownsFocus());
-        QVERIFY(node.key(VK_END));
         QVERIFY(node.key(VK_F2));
         QTRY_VERIFY(node.state().value("activeEditor").toBool());
         QVERIFY(node.key('A', true));
@@ -540,7 +536,7 @@ private slots:
         QTest::qWait(60);
         const auto formerSurface = hwnd(node.surface.winId());
         if (explicitRelease) {
-            QVERIFY(node.key(VK_RETURN));
+            QVERIFY(node.key(VK_RETURN, true));
             QTRY_VERIFY(node.state().value("dirty").toBool());
             QVERIFY(!node.op("release", "released").isEmpty());
         } else {

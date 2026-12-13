@@ -14,6 +14,7 @@
 #include "regmap/core/model_tokens.hpp"
 #include "regmap/core/project.hpp"
 #include "regmap/core/project_creation.hpp"
+#include "regmap/core/register_move.hpp"
 #include "regmap/core/serialization.hpp"
 #include "regmap/core/sync_diff.hpp"
 #include "regmap/core/validation.hpp"
@@ -31,6 +32,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <limits>
@@ -2918,8 +2920,8 @@ matchObject(
     return false;
 }
 
-void refreshWorkspaceFieldResetValues(
-    Workspace& workspace);
+void refreshRegisterFieldResetValues(Register& reg);
+void refreshFieldLayout(Workspace& workspace, const std::string& fieldId, bool moved);
 
 [[nodiscard]] bool setObjectProperty(
     Workspace& workspace,
@@ -2975,10 +2977,7 @@ void refreshWorkspaceFieldResetValues(
             property,
             value,
             error);
-        if (updated) {
-            refreshWorkspaceFieldResetValues(
-                workspace);
-        }
+        if (updated) refreshRegisterFieldResetValues(*reg);
         return updated;
     }
     if (auto* field =
@@ -2986,16 +2985,16 @@ void refreshWorkspaceFieldResetValues(
                 workspace, objectId)) {
         kind =
             QStringLiteral("field");
+        const auto oldLsb = field->lsb;
+        const auto oldMsb = field->msb;
         const bool updated =
             setFieldProperty(
             *field,
             property,
             value,
             error);
-        if (updated) {
-            refreshWorkspaceFieldResetValues(
-                workspace);
-        }
+        if (updated && (oldLsb != field->lsb || oldMsb != field->msb))
+            refreshFieldLayout(workspace, objectId, oldLsb != field->lsb);
         return updated;
     }
     if (auto* enumValue =
@@ -3058,6 +3057,7 @@ registerPlacementExtent(
 struct BlockPlacementInterval {
     std::uint64_t first{0};
     std::uint64_t last{0};
+    bool empty{false};
 };
 
 [[nodiscard]] std::optional<std::uint64_t>
@@ -3085,10 +3085,7 @@ blockPlacementAllocation(
         allocation =
             std::max(allocation, end);
     }
-    return allocation == 0
-        ? std::optional<std::uint64_t>{
-              1}
-        : std::optional{allocation};
+    return allocation;
 }
 
 [[nodiscard]] std::optional<
@@ -3098,6 +3095,8 @@ blockPlacementInterval(
 {
     const auto allocation =
         blockPlacementAllocation(block);
+    if (allocation && *allocation == 0)
+        return BlockPlacementInterval{block.baseAddress, block.baseAddress, true};
     std::uint64_t last = 0;
     if (!allocation ||
         placementAdditionOverflows(
@@ -3143,7 +3142,8 @@ blockPlacementInterval(
     const BlockPlacementInterval& left,
     const BlockPlacementInterval& right)
 {
-    return left.first <= right.last &&
+    return !left.empty && !right.empty &&
+        left.first <= right.last &&
         right.first <= left.last;
 }
 
@@ -3251,206 +3251,72 @@ addressSpaceContainingBlock(
     return nullptr;
 }
 
-struct RegisterPlacementLimit {
-    bool valid{false};
-    std::optional<std::uint64_t>
-        exclusiveEnd;
-};
-
-[[nodiscard]] RegisterPlacementLimit
-registerPlacementLimit(
-    const Workspace& workspace,
-    const RegisterBlock& block)
-{
-    const AddressSpace* page =
-        addressSpaceContainingBlock(
-            workspace, block.id);
-    if (page == nullptr ||
-        page->addressWidth == 0 ||
-        page->addressWidth > 64 ||
-        (block.size.has_value() &&
-         *block.size == 0)) {
-        return {};
-    }
-
-    std::uint64_t absoluteBlockBase = 0;
-    if (placementAdditionOverflows(
-            page->baseAddress,
-            block.baseAddress,
-            absoluteBlockBase)) {
-        return {};
-    }
-
-    std::optional<std::uint64_t>
-        pageCapacity;
-    if (page->addressWidth < 64) {
-        const std::uint64_t pageEnd =
-            std::uint64_t{1}
-            << page->addressWidth;
-        if (absoluteBlockBase >=
-            pageEnd) {
-            return {};
-        }
-        pageCapacity =
-            pageEnd -
-            absoluteBlockBase;
-    } else if (absoluteBlockBase != 0) {
-        pageCapacity =
-            std::numeric_limits<
-                std::uint64_t>::max() -
-            absoluteBlockBase +
-            1U;
-    }
-
-    std::optional<std::uint64_t> limit =
-        block.size;
-    if (pageCapacity &&
-        (!limit ||
-         *pageCapacity < *limit)) {
-        limit = pageCapacity;
-    }
-    return RegisterPlacementLimit{
-        true, limit};
-}
-
 [[nodiscard]] std::optional<std::uint64_t>
-availableAutomaticRegisterOffset(
-    const RegisterBlock& block,
-    std::uint64_t desiredStart,
-    std::uint64_t span,
-    const RegisterPlacementLimit& limit)
+automaticRegisterOffset(const Workspace& workspace, const RegisterBlock& block, const Register& reg)
 {
-    if (!limit.valid || span == 0) {
-        return std::nullopt;
-    }
-    const auto align =
-        [](std::uint64_t value)
-        -> std::optional<std::uint64_t> {
-        constexpr std::uint64_t
-            alignment = 4;
-        const std::uint64_t remainder =
-            value % alignment;
-        if (remainder == 0) {
-            return value;
+    const auto* page = addressSpaceContainingBlock(workspace, block.id);
+    const auto span = registerPlacementExtent(reg);
+    if (!page || !page->addressWidth || page->addressWidth > 64 ||
+        !span || !*span || block.size == 0) return std::nullopt;
+
+    // Inclusive byte endpoints keep the last aligned slot representable even on a 64-bit Page.
+    constexpr auto max = std::numeric_limits<std::uint64_t>::max();
+    const auto pageLast = max >> (64 - page->addressWidth);
+    std::uint64_t base = 0;
+    if (placementAdditionOverflows(page->baseAddress, block.baseAddress, base) ||
+        base > pageLast) return std::nullopt;
+    auto limit = pageLast - base;
+    if (block.size) limit = std::min(limit, *block.size - 1);
+    if (*span - 1 > limit) return std::nullopt;
+    const auto lastStart = limit - (*span - 1);
+
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> occupied;
+    std::uint64_t append = 0;
+    const auto reserve = [&](std::uint64_t first, std::uint64_t size) {
+        std::uint64_t last = 0;
+        if (!size || placementAdditionOverflows(first, size - 1, last)) return false;
+        if (last >= block.baseAddress && first <= block.baseAddress + limit) {
+            occupied.emplace_back(std::max(first, block.baseAddress) - block.baseAddress,
+                                  last - block.baseAddress);
         }
-        std::uint64_t aligned = 0;
-        return placementAdditionOverflows(
-                   value,
-                   alignment - remainder,
-                   aligned)
-            ? std::nullopt
-            : std::optional{aligned};
+        return true;
     };
-    auto candidate =
-        align(desiredStart);
-    if (!candidate) {
-        return std::nullopt;
-    }
-
-    std::vector<std::pair<
-        std::uint64_t,
-        std::uint64_t>> occupied;
-    occupied.reserve(
-        block.registers.size());
-    for (const auto& existing :
-         block.registers) {
-        const auto extent =
-            registerPlacementExtent(
-                existing);
-        std::uint64_t end = 0;
-        if (!extent ||
-            placementAdditionOverflows(
-                existing.offset,
-                *extent,
-                end)) {
-            return std::nullopt;
-        }
-        occupied.emplace_back(
-            existing.offset, end);
-    }
-    std::ranges::sort(occupied);
-
-    const auto fits =
-        [&limit, span](
-            std::uint64_t start) {
-            std::uint64_t end = 0;
-            return !placementAdditionOverflows(
-                       start, span, end) &&
-                (!limit.exclusiveEnd ||
-                 end <=
-                     *limit.exclusiveEnd);
-        };
-    for (const auto& [first, last] :
-         occupied) {
-        if (last <= *candidate) {
+    for (const auto& sibling : page->blocks) {
+        const bool own = sibling.id == block.id;
+        if (!own && sibling.size) {
+            if (!reserve(sibling.baseAddress, *sibling.size)) return std::nullopt;
             continue;
         }
-        std::uint64_t candidateEnd = 0;
-        if (!placementAdditionOverflows(
-                *candidate,
-                span,
-                candidateEnd) &&
-            candidateEnd <= first &&
-            fits(*candidate)) {
-            return candidate;
-        }
-        candidate =
-            align(std::max(
-                *candidate, last));
-        if (!candidate) {
-            return std::nullopt;
+        for (const auto& existing : sibling.registers) {
+            const auto size = registerPlacementExtent(existing);
+            std::uint64_t first = 0;
+            if (!size || placementAdditionOverflows(sibling.baseAddress, existing.offset, first) ||
+                !reserve(first, *size)) return std::nullopt;
+            if (own) {
+                const auto last = existing.offset + (*size - 1);
+                append = std::max(append, last == max ? max : last + 1);
+            }
         }
     }
-    return fits(*candidate)
-        ? candidate
-        : std::nullopt;
-}
-
-[[nodiscard]] std::optional<std::uint64_t>
-automaticRegisterOffset(
-    const Workspace& workspace,
-    const RegisterBlock& block,
-    const Register& reg)
-{
-    const auto span =
-        registerPlacementExtent(reg);
-    const RegisterPlacementLimit limit =
-        registerPlacementLimit(
-            workspace, block);
-    if (!span || !limit.valid) {
-        return std::nullopt;
-    }
-
-    std::uint64_t appendOffset = 0;
-    for (const auto& existing :
-         block.registers) {
-        const auto extent =
-            registerPlacementExtent(
-                existing);
-        std::uint64_t end = 0;
-        if (!extent ||
-            placementAdditionOverflows(
-                existing.offset,
-                *extent,
-                end)) {
-            return std::nullopt;
+    std::ranges::sort(occupied);
+    const auto available = [&](std::uint64_t start) -> std::optional<std::uint64_t> {
+        const auto align = [](std::uint64_t value) {
+            return value > max - 3 ? max : (value + 3) & ~std::uint64_t{3};
+        };
+        auto candidate = align(start);
+        for (const auto& [first, last] : occupied) {
+            if (candidate > lastStart) return std::nullopt;
+            if (last < candidate) continue;
+            if (candidate < first && first - candidate >= *span) return candidate;
+            if (last == max) return std::nullopt;
+            candidate = align(last + 1);
         }
-        appendOffset =
-            std::max(
-                appendOffset, end);
+        return candidate <= lastStart ? std::optional{candidate} : std::nullopt;
+    };
+    if (append != 0) {
+        if (const auto result = available(append)) return result;
     }
-    if (const auto appended =
-            availableAutomaticRegisterOffset(
-                block,
-                appendOffset,
-                *span,
-                limit)) {
-        return appended;
-    }
-    return appendOffset == 0
-        ? std::nullopt
-        : availableAutomaticRegisterOffset(
-              block, 0, *span, limit);
+    return available(0);
 }
 
 void sortFieldsByBit(
@@ -3671,19 +3537,26 @@ void refreshRegisterFieldResetValues(
     }
 }
 
-void refreshWorkspaceFieldResetValues(
-    Workspace& workspace)
+void refreshFieldLayout(Workspace& workspace, const std::string& fieldId, bool moved)
 {
-    for (auto& page :
-         workspace.addressSpaces) {
-        for (auto& block : page.blocks) {
-            for (auto& reg :
-                 block.registers) {
-                refreshRegisterFieldResetValues(
-                    reg);
+    auto* owner = fieldOwnerRegister(workspace, fieldId);
+    if (!owner) return;
+    if (moved) {
+        // Only reposition siblings of the edited field. Other declaration orders
+        // (including explicit orders in imported projects) must be preserved.
+        const auto sortSiblings = [&](const auto& self, std::vector<Field>& fields) -> bool {
+            for (auto& field : fields) {
+                if (field.id == fieldId) {
+                    sortFieldsByBit(fields);
+                    return true;
+                }
+                if (self(self, field.members)) return true;
             }
-        }
+            return false;
+        };
+        sortSiblings(sortSiblings, owner->fields);
     }
+    refreshRegisterFieldResetValues(*owner);
 }
 
 [[nodiscard]] bool requireCreationName(
@@ -4264,10 +4137,10 @@ void refreshWorkspaceFieldResetValues(
     const QJsonObject& value,
     QString& error)
 {
-    if (id.isEmpty()) {
+    if (!isValidStableId(id.toStdString())) {
         error =
             QStringLiteral(
-                "Add operation 'id' must be a non-empty stable ID.");
+                "Add operation 'id' must be a non-empty stable ID without whitespace.");
         return false;
     }
     if (!findObjectJson(
@@ -4387,6 +4260,7 @@ template <typename Value>
     bool automaticPlacement,
     QString& kind,
     QString& previousParentId,
+    QJsonArray& offsetChanges,
     bool& changed,
     QString& error)
 {
@@ -4440,6 +4314,14 @@ template <typename Value>
     const std::string targetId =
         parentId.toUtf8()
             .toStdString();
+
+    // Detaching for allocation must not turn a no-op into a sibling reorder.
+    const auto originalPosition = [&](const auto& siblings) -> std::optional<std::ptrdiff_t> {
+        if (!automaticPlacement || beforeId || parentId != previousParentId) return std::nullopt;
+        const auto it = std::ranges::find_if(siblings, [&](const auto& item) { return item.id == objectId; });
+        if (it == siblings.end()) return std::nullopt;
+        return it - siblings.begin();
+    };
 
     if (kind ==
         QStringLiteral("page")) {
@@ -4496,15 +4378,14 @@ template <typename Value>
         const RegisterBlock* source =
             findRegisterBlock(
                 workspace, objectId);
-        if (source == nullptr ||
-            findAddressSpace(
-                workspace,
-                targetId) == nullptr) {
+        const auto* destination = findAddressSpace(workspace, targetId);
+        if (source == nullptr || !destination) {
             error =
                 QStringLiteral(
                     "A block parent_id must identify an existing page.");
             return false;
         }
+        const auto original = originalPosition(destination->blocks);
         RegisterBlock moved = *source;
         if (automaticPlacement &&
             (!moved.size ||
@@ -4551,8 +4432,11 @@ template <typename Value>
                                 target->name));
                 return false;
             }
-            moved.baseAddress =
-                *placement;
+            if (original && moved.baseAddress == *placement) {
+                target->blocks.insert(target->blocks.begin() + *original, std::move(moved));
+                return true;
+            }
+            moved.baseAddress = *placement;
         }
         if (!insertMovedObject(
                 target->blocks,
@@ -4616,67 +4500,33 @@ template <typename Value>
                 return false;
             }
 
-            std::vector<std::uint64_t>
-                movableOffsets;
-            for (const auto& reg :
-                 target->registers) {
-                if (!reg.addressFixed) {
-                    movableOffsets.push_back(
-                        reg.offset);
-                }
-            }
-            std::ranges::sort(
-                movableOffsets);
-
-            Register moved = *source;
-            std::vector<Register> reordered =
-                target->registers;
-            const auto detached =
-                std::ranges::find_if(
-                    reordered,
-                    [&objectId](
-                        const Register& reg) {
-                        return reg.id ==
-                            objectId;
-                    });
-            reordered.erase(detached);
-            if (!insertMovedObject(
-                    reordered,
-                    std::move(moved),
-                    beforeId,
-                    QStringLiteral(
-                        "register"),
-                    error)) {
+            const auto moves = moveRegisterSlots(
+                target->registers, {objectId}, beforeId->toStdString(), RegisterSlotOrder::address);
+            if (!moves) {
+                error = QStringLiteral("Move before_id '%1' must identify a register sibling in the destination parent.")
+                            .arg(*beforeId);
                 return false;
             }
-            std::size_t offsetIndex = 0;
-            for (auto& reg : reordered) {
-                if (!reg.addressFixed) {
-                    reg.offset =
-                        movableOffsets.at(
-                            offsetIndex++);
-                }
+            for (const auto& move : *moves) {
+                offsetChanges.append(QJsonObject{{"id", fromUtf8(move.id)},
+                                                 {"before", hex(move.before)}, {"after", hex(move.after)}});
             }
-            sortByOffsetAndId(
-                reordered);
-            target->registers =
-                std::move(reordered);
-            changed = true;
+            changed = !moves->empty();
             return true;
         }
         const Register* source =
             findRegister(
                 workspace, objectId);
-        if (source == nullptr ||
-            findRegisterBlock(
-                workspace,
-                targetId) == nullptr) {
+        auto* destination = findRegisterBlock(workspace, targetId);
+        if (source == nullptr || !destination) {
             error =
                 QStringLiteral(
                     "A register parent_id must identify an existing block.");
             return false;
         }
         Register moved = *source;
+        // Recomputing an offset within a block does not reorder its document rows.
+        const auto original = originalPosition(destination->registers);
         if (!removeObject(
                 workspace,
                 objectId)) {
@@ -4715,6 +4565,12 @@ template <typename Value>
                             fromUtf8(
                                 target->name));
                 return false;
+            }
+            if (original) {
+                changed = moved.offset != *placement;
+                moved.offset = *placement;
+                target->registers.insert(target->registers.begin() + *original, std::move(moved));
+                return true;
             }
             moved.offset = *placement;
         }
@@ -4780,7 +4636,13 @@ template <typename Value>
             return false;
         }
 
+        const auto original = originalPosition(targetRegister ? targetRegister->fields : targetField->members);
         Field moved = *source;
+        const auto restoreIfUnmoved = [&](std::vector<Field>& siblings, std::uint32_t lsb) {
+            if (!original || moved.lsb != lsb) return false;
+            siblings.insert(siblings.begin() + *original, std::move(moved));
+            return true;
+        };
         if (!removeObject(
                 workspace,
                 objectId)) {
@@ -4825,6 +4687,7 @@ template <typename Value>
                                     target->name));
                     return false;
                 }
+                if (restoreIfUnmoved(target->fields, *placement)) return true;
                 moved.lsb = *placement;
                 moved.msb =
                     static_cast<
@@ -4893,6 +4756,7 @@ template <typename Value>
                                     target->name));
                     return false;
                 }
+                if (restoreIfUnmoved(target->members, *placement)) return true;
                 moved.lsb = *placement;
                 moved.msb =
                     static_cast<
@@ -5536,10 +5400,10 @@ template <typename Value,
                 "The workspace root cannot be copied.");
         return false;
     }
-    if (newId.isEmpty()) {
+    if (!isValidStableId(newId.toStdString())) {
         error =
             QStringLiteral(
-                "Copy operation 'new_id' must be a non-empty stable ID.");
+                "Copy operation 'new_id' must be a non-empty stable ID without whitespace.");
         return false;
     }
     if (parentId.isEmpty()) {
@@ -10603,14 +10467,13 @@ void writeTextResponse(
             sawWorkspaceId = true;
             options.workspaceId =
                 arguments.at(++index);
-            if (options.workspaceId
-                    .isEmpty() ||
+            if (!isValidStableId(options.workspaceId.toStdString()) ||
                 options.workspaceId
                     .startsWith(
                         QStringLiteral("--"))) {
                 error =
                     QStringLiteral(
-                        "--workspace-id requires a non-empty value.");
+                        "--workspace-id requires a non-empty stable ID without whitespace.");
                 return false;
             }
             continue;
@@ -11041,38 +10904,103 @@ resolveOperationObjectReference(
     return referencedId.toString();
 }
 
+[[nodiscard]] bool checkOperationKeys(const QString& op, const QJsonObject& operation, bool preflight, QString& error)
+{
+    struct Shape { std::set<QString> required, optional; };
+    static const std::map<QString, Shape> shapes{
+        {"set", {{"id","property","value"}, {"ref"}}},
+        {"add", {{"kind","id","parent_id","value"}, {"ref"}}},
+        {"copy", {{"id","parent_id","new_id"}, {"ref","value","unique_name"}}},
+        {"move", {{"id","parent_id"}, {"ref","before_id","placement"}}},
+        {"remove", {{"id"}, {"ref","cascade"}}},
+        {"set-many", {{"select","expect_count","values"}, {}}},
+        {"remove-many", {{"select","expect_count"}, {"cascade"}}},
+        {"reorder", {{"id","before_id"}, {"ref","parent_id"}}}};
+    const auto found = shapes.find(op);
+    if (found == shapes.end()) {
+        if (!preflight) return true; // The executor reports its original unsupported-op diagnostic.
+        error = "Unknown operation '" + op + "'.";
+        return false;
+    }
+    const auto& shape = found->second;
+    for (auto it = operation.begin(); it != operation.end(); ++it) {
+        if (it.key() != "op" && !shape.required.contains(it.key()) && !shape.optional.contains(it.key())) {
+            error = "Unknown JSON member '" + it.key() + "'.";
+            return false;
+        }
+    }
+    if (preflight) for (const auto& member : shape.required) {
+        if (!operation.contains(member)) { error = "Operation requires '" + member + "'."; return false; }
+    }
+    return true;
+}
+
+[[nodiscard]] bool parseBatchSelection(const QJsonObject& operation, ObjectSelector& selector, QString& error)
+{
+    if (!parseSelector(operation.value("select"), selector, error)) return false;
+    const auto expected = operation.value("expect_count");
+    if (!expected.isDouble() || expected.toDouble() < 0 || expected.toDouble() > 2147483647 ||
+        std::floor(expected.toDouble()) != expected.toDouble()) {
+        error = "Batch operation requires a non-negative integer expect_count.";
+        return false;
+    }
+    return true;
+}
+
 [[nodiscard]] bool preflightOperations(const Workspace& workspace, const QJsonArray& operations,
                                        qsizetype& failedIndex, QString& error)
 {
     const CliStage stage("preflight");
-    const std::map<QString, QStringList> required{
-        {"set", {"id","property","value"}}, {"add", {"kind","id","parent_id","value"}},
-        {"copy", {"id","parent_id","new_id"}}, {"move", {"id","parent_id"}}, {"remove", {"id"}},
-        {"set-many", {"select","expect_count","values"}}, {"remove-many", {"select","expect_count"}},
-        {"reorder", {"id","before_id"}}};
     std::set<QString> references;
+    QJsonArray prior;
     bool fixedStateUnchanged = true;
     for (qsizetype index = 0; index < operations.size(); ++index) {
         failedIndex = index;
         if (!operations[index].isObject()) { error = "Operation must be an object."; return false; }
-        const auto operation = operations[index].toObject(); const auto op = operation.value("op").toString();
-        const auto found = required.find(op);
-        if (found == required.end()) { error = "Unknown operation '" + op + "'."; return false; }
-        for (const auto& member : found->second) if (!operation.contains(member)) { error = "Operation requires '" + member + "'."; return false; }
+        const auto operation = operations[index].toObject();
+        const auto op = operation.value("op").toString();
+        if (!checkOperationKeys(op, operation, true, error)) return false;
         for (const auto* member : {"id","parent_id","before_id"}) {
             const auto value = operation.value(member);
-            if (!value.isObject()) continue;
-            const auto reference = value.toObject();
-            if (reference.contains("operation")) {
-                const auto target = reference.value("operation");
-                if (reference.size()!=1 || !target.isDouble() || target.toDouble()<0 ||
-                    std::floor(target.toDouble())!=target.toDouble() || target.toDouble()>=static_cast<double>(index)) {
-                    error = "Operation reference must identify an earlier operation."; return false;
-                }
-            } else if (reference.size()!=1 || !reference.value("ref").isString() || !references.contains(reference.value("ref").toString())) {
-                error = "Named reference must identify an earlier operation."; return false;
+            if (value.isUndefined() || (value.isNull() && std::string_view(member) == "before_id")) continue;
+            if (!resolveOperationObjectReference(value, prior, index, member, error)) return false;
+        }
+        for (const auto* member : {"kind","property"}) {
+            if (operation.contains(member) && operation.value(member).toString().isEmpty()) {
+                error = QStringLiteral("Operation '%1' must be a non-empty string.").arg(member);
+                return false;
             }
         }
+        if (op == "add" || op == "copy") {
+            const auto id = operation.value(op == "add" ? "id" : "new_id");
+            if (!isValidStableId(id.toString().toStdString())) {
+                error = "New ID must be a non-empty string without whitespace."; return false;
+            }
+            if (operation.contains("value") && !operation.value("value").isObject()) {
+                error = "Operation 'value' must be an object."; return false;
+            }
+        }
+        if (op == "set-many" || op == "remove-many") {
+            ObjectSelector selector;
+            if (!parseBatchSelection(operation, selector, error)) return false;
+            if (op == "set-many" && operation.value("values").toObject().isEmpty()) {
+                error = "set-many values must be a non-empty object."; return false;
+            }
+        }
+        for (const auto* member : {"unique_name","cascade"}) {
+            if (operation.contains(member) && !operation.value(member).isBool()) {
+                error = QStringLiteral("Operation '%1' must be a boolean.").arg(member);
+                return false;
+            }
+        }
+        if (operation.contains("placement") && operation.value("placement") != "auto") {
+            error = "Move placement must be 'auto'."; return false;
+        }
+        // Model the availability of result IDs without looking up objects or running mutations.
+        QJsonObject result;
+        if (operation.contains("id")) result.insert("id", "pending");
+        if (operation.contains("ref")) result.insert("ref", operation.value("ref"));
+        prior.append(result);
         if (operation.contains("ref")) {
             const auto ref = operation.value("ref"); const auto name = ref.toString();
             if (!ref.isString() || name.isEmpty() || name.trimmed()!=name || !references.insert(name).second) {
@@ -11164,6 +11092,7 @@ resolveOperationObjectReference(
                 return false;
             }
         }
+        if (!checkOperationKeys(op, operation, false, error)) return false;
         const auto appendChange =
             [&changes,
              &operationReference](
@@ -11179,16 +11108,9 @@ resolveOperationObjectReference(
                     std::move(change));
             };
         if (op == "set-many" || op == "remove-many") {
-            if (!hasOnlyKeys(operation, op == "set-many"
-                    ? std::set<QString>{"op", "select", "expect_count", "values"}
-                    : std::set<QString>{"op", "select", "expect_count", "cascade"}, error)) return false;
             ObjectSelector selector;
-            if (!parseSelector(operation.value("select"), selector, error)) return false;
+            if (!parseBatchSelection(operation, selector, error)) return false;
             const auto expected = operation.value("expect_count");
-            if (!expected.isDouble() || expected.toDouble() < 0 || expected.toDouble() > 2147483647 ||
-                std::floor(expected.toDouble()) != expected.toDouble()) {
-                error = "Batch operation requires a non-negative integer expect_count."; return false;
-            }
             const auto model = inspectModel(candidate);
             const auto selected = selectObjects(model, selector);
             if (!selected.error.empty()) { error = fromUtf8(selected.error); return false; }
@@ -11239,7 +11161,6 @@ resolveOperationObjectReference(
             continue;
         }
         if (op == "reorder") {
-            if (!hasOnlyKeys(operation, {"op","ref","id","parent_id","before_id"}, error)) return false;
             if (!operation.contains("before_id")) { error = "reorder requires before_id (null means end)."; return false; }
             const auto id = resolveOperationObjectReference(operation.value("id"), changes, index, "id", error);
             if (!id) return false;
@@ -11282,18 +11203,6 @@ resolveOperationObjectReference(
         }
         if (op ==
             QStringLiteral("set")) {
-            if (!hasOnlyKeys(
-                    operation,
-                    {QStringLiteral("op"),
-                     QStringLiteral("ref"),
-                     QStringLiteral("id"),
-                     QStringLiteral(
-                         "property"),
-                     QStringLiteral(
-                         "value")},
-                    error)) {
-                return false;
-            }
             const QJsonValue idValue =
                 operation.value(
                     QStringLiteral("id"));
@@ -11407,19 +11316,6 @@ resolveOperationObjectReference(
 
         if (op ==
             QStringLiteral("add")) {
-            if (!hasOnlyKeys(
-                    operation,
-                    {QStringLiteral("op"),
-                     QStringLiteral("ref"),
-                     QStringLiteral("kind"),
-                     QStringLiteral("id"),
-                     QStringLiteral(
-                         "parent_id"),
-                     QStringLiteral(
-                         "value")},
-                    error)) {
-                return false;
-            }
             const QJsonValue kindValue =
                 operation.value(
                     QStringLiteral("kind"));
@@ -11544,22 +11440,6 @@ resolveOperationObjectReference(
 
         if (op ==
             QStringLiteral("copy")) {
-            if (!hasOnlyKeys(
-                    operation,
-                    {QStringLiteral("op"),
-                     QStringLiteral("ref"),
-                     QStringLiteral("id"),
-                     QStringLiteral(
-                         "new_id"),
-                     QStringLiteral(
-                         "parent_id"),
-                     QStringLiteral(
-                         "value"),
-                     QStringLiteral(
-                         "unique_name")},
-                    error)) {
-                return false;
-            }
             const QJsonValue sourceValue =
                 operation.value(
                     QStringLiteral("id"));
@@ -11726,20 +11606,6 @@ resolveOperationObjectReference(
 
         if (op ==
             QStringLiteral("move")) {
-            if (!hasOnlyKeys(
-                    operation,
-                    {QStringLiteral("op"),
-                     QStringLiteral("ref"),
-                     QStringLiteral("id"),
-                     QStringLiteral(
-                         "parent_id"),
-                     QStringLiteral(
-                         "before_id"),
-                     QStringLiteral(
-                         "placement")},
-                    error)) {
-                return false;
-            }
             const QJsonValue idValue =
                 operation.value(
                     QStringLiteral("id"));
@@ -11826,6 +11692,7 @@ resolveOperationObjectReference(
                         candidate);
             QString kind;
             QString previousParentId;
+            QJsonArray offsetChanges;
             bool changed = false;
             if (!moveObject(
                     candidate,
@@ -11835,6 +11702,7 @@ resolveOperationObjectReference(
                     automaticPlacement,
                     kind,
                     previousParentId,
+                    offsetChanges,
                     changed,
                     error)) {
                 return false;
@@ -11928,8 +11796,7 @@ resolveOperationObjectReference(
                         };
                 }
             }
-            appendChange(
-                QJsonObject{
+            QJsonObject change{
                     {QStringLiteral(
                          "index"),
                      static_cast<qint64>(
@@ -11972,22 +11839,15 @@ resolveOperationObjectReference(
                     {QStringLiteral(
                          "changed"),
                      changed},
-                });
+                };
+            if (kind == "register" && beforeId)
+                change.insert("offset_changes", offsetChanges);
+            appendChange(change);
             continue;
         }
 
         if (op ==
             QStringLiteral("remove")) {
-            if (!hasOnlyKeys(
-                    operation,
-                    {QStringLiteral("op"),
-                     QStringLiteral("ref"),
-                     QStringLiteral("id"),
-                     QStringLiteral(
-                         "cascade")},
-                    error)) {
-                return false;
-            }
             const QJsonValue idValue =
                 operation.value(
                     QStringLiteral("id"));
@@ -12783,7 +12643,7 @@ void addGenerationRecovery(
     if (options.generate) {
         ArtifactWriteReport report =
             writeArtifactsWithReport(
-                generation.artifacts, generationObserver());
+                generation.artifacts, generationObserver(), ArtifactWriteMode::createOnly);
         artifactWritesSuccessful =
             report.successful();
         artifacts =
@@ -13208,7 +13068,8 @@ void addGenerationRecovery(
         allChanges =
         diffWorkspaces(
             *before.open.workspace,
-            *after.open.workspace);
+            *after.open.workspace,
+            DiffProperties::effective);
     const QString beforeRevisionAfter =
         fileRevision(before.path);
     const QString afterRevisionAfter =
@@ -13302,17 +13163,18 @@ void addGenerationRecovery(
         return response;
     }
 
-    std::vector<const ModelChange*>
-        matchingChanges;
+    const auto beforeStates = collectDiffObjectStates(*before.open.workspace);
+    const auto afterStates = collectDiffObjectStates(*after.open.workspace);
+    const auto matchesKind = [&](const DiffObjectStates& states, const ObjectId& id) {
+        const auto state = states.find(id);
+        return state != states.end() && state->second.value("kind").toString() == options.kind;
+    };
+    std::vector<const ModelChange*> matchingChanges;
     matchingChanges.reserve(
         allChanges.size());
     for (const ModelChange& change :
          allChanges) {
-        if (options.kind ==
-                QStringLiteral("all") ||
-            objectKindToken(
-                change.objectKind) ==
-                options.kind) {
+        if (options.kind == "all" || matchesKind(beforeStates, change.id) || matchesKind(afterStates, change.id)) {
             matchingChanges.push_back(
                 &change);
         }
@@ -13333,12 +13195,6 @@ void addGenerationRecovery(
               available)
         : available;
 
-    const DiffObjectStates beforeStates =
-        collectDiffObjectStates(
-            *before.open.workspace);
-    const DiffObjectStates afterStates =
-        collectDiffObjectStates(
-            *after.open.workspace);
     const auto descriptorMap =
         [](const Workspace& workspace) {
             std::map<

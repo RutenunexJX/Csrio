@@ -1,0 +1,10 @@
+diff --git a/QXlsx/source/xlsxworksheet.cpp b/QXlsx/source/xlsxworksheet.cpp
+--- a/QXlsx/source/xlsxworksheet.cpp
++++ b/QXlsx/source/xlsxworksheet.cpp
+@@ -1089,4 +1089,5 @@ bool Worksheet::writeHyperlink(int row,
+     if (url.hasFragment()) {
+-        locationString = url.fragment();
+         urlString      = url.toString(QUrl::RemoveFragment);
++        // Worksheet locations are Excel references, not URL-encoded anchors.
++        locationString = urlString.isEmpty() ? url.fragment(QUrl::FullyDecoded) : url.fragment();
+     }

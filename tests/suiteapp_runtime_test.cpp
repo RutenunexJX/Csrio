@@ -11,7 +11,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLineEdit>
-#include <QTreeView>
+#include <QAction>
 #include <QProcess>
 #include <QSettings>
 #include <QTemporaryDir>
@@ -206,13 +206,8 @@ private slots:
         response = resolve();
         QVERIFY(ok(response));
         QCOMPARE(result(response).value(QStringLiteral("title")).toString(), QStringLiteral("Unsaved IPC model"));
-        auto* hierarchy = window.findChild<QTreeView*>(QStringLiteral("hierarchyView"));
-        QVERIFY(hierarchy != nullptr);
-        const auto root = hierarchy->model()->index(0, 0);
-        QCOMPARE(root.data(Qt::UserRole + 1).toString(), firstId);
-        hierarchy->setCurrentIndex(root);
-        hierarchy->setFocus(Qt::OtherFocusReason);
-        hierarchy->edit(root);
+        auto* rename = window.findChild<QAction*>("renameProjectAction"); QVERIFY(rename);
+        rename->trigger();
         QTRY_VERIFY_WITH_TIMEOUT(qobject_cast<QLineEdit*>(QApplication::focusWidget()) != nullptr, 2000);
         auto* editor = qobject_cast<QLineEdit*>(QApplication::focusWidget());
         editor->selectAll();

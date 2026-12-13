@@ -228,7 +228,7 @@ AtomicWriteResult AtomicFileWriter::writeWindows(const QByteArray& payload, int 
     auto* rename = reinterpret_cast<RenameInformation*>(storage.data());
     // REPLACE_IF_EXISTS | POSIX_SEMANTICS: readers that share DELETE may keep
     // reading the old file. Exclusive/delete-denying handles still block save.
-    rename->Flags = 0x00000001 | 0x00000002;
+    rename->Flags = initial_.exists ? (0x00000001 | 0x00000002) : 0;
     rename->RootDirectory = nullptr;
     rename->FileNameLength = static_cast<DWORD>(nameBytes);
     std::memcpy(rename->FileName, name.c_str(), nameBytes + sizeof(wchar_t));
@@ -241,7 +241,7 @@ AtomicWriteResult AtomicFileWriter::writeWindows(const QByteArray& payload, int 
             if (checked.error != QFileDevice::NoError) return checked;
             // Older filesystems may only support the original atomic rename.
             // This fallback never writes or truncates the destination in place.
-            rename->Flags = TRUE;
+            rename->Flags = initial_.exists ? TRUE : FALSE;
             renamed = SetFileInformationByHandle(file.get(), FileRenameInfo,
                 rename, static_cast<DWORD>(storage.size()));
         } else {
