@@ -3230,93 +3230,10 @@ automaticBlockBase(
     return std::nullopt;
 }
 
-[[nodiscard]] const AddressSpace*
-addressSpaceContainingBlock(
-    const Workspace& workspace,
-    std::string_view blockId)
-{
-    for (const auto& page :
-         workspace.addressSpaces) {
-        if (std::ranges::any_of(
-                page.blocks,
-                [blockId](
-                    const RegisterBlock&
-                        block) {
-                    return block.id ==
-                        blockId;
-                })) {
-            return &page;
-        }
-    }
-    return nullptr;
-}
-
 [[nodiscard]] std::optional<std::uint64_t>
 automaticRegisterOffset(const Workspace& workspace, const RegisterBlock& block, const Register& reg)
 {
-    const auto* page = addressSpaceContainingBlock(workspace, block.id);
-    const auto span = registerPlacementExtent(reg);
-    if (!page || !page->addressWidth || page->addressWidth > 64 ||
-        !span || !*span || block.size == 0) return std::nullopt;
-
-    // Inclusive byte endpoints keep the last aligned slot representable even on a 64-bit Page.
-    constexpr auto max = std::numeric_limits<std::uint64_t>::max();
-    const auto pageLast = max >> (64 - page->addressWidth);
-    std::uint64_t base = 0;
-    if (placementAdditionOverflows(page->baseAddress, block.baseAddress, base) ||
-        base > pageLast) return std::nullopt;
-    auto limit = pageLast - base;
-    if (block.size) limit = std::min(limit, *block.size - 1);
-    if (*span - 1 > limit) return std::nullopt;
-    const auto lastStart = limit - (*span - 1);
-
-    std::vector<std::pair<std::uint64_t, std::uint64_t>> occupied;
-    std::uint64_t append = 0;
-    const auto reserve = [&](std::uint64_t first, std::uint64_t size) {
-        std::uint64_t last = 0;
-        if (!size || placementAdditionOverflows(first, size - 1, last)) return false;
-        if (last >= block.baseAddress && first <= block.baseAddress + limit) {
-            occupied.emplace_back(std::max(first, block.baseAddress) - block.baseAddress,
-                                  last - block.baseAddress);
-        }
-        return true;
-    };
-    for (const auto& sibling : page->blocks) {
-        const bool own = sibling.id == block.id;
-        if (!own && sibling.size) {
-            if (!reserve(sibling.baseAddress, *sibling.size)) return std::nullopt;
-            continue;
-        }
-        for (const auto& existing : sibling.registers) {
-            const auto size = registerPlacementExtent(existing);
-            std::uint64_t first = 0;
-            if (!size || placementAdditionOverflows(sibling.baseAddress, existing.offset, first) ||
-                !reserve(first, *size)) return std::nullopt;
-            if (own) {
-                const auto last = existing.offset + (*size - 1);
-                append = std::max(append, last == max ? max : last + 1);
-            }
-        }
-    }
-    std::ranges::sort(occupied);
-    const auto available = [&](std::uint64_t start) -> std::optional<std::uint64_t> {
-        const auto align = [](std::uint64_t value) {
-            return value > max - 3 ? max : (value + 3) & ~std::uint64_t{3};
-        };
-        auto candidate = align(start);
-        for (const auto& [first, last] : occupied) {
-            if (candidate > lastStart) return std::nullopt;
-            if (last < candidate) continue;
-            if (candidate < first && first - candidate >= *span) return candidate;
-            if (last == max) return std::nullopt;
-            candidate = align(last + 1);
-        }
-        return candidate <= lastStart ? std::optional{candidate} : std::nullopt;
-    };
-    if (append != 0) {
-        if (const auto result = available(append)) return result;
-    }
-    return available(0);
+    return availableRegisterRangeOffset(workspace, block, std::nullopt, registerPlacementExtent(reg).value_or(0));
 }
 
 void sortFieldsByBit(
@@ -4251,6 +4168,22 @@ template <typename Value>
     return true;
 }
 
+// The order consists of pointers into this block. Only ranks change here,
+// so the register vector and the identities of its elements stay stable.
+[[nodiscard]] QJsonArray persistDocumentOrder(
+    RegisterBlock& block, const std::vector<const Register*>& order)
+{
+    QJsonArray affected;
+    for (std::size_t rank = 0; rank < order.size(); ++rank) {
+        const auto index = static_cast<std::size_t>(order[rank] - block.registers.data());
+        auto& reg = block.registers[index];
+        if (reg.displayOrder == rank) continue;
+        affected.append(fromUtf8(reg.id));
+        reg.displayOrder = rank;
+    }
+    return affected;
+}
+
 [[nodiscard]] bool moveObject(
     Workspace& workspace,
     const QString& id,
@@ -4261,6 +4194,7 @@ template <typename Value>
     QString& kind,
     QString& previousParentId,
     QJsonArray& offsetChanges,
+    QJsonArray& rankChanges,
     bool& changed,
     QString& error)
 {
@@ -4568,8 +4502,12 @@ template <typename Value>
             }
             if (original) {
                 changed = moved.offset != *placement;
-                moved.offset = *placement;
-                target->registers.insert(target->registers.begin() + *original, std::move(moved));
+                auto& restored = *target->registers.insert(target->registers.begin() + *original, std::move(moved));
+                if (!changed) return true;
+                // Equal or missing ranks can make the address a workbook sort key.
+                const auto order = documentRegisters(*target);
+                restored.offset = *placement;
+                if (order != documentRegisters(*target)) rankChanges = persistDocumentOrder(*target, order);
                 return true;
             }
             moved.offset = *placement;
@@ -8958,10 +8896,18 @@ void writeDiagnosticsText(
     error.flush();
 }
 
+QString projectedCell(const QJsonValue& value)
+{
+    const auto encoded = QJsonDocument(QJsonArray{value}).toJson(QJsonDocument::Compact);
+    const auto trim = value.isString() ? 2 : 1;
+    return QString::fromUtf8(encoded.mid(trim, encoded.size() - 2 * trim));
+}
+
 void writeTextResponse(
     const CommandResponse& response,
     QTextStream& output,
-    QTextStream& error)
+    QTextStream& error,
+    const QStringList& properties = {})
 {
     if (response.command == QStringLiteral("gui") && response.result.isObject()) {
         output << QJsonDocument(response.result.toObject()).toJson(QJsonDocument::Indented);
@@ -9514,6 +9460,13 @@ void writeTextResponse(
              response.result.toArray()) {
             const QJsonObject object =
                 value.toObject();
+            if (!properties.isEmpty()) {
+                output << projectedCell(object.value("id"));
+                for (const auto& key : properties)
+                    if (key != "id") output << '\t' << projectedCell(object.value(key));
+                output << '\n';
+                continue;
+            }
             output
                 << object.value(
                        QStringLiteral("kind"))
@@ -9633,6 +9586,22 @@ void writeTextResponse(
                        .toString()
                 << '\n';
         }
+    } else if (response.command == "references" && response.ok) {
+        const auto references = response.result.toObject().value("references").toArray();
+        output << "References: " << references.size() << '\n';
+        for (const auto& entry : references) {
+            const auto item = entry.toObject();
+            const auto cell = [&](const char* key) {
+                return item.value(key).toString().replace('\t', "\\t").replace('\r', "\\r").replace('\n', "\\n");
+            };
+            output << cell("target_id") << '\t' << cell("kind") << '\t' << cell("object_id") << '\t'
+                   << cell("path") << '\t' << cell("property") << '\t' << cell("excerpt");
+            if (item.value("ambiguous").toBool()) {
+                output << "\tambiguous "
+                       << QString::fromUtf8(QJsonDocument(item.value("candidate_ids").toArray()).toJson(QJsonDocument::Compact));
+            }
+            output << '\n';
+        }
     } else if (
         response.command ==
         QStringLiteral("apply")) {
@@ -9668,7 +9637,7 @@ void writeTextResponse(
             << ", outputs="
             << (result.value(
                     QStringLiteral(
-                        "generated"))
+                        "outputs_written"))
                         .toBool()
                     ? "written"
                     : "not written")
@@ -10953,17 +10922,21 @@ resolveOperationObjectReference(
     const CliStage stage("preflight");
     std::set<QString> references;
     QJsonArray prior;
-    bool fixedStateUnchanged = true;
+    std::set<QString> dynamicFixedIds;
+    bool dynamicFixedSelection = false;
     for (qsizetype index = 0; index < operations.size(); ++index) {
         failedIndex = index;
         if (!operations[index].isObject()) { error = "Operation must be an object."; return false; }
         const auto operation = operations[index].toObject();
         const auto op = operation.value("op").toString();
         if (!checkOperationKeys(op, operation, true, error)) return false;
+        QString objectId;
         for (const auto* member : {"id","parent_id","before_id"}) {
             const auto value = operation.value(member);
             if (value.isUndefined() || (value.isNull() && std::string_view(member) == "before_id")) continue;
-            if (!resolveOperationObjectReference(value, prior, index, member, error)) return false;
+            const auto resolved = resolveOperationObjectReference(value, prior, index, member, error);
+            if (!resolved) return false;
+            if (std::string_view(member) == "id") objectId = *resolved;
         }
         for (const auto* member : {"kind","property"}) {
             if (operation.contains(member) && operation.value(member).toString().isEmpty()) {
@@ -10986,6 +10959,10 @@ resolveOperationObjectReference(
             if (op == "set-many" && operation.value("values").toObject().isEmpty()) {
                 error = "set-many values must be a non-empty object."; return false;
             }
+            if (op == "remove-many" || operation.value("values").toObject().contains("fixed")) {
+                if (selector.ids.empty() || operation.value("cascade").toBool()) dynamicFixedSelection = true;
+                for (const auto& id : selector.ids) dynamicFixedIds.insert(fromUtf8(id));
+            }
         }
         for (const auto* member : {"unique_name","cascade"}) {
             if (operation.contains(member) && !operation.value(member).isBool()) {
@@ -10996,9 +10973,10 @@ resolveOperationObjectReference(
         if (operation.contains("placement") && operation.value("placement") != "auto") {
             error = "Move placement must be 'auto'."; return false;
         }
-        // Model the availability of result IDs without looking up objects or running mutations.
+        // Resolve stable result IDs, including named and indexed references, without applying edits.
         QJsonObject result;
-        if (operation.contains("id")) result.insert("id", "pending");
+        if (op == "copy") result.insert("id", operation.value("new_id"));
+        else if (!objectId.isEmpty()) result.insert("id", objectId);
         if (operation.contains("ref")) result.insert("ref", operation.value("ref"));
         prior.append(result);
         if (operation.contains("ref")) {
@@ -11007,11 +10985,18 @@ resolveOperationObjectReference(
                 error = "Operation ref must be a unique non-empty name without outer whitespace."; return false;
             }
         }
-        if (op == "move" && operation.contains("before_id") && fixedStateUnchanged && operation.value("id").isString()) {
-            const auto* reg = findRegister(workspace, operation.value("id").toString().toStdString());
+        // A description edit or document reorder cannot unlock a register.
+        // Defer only potentially changed identities and locks to the ordered executor.
+        if (op == "set" && operation.value("property") == "fixed") dynamicFixedIds.insert(objectId);
+        if (op == "remove") {
+            if (operation.value("cascade").toBool()) dynamicFixedSelection = true;
+            dynamicFixedIds.insert(objectId);
+        }
+        if (op == "move" && operation.contains("before_id") &&
+            !dynamicFixedSelection && !dynamicFixedIds.contains(objectId)) {
+            const auto* reg = findRegister(workspace, objectId.toStdString());
             if (reg && reg->addressFixed) { error = "Fixed-address registers cannot exchange offset slots; use reorder for document order."; return false; }
         }
-        if (op != "set" || operation.value("property") == "fixed") fixedStateUnchanged = false;
     }
     return true;
 }
@@ -11137,18 +11122,36 @@ resolveOperationObjectReference(
             for (const auto& objectId : selected.ids) {
                 const auto id = fromUtf8(objectId);
                 targets.append(QJsonObject{{"id", id}, {"path", fromUtf8(inspectedPath(model, objectId))}});
-                if (op == "set-many") {
-                    QJsonObject beforeValues, afterValues;
+            }
+            if (op == "set-many") {
+                // Setting one property can change others (e.g. LSB moves MSB).
+                // Inspect the frozen selection only at the two batch boundaries.
+                const auto snapshot = [&](const ObjectId& objectId) {
+                    const auto object = findObjectJson(candidate, objectId).toObject();
+                    QJsonObject properties;
+                    for (auto it = values.begin(); it != values.end(); ++it)
+                        properties.insert(it.key(), object.value(it.key()));
+                    return properties;
+                };
+                std::vector<QJsonObject> before;
+                before.reserve(selected.ids.size());
+                for (const auto& objectId : selected.ids) before.push_back(snapshot(objectId));
+                for (const auto& objectId : selected.ids) {
+                    const auto id = fromUtf8(objectId);
+                    QString kind;
                     for (auto it = values.begin(); it != values.end(); ++it) {
-                        const auto before = findObjectJson(candidate, objectId).toObject().value(it.key());
-                        QString kind;
                         if (!setObjectProperty(candidate, id, it.key(), it.value(), kind, error)) return false;
-                        const auto after = findObjectJson(candidate, objectId).toObject().value(it.key());
-                        beforeValues.insert(it.key(), before); afterValues.insert(it.key(), after);
-                        anyChanged = anyChanged || before != after;
                     }
-                    details.append(QJsonObject{{"id", id}, {"before", beforeValues}, {"after", afterValues}});
-                } else {
+                }
+                for (std::size_t i = 0; i < selected.ids.size(); ++i) {
+                    const auto& objectId = selected.ids[i];
+                    const auto after = snapshot(objectId);
+                    anyChanged = anyChanged || before[i] != after;
+                    details.append(QJsonObject{{"id", fromUtf8(objectId)}, {"before", before[i]}, {"after", after}});
+                }
+            } else {
+                for (const auto& objectId : selected.ids) {
+                    const auto id = fromUtf8(objectId);
                     QString kind; std::size_t descendants = 0;
                     if (!removeObjectChecked(candidate, id, cascade, kind, descendants, error)) return false;
                     anyChanged = true;
@@ -11190,12 +11193,7 @@ resolveOperationObjectReference(
                 if (destination == ordered.end()) { error = "reorder before_id must identify a sibling register."; return false; }
             }
             ordered.insert(destination, moved);
-            QJsonArray affected;
-            if (beforeOrder != ordered) for (std::size_t rank = 0; rank < ordered.size(); ++rank) {
-                auto* reg = findRegister(candidate, ordered[rank]->id);
-                if (reg->displayOrder != rank) affected.append(fromUtf8(reg->id));
-                reg->displayOrder = rank;
-            }
+            const auto affected = beforeOrder == ordered ? QJsonArray{} : persistDocumentOrder(*parent, ordered);
             appendChange(QJsonObject{{"index", static_cast<qint64>(index)}, {"op", op}, {"id", *id},
                 {"parent_id", fromUtf8(parent->id)}, {"before_id", operation.value("before_id")},
                 {"affected_ids", affected}, {"changed", beforeOrder != ordered}});
@@ -11693,6 +11691,7 @@ resolveOperationObjectReference(
             QString kind;
             QString previousParentId;
             QJsonArray offsetChanges;
+            QJsonArray rankChanges;
             bool changed = false;
             if (!moveObject(
                     candidate,
@@ -11703,6 +11702,7 @@ resolveOperationObjectReference(
                     kind,
                     previousParentId,
                     offsetChanges,
+                    rankChanges,
                     changed,
                     error)) {
                 return false;
@@ -11842,6 +11842,7 @@ resolveOperationObjectReference(
                 };
             if (kind == "register" && beforeId)
                 change.insert("offset_changes", offsetChanges);
+            if (!rankChanges.isEmpty()) change.insert("affected_ids", rankChanges);
             appendChange(change);
             continue;
         }
@@ -11961,7 +11962,8 @@ resolveOperationObjectReference(
     const QString& newRevision,
     const QJsonArray& changes,
     const QJsonArray& artifacts,
-    const QJsonObject& repair = {})
+    const QJsonObject& repair = {},
+    bool outputsWritten = false)
 {
     QJsonObject result{
         {QStringLiteral("dry_run"),
@@ -11974,7 +11976,7 @@ resolveOperationObjectReference(
          generated},
         {QStringLiteral(
              "outputs_written"),
-         generated},
+         outputsWritten},
         {QStringLiteral(
              "outputs_current"),
          generated
@@ -13956,10 +13958,8 @@ void addGenerationRecovery(
             QStringLiteral(
                 "find requires a project path and non-empty query."));
     }
-    const QString query =
-        arguments.at(2)
-            .trimmed();
-    if (query.isEmpty()) {
+    const QString trimmedQuery = arguments.at(2).trimmed();
+    if (trimmedQuery.isEmpty()) {
         return usageError(
             QStringLiteral("find"),
             QStringLiteral(
@@ -14274,6 +14274,8 @@ void addGenerationRecovery(
     if (requireOne) {
         limit.reset();
     }
+    // Exact lookup must round-trip names, paths and properties returned by list.
+    const auto& query = exact ? arguments.at(2) : trimmedQuery;
 
     OpenedProject opened =
         open(arguments.at(1));
@@ -14420,8 +14422,7 @@ void addGenerationRecovery(
                 ambiguousFindMatchCode,
                 QStringLiteral(
                     "find --require-one expected exactly one match for query '%1', but found %2.")
-                    .arg(query)
-                    .arg(totalCount)
+                    .arg(query, QString::number(totalCount))
                     .toUtf8()
                     .toStdString(),
                 response.project));
@@ -15269,6 +15270,8 @@ void addGenerationRecovery(
             ExitCode::inputError;
         return response;
     }
+    const auto operations = patch->value(QStringLiteral("operations")).toArray();
+    if (auto* metrics = CliMetrics::current()) metrics->operationCount = static_cast<std::uint64_t>(operations.size());
     const QString patchRevision =
         patch->value(
                   QStringLiteral(
@@ -15436,12 +15439,6 @@ void addGenerationRecovery(
         if (!prepared.value("ok").toBool()) return blockedGuiCommit(response,prepared,"gui_prepare");
     }
 
-    const QJsonArray operations =
-        patch->value(
-                  QStringLiteral(
-                      "operations"))
-            .toArray();
-    if (auto* metrics = CliMetrics::current()) metrics->operationCount = static_cast<std::uint64_t>(operations.size());
     Workspace candidate =
         *opened.open.workspace;
     QJsonArray changes;
@@ -15777,11 +15774,11 @@ void addGenerationRecovery(
         return response;
     }
 
+    // Content can be committed even if a later permission or revision check fails.
+    bool anyOutputWritten = false;
     const auto pendingResult =
         [&](const QString& reason,
-            const QString&
-                currentRevision,
-            bool outputsWritten) {
+            const QString& currentRevision) {
             QJsonObject result =
                 applyResult(
                     false,
@@ -15793,15 +15790,8 @@ void addGenerationRecovery(
                     newRevision,
                     changes,
                     artifacts,
-                    repair);
-            result.insert(
-                QStringLiteral(
-                    "outputs_written"),
-                outputsWritten);
-            result.insert(
-                QStringLiteral(
-                    "outputs_current"),
-                false);
+                    repair,
+                    anyOutputWritten);
             result.insert(
                 QStringLiteral(
                     "current_revision"),
@@ -15837,8 +15827,7 @@ void addGenerationRecovery(
             pendingResult(
                 QStringLiteral(
                     "project_revision_unavailable_before_output_write"),
-                {},
-                false);
+                {});
         response.exitCode =
             ExitCode::writeError;
         return response;
@@ -15865,8 +15854,7 @@ void addGenerationRecovery(
             pendingResult(
                 QStringLiteral(
                     "project_changed_before_output_write"),
-                revisionBeforeOutputs,
-                false);
+                revisionBeforeOutputs);
         response.exitCode =
             ExitCode::
                 revisionConflict;
@@ -15879,8 +15867,7 @@ void addGenerationRecovery(
     artifacts =
         std::move(
             writeReport.artifacts);
-    const bool outputsWritten =
-        writeReport.successful();
+    anyOutputWritten = writeReport.writtenCount > 0;
     appendUniqueDiagnostics(
         response.diagnostics,
         std::move(
@@ -15899,23 +15886,21 @@ void addGenerationRecovery(
             pendingResult(
                 QStringLiteral(
                     "project_revision_unavailable_after_output_write"),
-                {},
-                outputsWritten);
+                {});
         response.exitCode =
             ExitCode::writeError;
         return response;
     }
     response.revision =
         revisionAfterOutputs;
-    if (!outputsWritten ||
+    if (!writeReport.successful() ||
         hasErrors(
             response.diagnostics)) {
         response.result =
             pendingResult(
                 QStringLiteral(
                     "saved_model_has_pending_outputs"),
-                revisionAfterOutputs,
-                false);
+                revisionAfterOutputs);
         response.exitCode =
             ExitCode::writeError;
         return response;
@@ -15940,8 +15925,7 @@ void addGenerationRecovery(
             pendingResult(
                 QStringLiteral(
                     "project_changed_during_output_write"),
-                revisionAfterOutputs,
-                true);
+                revisionAfterOutputs);
         response.exitCode =
             ExitCode::
                 revisionConflict;
@@ -15960,7 +15944,8 @@ void addGenerationRecovery(
             newRevision,
             changes,
             artifacts,
-            repair);
+            repair,
+            anyOutputWritten);
     result.insert(
         QStringLiteral(
             "current_revision"),
@@ -16300,6 +16285,12 @@ int run(
     if (!response.configurationChanges.isEmpty() && response.result.isObject()) {
         auto result = response.result.toObject(); result.insert("configuration_changes", response.configurationChanges); response.result = result;
     }
+    if (!json && command == "find" && !presentation.properties.isEmpty()) {
+        // Text search always ends with the actual match, even under projection.
+        presentation.properties.removeAll("match_field");
+        presentation.properties.removeAll("match_rank");
+        presentation.properties << "match_field" << "match_rank";
+    }
     response.result = presentResult(command, response.result, presentation);
     if (presentation.stats && !json) {
         auto metadata = response.resultMetadata;
@@ -16314,7 +16305,8 @@ int run(
         writeTextResponse(
             response,
             standardOutput,
-            standardError);
+            standardError,
+            presentation.properties);
     }
     return static_cast<int>(
         response.exitCode);

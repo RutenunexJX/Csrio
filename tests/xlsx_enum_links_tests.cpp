@@ -180,6 +180,7 @@ private slots:
     void reordersEditedFieldsBeforeLinking();
     void qualifiesNestedAndRepeatedRegisterNames();
     void separatesLiteralDotsFromNestedNames();
+    void distinguishesRegisterAndBlockPathSuffixes();
     void exportsNamedLinksThroughCliAndGui_data();
     void exportsNamedLinksThroughCliAndGui();
     void comparesWindowAndOffscreenExports();
@@ -368,6 +369,52 @@ void XlsxEnumLinksTests::qualifiesNestedAndRepeatedRegisterNames()
             QVERIFY(links.value("J11").location.endsWith("!$J$10"));
         }
     }
+}
+
+void XlsxEnumLinksTests::distinguishesRegisterAndBlockPathSuffixes()
+{
+    Fixture fixture(true);
+    auto model = openProject(std::filesystem::path(fixture.path.toStdWString()));
+    QVERIFY(model.workspace && model.manifest);
+    auto& page = model.workspace->addressSpaces[0];
+    page.name = "Main";
+    auto& clock = page.blocks[0];
+    clock.name = "Clock";
+    auto& regs = clock.registers;
+    regs[0].name = "Control";
+    regs[1].name = "CH1";
+    for (auto& reg : regs) {
+        reg.fields.resize(2);
+        reg.fields[0].name = "ENABLE";
+        reg.fields[1].name = "MODE";
+    }
+    Field group;
+    group.id = "group";
+    group.name = "CH1";
+    group.type = FieldType::structure;
+    group.msb = 3;
+    group.members = std::move(regs[0].fields);
+    for (auto& field : group.members)
+        std::swap(field.enumValues[0].name, field.enumValues[1].name);
+    regs[0].fields = {group};
+    RegisterBlock other;
+    other.name = "Control"; other.id = "other"; other.baseAddress = 0x100; other.size = 0x100;
+    other.registers.push_back(std::move(regs[1]));
+    Register duplicate;
+    duplicate.id = "duplicate"; duplicate.name = "CH1"; duplicate.offset = 4;
+    regs[1] = duplicate;
+    page.blocks.push_back(std::move(other));
+    QVERIFY(saveProjectFile(*model.manifest, *model.workspace).empty());
+    const auto generated = fixture.setMode("consecutive");
+    QVERIFY2(generated.code == 0, generated.bytes.constData());
+    QXlsx::Document book(fixture.xlsx);
+    QVERIFY(book.selectSheet(book.sheetNames().at(1)));
+    const auto links = hyperlinks(*book.currentWorksheet());
+    QCOMPARE(links.size(), 2);
+    QCOMPARE(book.read(10,10).toString(), QStringLiteral("枚举定义同 Clock.Control.CH1.ENABLE"));
+    QCOMPARE(book.read(16,10).toString(), QStringLiteral("枚举定义同 Main.Control.CH1.ENABLE"));
+    QVERIFY(links.value("J10").location.endsWith("!$J$9"));
+    QVERIFY(links.value("J16").location.endsWith("!$J$15"));
 }
 
 void XlsxEnumLinksTests::separatesLiteralDotsFromNestedNames()

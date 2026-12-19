@@ -585,10 +585,14 @@ droppedProjectPath(
 [[nodiscard]] bool sameProjectPath(const QString& left,
                                    const QString& right)
 {
+    if (left == right) return true;
 #ifdef Q_OS_WIN
-    return left.compare(right, Qt::CaseInsensitive) == 0;
+    // Qt folds some distinct Windows filenames (e.g. micro sign and Greek mu).
+    if (left.compare(right, Qt::CaseInsensitive) != 0) return false;
+    std::error_code error;
+    return std::filesystem::equivalent(left.toStdWString(), right.toStdWString(), error) && !error;
 #else
-    return left == right;
+    return false;
 #endif
 }
 
@@ -2690,77 +2694,6 @@ checkedRegisterExtent(const regmap::Register& reg)
 {
     Q_UNUSED(reg);
     return std::uint64_t{4};
-}
-
-[[nodiscard]] std::optional<std::uint64_t>
-availableRegisterRangeOffset(
-    const regmap::RegisterBlock& block,
-    std::uint64_t desiredStart,
-    std::uint64_t span,
-    std::uint64_t alignment)
-{
-    if (span == 0 || alignment == 0) {
-        return std::nullopt;
-    }
-    const auto aligned =
-        [alignment](std::uint64_t value)
-        -> std::optional<std::uint64_t> {
-        const std::uint64_t remainder =
-            value % alignment;
-        if (remainder == 0) {
-            return value;
-        }
-        std::uint64_t result = 0;
-        return addOverflow(
-                   value, alignment - remainder, result)
-            ? std::nullopt
-            : std::optional{result};
-    };
-    auto candidate = aligned(desiredStart);
-    if (!candidate) {
-        return std::nullopt;
-    }
-
-    std::vector<std::pair<std::uint64_t, std::uint64_t>>
-        occupied;
-    occupied.reserve(block.registers.size());
-    for (const auto& reg : block.registers) {
-        const auto extent = checkedRegisterExtent(reg);
-        std::uint64_t end = 0;
-        if (!extent ||
-            addOverflow(reg.offset, *extent, end)) {
-            return std::nullopt;
-        }
-        occupied.emplace_back(reg.offset, end);
-    }
-    std::ranges::sort(occupied);
-
-    const auto fitsLimit =
-        [&block, span](std::uint64_t start) {
-        std::uint64_t end = 0;
-        return !addOverflow(start, span, end) &&
-            (!block.size || end <= *block.size);
-    };
-    for (const auto& [first, last] : occupied) {
-        if (last <= *candidate) {
-            continue;
-        }
-        std::uint64_t candidateEnd = 0;
-        if (!addOverflow(
-                *candidate, span, candidateEnd) &&
-            candidateEnd <= first &&
-            fitsLimit(*candidate)) {
-            return candidate;
-        }
-        candidate = aligned(
-            std::max(*candidate, last));
-        if (!candidate) {
-            return std::nullopt;
-        }
-    }
-    return fitsLimit(*candidate)
-        ? candidate
-        : std::nullopt;
 }
 
 [[nodiscard]] std::optional<std::uint64_t>
@@ -7759,7 +7692,12 @@ void MainWindow::promptRecoveryDraft()
         nullptr;
     QPushButton* restoreDiskConflicts =
         nullptr;
-    if (info->mergeBaseAvailable &&
+    if (info->mergeBlocked) {
+        dialog.setText(QStringLiteral("The recovery draft and the saved project cannot be merged safely."));
+        dialog.setInformativeText(QStringLiteral(
+            "The combined project would be invalid. Review the differences below. "
+            "Choose Not Now to keep the draft and leave the project unchanged."));
+    } else if (info->mergeBaseAvailable &&
         info->projectChangedSinceDraft &&
         info->conflictCount > 0) {
         dialog.setText(
@@ -7861,7 +7799,7 @@ void MainWindow::promptRecoveryDraft()
     dialog.setDefaultButton(
         restoreDiskConflicts != nullptr
             ? restoreDiskConflicts
-            : info->mergeBaseAvailable ? restoreDraft : later);
+            : info->mergeBaseAvailable && restoreDraft ? restoreDraft : later);
     dialog.setEscapeButton(later);
     if (controller_.isDirty()) {
         dialog.setText(dialog.text().replace("saved project", "current Csrio"));
@@ -7889,7 +7827,7 @@ void MainWindow::promptRecoveryDraft()
     }
     dialog.exec();
 
-    if (dialog.clickedButton() ==
+    if (restoreDraft && dialog.clickedButton() ==
         restoreDraft) {
         if (!controller_.restoreRecoveryDraft(
                 regmap::MergePreference::
@@ -7903,7 +7841,7 @@ void MainWindow::promptRecoveryDraft()
         }
         return;
     }
-    if (dialog.clickedButton() ==
+    if (restoreDiskConflicts && dialog.clickedButton() ==
         restoreDiskConflicts) {
         if (!controller_.restoreRecoveryDraft(
                 regmap::MergePreference::
@@ -7918,8 +7856,10 @@ void MainWindow::promptRecoveryDraft()
         return;
     }
     if (dialog.clickedButton() == discard) {
-        controller_.discardRecoveryDraft();
-        statusBar()->showMessage(QStringLiteral("Recovery draft discarded"), 5000);
+        if (controller_.discardRecoveryDraft()) {
+            updateRecoveryPresentation();
+            statusBar()->showMessage(QStringLiteral("Recovery draft discarded"), 5000);
+        }
         return;
     }
     controller_.deferRecoveryDraft();
@@ -13707,23 +13647,17 @@ void MainWindow::addFirstRegister()
         : uniqueDefaultName(
               existingPage->blocks,
               "REGISTERS");
-    constexpr std::uint64_t
-        preferredBlockSize = 0x1000;
+    constexpr std::uint32_t registerWidth = 32;
+    constexpr std::uint64_t registerBytes = registerWidth / 8;
+    constexpr std::uint64_t preferredBlockSize = 0x1000;
     std::optional<std::uint64_t>
         placement = std::uint64_t{0};
     if (existingPage != nullptr) {
         placement.reset();
-        for (std::uint64_t size =
-                 preferredBlockSize;;
-             size /= 2) {
+        for (auto size = preferredBlockSize; size >= registerBytes; size /= 2) {
             block.size = size;
-            placement =
-                availableBlockBase(
-                    *existingPage,
-                    block);
-            if (placement || size == 1) {
-                break;
-            }
+            placement = availableBlockBase(*existingPage, block);
+            if (placement) break;
         }
     } else {
         block.size =
@@ -13732,7 +13666,8 @@ void MainWindow::addFirstRegister()
     if (!placement) {
         statusBar()->showMessage(
             QStringLiteral(
-                "Cannot create the first Register Block: the selected Page has no free address range."),
+                "Cannot add the first Register: the selected Page has no free 4-byte range. "
+                "Adjust the Page Base or Address Width."),
             7000);
         return;
     }
@@ -13744,9 +13679,9 @@ void MainWindow::addFirstRegister()
             *workspace, "reg");
     reg.name = "NEW_REGISTER";
     reg.offset = 0;
-    reg.width = 32;
+    reg.width = registerWidth;
     reg.array.count = 1;
-    reg.array.stride = 4;
+    reg.array.stride = registerBytes;
     reg.type =
         regmap::FieldType::
             unsignedInteger;
@@ -13876,7 +13811,6 @@ void MainWindow::addRegister(
         return;
     }
 
-    constexpr std::uint64_t registerAlignment = 4;
     regmap::Register reg;
     reg.id = regmap::makeStableObjectId(*workspace, "reg");
     reg.name =
@@ -13893,64 +13827,13 @@ void MainWindow::addRegister(
         reg.tags.push_back(inheritedTag);
     }
 
-    std::uint64_t appendOffset = 0;
-    bool appendOffsetValid = true;
-    for (const auto& existing : parent->registers) {
-        const auto extent = checkedRegisterExtent(existing);
-        std::uint64_t end = 0;
-        if (!extent || addOverflow(existing.offset, *extent, end)) {
-            statusBar()->showMessage(
-                QStringLiteral(
-                    "Cannot add a Register to Block %1: an existing Register extent "
-                    "overflows. Repair its Offset or Width first.")
-                    .arg(fromUtf8(parent->name)),
-                8000);
-            return;
-        }
-        appendOffset = std::max(appendOffset, end);
-    }
-    if (appendOffset >
-        std::numeric_limits<std::uint64_t>::max() -
-            (registerAlignment - 1)) {
-        appendOffsetValid = false;
-    }
-    const std::uint64_t registerSpan =
-        checkedRegisterExtent(reg).value_or(4);
-    std::optional<std::uint64_t> targetOffset;
-    const bool usesRequestedOffset =
-        preferredOffset.has_value();
-    if (preferredOffset) {
-        const auto available =
-            availableRegisterRangeOffset(
-                *parent,
-                *preferredOffset,
-                registerSpan,
-                registerAlignment);
-        if (available &&
-            *available ==
-                *preferredOffset) {
-            targetOffset =
-                *preferredOffset;
-        }
-    } else if (appendOffsetValid) {
-        targetOffset =
-            availableRegisterRangeOffset(
-                *parent, appendOffset,
-                registerSpan,
-                registerAlignment);
-    }
-    const bool usesEarlierGap =
-        !usesRequestedOffset &&
-        !targetOffset.has_value() &&
-        appendOffset != 0;
-    if (!targetOffset &&
-        !usesRequestedOffset) {
-        targetOffset =
-            availableRegisterRangeOffset(
-                *parent, 0,
-                registerSpan,
-                registerAlignment);
-    }
+    const bool usesRequestedOffset = preferredOffset.has_value();
+    auto targetOffset = regmap::availableRegisterRangeOffset(*workspace, *parent, preferredOffset);
+    if (preferredOffset && targetOffset != preferredOffset) targetOffset.reset();
+    const bool usesEarlierGap = !preferredOffset && targetOffset &&
+        std::ranges::any_of(parent->registers, [&](const auto& existing) {
+            return existing.offset > *targetOffset;
+        });
     if (!targetOffset) {
         statusBar()->showMessage(
             usesRequestedOffset
@@ -15526,21 +15409,6 @@ void MainWindow::duplicateSelectedRegister()
         return;
     }
 
-    constexpr std::uint64_t registerAlignment = 4;
-    for (const auto& existing : parent->registers) {
-        const auto extent = checkedRegisterExtent(existing);
-        std::uint64_t end = 0;
-        if (!extent || addOverflow(existing.offset, *extent, end)) {
-            statusBar()->showMessage(
-                QStringLiteral(
-                    "Cannot duplicate Register %1: Register %2 has an invalid "
-                    "or overflowing extent. Repair its Offset, Width, or Array first.")
-                    .arg(fromUtf8(source->name),
-                         fromUtf8(existing.name)),
-                9000);
-            return;
-        }
-    }
     const auto sourceExtent =
         checkedRegisterExtent(*source);
     if (!sourceExtent) {
@@ -15560,20 +15428,14 @@ void MainWindow::duplicateSelectedRegister()
     std::optional<std::uint64_t> targetOffset;
     if (preferredOffsetValid) {
         targetOffset =
-            availableRegisterRangeOffset(
-                *parent, preferredOffset,
-                *sourceExtent,
-                registerAlignment);
+            regmap::availableRegisterRangeOffset(*workspace, *parent, preferredOffset, *sourceExtent);
     }
     const bool usesEarlierGap =
         !targetOffset.has_value() &&
-        preferredOffset != 0;
+        (!preferredOffsetValid || preferredOffset != 0);
     if (!targetOffset) {
         targetOffset =
-            availableRegisterRangeOffset(
-                *parent, 0,
-                *sourceExtent,
-                registerAlignment);
+            regmap::availableRegisterRangeOffset(*workspace, *parent, 0, *sourceExtent);
     }
     if (!targetOffset) {
         statusBar()->showMessage(
@@ -17641,7 +17503,6 @@ void MainWindow::pasteRegisterRange()
 
     const std::uint64_t span =
         sourceEnd - sourceFirst;
-    constexpr std::uint64_t alignment = 4;
     std::uint64_t preferredOffset = 0;
     QString placement =
         QStringLiteral("from the first available Offset");
@@ -17668,13 +17529,10 @@ void MainWindow::pasteRegisterRange()
                 .arg(fromUtf8(selected->name));
     }
     auto destinationFirst =
-        availableRegisterRangeOffset(
-            *targetBlock, preferredOffset, span,
-            alignment);
+        regmap::availableRegisterRangeOffset(*workspace, *targetBlock, preferredOffset, span);
     if (!destinationFirst && preferredOffset != 0) {
         destinationFirst =
-            availableRegisterRangeOffset(
-                *targetBlock, 0, span, alignment);
+            regmap::availableRegisterRangeOffset(*workspace, *targetBlock, 0, span);
         if (destinationFirst) {
             placement =
                 QStringLiteral(

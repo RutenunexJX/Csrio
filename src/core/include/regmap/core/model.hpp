@@ -118,6 +118,8 @@ struct Register {
     PropertySources propertySources;
 };
 
+void deriveFieldResets(Register& reg);
+
 struct RegisterBlock {
     ObjectId id;
     std::string name;

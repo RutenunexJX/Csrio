@@ -5,6 +5,7 @@
 #include "regmap/core/model_tokens.hpp"
 #include "regmap/core/project.hpp"
 #include "regmap/core/project_creation.hpp"
+#include "regmap/core/register_move.hpp"
 #include "regmap/core/serialization.hpp"
 #include "regmap/core/sync_diff.hpp"
 #include "regmap/core/unsigned_value.hpp"
@@ -92,16 +93,19 @@ private slots:
     void groupsOnlyExplicitContiguousTransactions();
     void diffSnapshotsOwnTheirInput();
     void mergesDisjointChangesAndReportsConflicts();
+    void honorsChosenOrderWithoutIdTieBreaks();
     void mergesIndependentSiblingDeletions();
     void roundTripsSynchronizationBaseline();
     void rejectsCorruptSynchronizationBaseline();
     void validatesModelConflicts();
     void validatesNumericRangeBoundaries();
     void validatesBlockAllocationRanges();
+    void acceptsFinalRegisterSlotAndEarlierGap();
     void generatesReadOnlyArtifacts();
     void sanitizesXlsxWorksheetNames();
     void diffsByStableId();
     void plansExternalChangesWithDependenciesAndValidation();
+    void derivesFieldResetsAfterExternalChanges();
     void ordersAcceptedExternalRegisters_data();
     void ordersAcceptedExternalRegisters();
 };
@@ -2199,6 +2203,41 @@ void CoreTests::diffSnapshotsOwnTheirInput()
     QVERIFY(regmap::diffWorkspaces(edited, shared).empty());
 }
 
+void CoreTests::honorsChosenOrderWithoutIdTieBreaks()
+{
+    for (const auto* ids : {"abcde", "acbde"}) {
+        auto base = stableWorkspace();
+        base.addressSpaces.clear();
+        for (unsigned i = 0; i < 5; ++i) {
+            regmap::AddressSpace page;
+            page.id = ids[i];
+            page.name = static_cast<char>('A' + i);
+            page.baseAddress = 0x1000 * i;
+            base.addressSpaces.push_back(page);
+        }
+        auto draft = base;
+        auto disk = base;
+        auto& pages = draft.addressSpaces;
+        std::rotate(pages.begin(), pages.begin() + 2, pages.begin() + 3);
+        std::swap(pages[3], pages[4]);
+        pages[1].description = "Keep this unrelated draft edit";
+        std::swap(disk.addressSpaces[0], disk.addressSpaces[1]);
+        for (const auto choice : {regmap::MergePreference::disk, regmap::MergePreference::workbench}) {
+            const auto result = regmap::mergeWorkspaces(base, draft, disk, choice);
+            QVERIFY(result.merged);
+            QCOMPARE(result.conflicts.size(), std::size_t{1});
+            QCOMPARE(result.conflicts.front().property, std::string("order"));
+            QCOMPARE(result.conflicts.front().objectName, std::string("B"));
+            std::string order;
+            for (const auto& page : result.merged->addressSpaces) {
+                order += page.name;
+                if (page.name == "A") QCOMPARE(page.description, std::string("Keep this unrelated draft edit"));
+            }
+            QCOMPARE(order, choice == regmap::MergePreference::disk ? std::string("BACED") : std::string("CABED"));
+        }
+    }
+}
+
 void CoreTests::mergesDisjointChangesAndReportsConflicts()
 {
     const regmap::Workspace base = stableWorkspace();
@@ -2661,6 +2700,26 @@ void CoreTests::validatesNumericRangeBoundaries()
     numeric.fields.front().resetValue = regmap::UnsignedValue(0x3);
     numeric.fields.front().minimumValue = "-9";
     QVERIFY(!valueRangeDiagnostic(workspace, "field-value", "reset value lies"));
+}
+
+void CoreTests::acceptsFinalRegisterSlotAndEarlierGap()
+{
+    auto workspace = stableWorkspace();
+    auto& page = workspace.addressSpaces.front();
+    page.addressWidth = 64;
+    page.baseAddress = 0;
+    auto& block = page.blocks.front();
+    block.baseAddress = 0;
+    block.size.reset();
+    constexpr auto last = std::numeric_limits<std::uint64_t>::max() - 3;
+    block.registers[1].offset = last;
+    QVERIFY(regmap::availableRegisterRangeOffset(workspace, block, 4) == 4);
+    QVERIFY(regmap::availableRegisterRangeOffset(workspace, block, std::nullopt) == 4);
+    QVERIFY(!regmap::availableRegisterRangeOffset(workspace, block, last));
+    block.registers[1].offset = last - 4;
+    QVERIFY(regmap::availableRegisterRangeOffset(workspace, block, last) == last);
+    QVERIFY(regmap::availableRegisterRangeOffset(workspace, block, std::nullopt) == last);
+    QVERIFY(!regmap::availableRegisterRangeOffset(workspace, block, last + 1));
 }
 
 void CoreTests::validatesBlockAllocationRanges()
@@ -3242,6 +3301,37 @@ void CoreTests::diffsByStableId()
     QVERIFY(parentChanges.front().change == regmap::ChangeKind::modified);
     QCOMPARE(parentChanges.front().id, std::string("register-secondary"));
     QCOMPARE(parentChanges.front().summary, std::string("Moved or reordered"));
+}
+
+void CoreTests::derivesFieldResetsAfterExternalChanges()
+{
+    for (const auto& [before, after] : {std::pair{0u, 1u}, std::pair{1u, 0u}, std::pair{0u, 2u}}) {
+        auto current = stableWorkspace();
+        auto& control = current.addressSpaces[0].blocks[0].registers[0];
+        control.resetValue = regmap::UnsignedValue(before);
+        auto& enable = control.fields[0];
+        enable.resetValue = regmap::UnsignedValue(before);
+        auto nested = enable;
+        nested.id = "nested";
+        nested.name = "NESTED";
+        enable.type = regmap::FieldType::structure;
+        enable.members = {nested};
+        auto external = current;
+        auto& changed = external.addressSpaces[0].blocks[0].registers[0];
+        changed.resetValue = regmap::UnsignedValue(after);
+        changed.fields[0].description = "Do not accept this change";
+        regmap::deriveFieldResets(changed);
+        const auto changes = regmap::diffWorkspaces(current, external);
+        const auto change = std::ranges::find(changes, "reg-control", &regmap::ModelChange::id);
+        QVERIFY(change != changes.end());
+        const auto plan = regmap::planWorkspaceChanges(current, external, {change->stableId});
+        QVERIFY(plan.valid());
+        const auto& fields = plan.workspace->addressSpaces[0].blocks[0].registers[0].fields;
+        QCOMPARE(fields[0].description, enable.description);
+        QVERIFY(fields[0].resetValue == regmap::UnsignedValue(after & 1u));
+        QVERIFY(fields[0].members[0].resetValue == fields[0].resetValue);
+        QVERIFY(fields[1].resetValue == regmap::UnsignedValue(after >> 1));
+    }
 }
 
 void CoreTests::plansExternalChangesWithDependenciesAndValidation()

@@ -562,9 +562,30 @@ ProjectController::recoveryDraftInfo(bool includePreview) const
                 *current,
                 regmap::MergePreference::
                     workbench);
-        info.conflictCount =
-            merge.conflicts.size();
+        info.conflictCount = merge.conflicts.size();
         if (includePreview) info.conflicts = merge.conflicts;
+        // Disjoint property edits can still leave an orphan or an invalid address map.
+        if (merge.conflicts.empty() && (!merge.merged || containsErrors(regmap::validateWorkspace(*merge.merged)))) {
+            info.mergeBlocked = true;
+            const auto draftChanges = regmap::diffWorkspaces(*base, *draft);
+            const auto diskChanges = regmap::diffWorkspaces(*base, *current);
+            const auto movedIntoDeletion = [&](const auto& moves, const auto& other, bool draftMoved) {
+                std::set<regmap::ObjectId> deleted;
+                for (const auto& change : other)
+                    if (change.change == regmap::ChangeKind::removed) deleted.insert(change.id);
+                for (const auto& move : moves) {
+                    if (move.change != regmap::ChangeKind::modified ||
+                        move.beforeParentId == move.afterParentId || !deleted.contains(move.afterParentId)) continue;
+                    ++info.conflictCount;
+                    if (includePreview) info.conflicts.push_back({
+                        move.id, move.objectKind, move.name, "parent", move.beforeParentId,
+                        draftMoved ? move.afterParentId : move.beforeParentId,
+                        draftMoved ? move.beforeParentId : move.afterParentId});
+                }
+            };
+            movedIntoDeletion(draftChanges, diskChanges, true);
+            movedIntoDeletion(diskChanges, draftChanges, false);
+        }
     } else {
         // File times cannot establish a common ancestor.
         info.projectChangedSinceDraft = true;
@@ -794,7 +815,7 @@ bool ProjectController::restoreRecoveryDraft(
     }
     if (regmap::serializeWorkspaceState(recovered, false) ==
         regmap::serializeWorkspaceState(*current, false)) {
-        discardRecoveryDraft();
+        if (!discardRecoveryDraft()) return false;
         emit recoveryDraftStatusChanged(
             QStringLiteral(
                 "Recovery draft resolved without model changes; the selected "
@@ -846,13 +867,22 @@ void ProjectController::discardCurrentEditBackup()
     if (!recoveryDraftDeferred_) discardRecoveryDraft();
 }
 
-void ProjectController::discardRecoveryDraft()
+bool ProjectController::discardRecoveryDraft()
 {
+    if (recoveryFiles_) {
+        const auto draft = fromPath(recoveryFiles_->draft);
+        if (QFile::exists(draft) && !QFile::remove(draft) && QFile::exists(draft)) {
+            emit recoveryDraftStatusChanged(QStringLiteral("Could not remove the recovery draft"));
+            return false;
+        }
+        QFile::remove(fromPath(recoveryFiles_->base));
+        QFile::remove(fromPath(recoveryFiles_->metadata));
+        recoveryBaseDigest_.clear();
+    }
+    const bool resume = recoveryDraftDeferred_ && store_.dirty() && manifest_;
     recoveryDraftDeferred_ = false;
-    if (!recoveryFiles_) return;
-    QFile::remove(fromPath(recoveryFiles_->draft));
-    QFile::remove(fromPath(recoveryFiles_->base));
-    QFile::remove(fromPath(recoveryFiles_->metadata));
+    if (resume) recoveryDraftTimer_.start();
+    return true;
 }
 
 void ProjectController::writeRecoveryDraft()
@@ -1581,7 +1611,8 @@ void ProjectController::generateImpl(bool automatic, bool writeOutputs, bool loa
             emit diagnosticsChanged();
             if (!guard) return;
             if (containsErrors(generationDiagnostics_))
-                emit syncStatusChanged(QStringLiteral("Project saved on disk; XLSX generation failed"));
+                emit syncStatusChanged(QStringLiteral(
+                    "Project saved on disk. XLSX generation failed. Review Results > Generated before using Retry outputs."));
             else if (!loadingSnapshot && (!automatic || writeOutputs))
                 emit syncStatusChanged(QStringLiteral("Generated %1 read-only artifact(s)").arg(artifacts_.size()));
         });
@@ -1705,7 +1736,7 @@ void ProjectController::notifyModelEdited()
     rebuildSavedChanges();
     rebuildExternalChanges();
     if (store_.dirty() && manifest_) {
-        recoveryDraftTimer_.start();
+        if (!recoveryDraftDeferred_) recoveryDraftTimer_.start();
     } else {
         discardCurrentEditBackup();
     }
@@ -1984,11 +2015,10 @@ void ProjectController::refreshGeneratedFileState()
     emit syncStatusChanged(
         store_.dirty()
             ? QStringLiteral(
-                  "Read-only output changed outside Csrio; "
-                  "Save will replace it with current Csrio data")
+                  "Output changed outside Csrio. Save the project first. If the output is still out of date, "
+                  "review Results > Generated before using Retry outputs.")
             : QStringLiteral(
-                  "Read-only output changed outside Csrio; "
-                  "use Retry outputs to restore it"));
+                  "Output changed outside Csrio. Review Results > Generated before using Retry outputs."));
 }
 
 void ProjectController::checkPendingFiles()

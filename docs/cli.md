@@ -407,12 +407,17 @@ identifies the winning property in `match_field` and is ordered by `match_rank`:
 preserved within each rank, so repeated calls over the same revision are deterministic. No match
 is a successful empty result rather than an error.
 Text mode appends `match_field` and `match_rank` as the final two tab-separated columns.
+With `--properties`, text output for `list` and `find` starts with the ID, followed by the
+requested properties in order. The ID and final search columns appear only once.
+String cells use JSON escapes without outer quotes. Missing values appear as `null`.
 
 Add `--exact` when a host already has a complete identifier, name, path, address, Tag, or other
 property value. It retains only the existing case-insensitive rank `0` and `1` matches and excludes
 name/ID prefixes and all substring matches. It composes with kind, parent/recursive scope, exact
 case-sensitive `--tag` filtering, pagination, and `--expect`; omitting it preserves the ranked
-search behavior above.
+search behavior above. Exact lookup preserves leading and trailing whitespace in a nonblank
+query, including line breaks. Ranked lookup trims surrounding whitespace. Both modes reject
+queries containing only whitespace.
 
 Use `--require-one` when the next action is valid only for one resolved object. The uniqueness
 check runs after query matching, `--exact`, kind, parent/recursive scope, and Tag filtering. One
@@ -929,6 +934,10 @@ deleted or renamed by the batch, including descendants removed by explicit casca
 `remaining_reference_count` counts remaining suspected text references. These members
 remain available with `--changes summary`, `--preflight` and `--defer-generation`.
 
+In text mode the command prints the total, including zero, then one tab-separated line per
+reference with the target ID, kind, source ID, path, property and excerpt. Ambiguous
+matches also list the candidate IDs.
+
 Each result contains `target_id`, `target_path`, `target_name`, source `object_id`,
 source `path`, `property`, `excerpt`, `kind`, `status`, `change`, `ambiguous` and
 `candidate_ids`. `structured` means an exact stable-ID relationship; the current
@@ -1036,6 +1045,9 @@ claim that the selected output set was synchronized. Each artifact includes its 
 change to file permissions. A permission-only repair reports `action: permissions_updated`
 and preserves the file timestamp. A failed read-only update after a commit reports both
 `written: true` and `failed: true`. A synchronized artifact reports `skipped: true`.
+For `apply`, `outputs_written` is true if at least one artifact's content was committed,
+even if a later step failed. A skipped workbook or a permission-only repair can return
+`generated: true` and `outputs_current: true` with `outputs_written: false`.
 
 Supported writable properties are returned by `regmapc --json schema`. Setting Field `lsb`
 repositions the Field while preserving its current width and deriving the new MSB; setting
@@ -1227,6 +1239,9 @@ automatically moved Field and its Members derive Reset values from the destinati
 The change result returns `automatic_placement: true` and a `placement_result` containing the
 final Base, Offset, or LSB/MSB, so a host does not need a follow-up `get` merely to learn where the
 object landed. Automatic placement of a Register in its current Block keeps document order.
+If a new offset would change the workbook order among tied or unranked siblings, the operation
+persists the original workbook order as sibling ranks and lists changed ranks in `affected_ids`.
+Otherwise it leaves `display_order` untouched.
 When a Block, Register, or Field stays under its parent with the same allocated position
 and no `before_id`, sibling order is preserved and neither project nor workbook is rewritten.
 Omit `placement` to preserve the current Base, Offset, or LSB. Page and Enum Value
@@ -1323,7 +1338,8 @@ No property names are treated as aliases.
 `apply` and `diff` accept `--changes summary|full` (default `full`). Summary omits before/after
 values, property-change details and navigation duplicates. It retains operation identity,
 selected IDs/paths/counts, revision, save/generation state, artifacts, failure diagnostics and
-recovery. `reported_change_count` and `reported_object_ids` describe the returned changes;
+recovery. In `apply`, `reported_change_count` counts changed operations. The distinct
+`reported_object_ids` include all registers whose offsets changed during a move.
 `diff.change_count` still describes its complete filtered comparison. Operation references are
 resolved from complete internal records. Obtain a full preview before saving if an audit needs
 all values; do not reapply a successful mutation solely to obtain a different response format.
@@ -1364,7 +1380,9 @@ zero explicitly permits an empty selection. Selection is evaluated once against 
 at that operation, after previous operations, and then frozen for the batch. Values are applied
 in lexical property order. The final candidate must pass ordinary validation and revision guards.
 Preview returns `targets` with IDs/paths and `matched_count`. The same patch and revision produce
-the same selection. A batch has no single result ID and cannot define a `ref`.
+the same selection. For `set-many`, full `details` report the requested properties of each
+selected object immediately before and after the entire batch, including derived values.
+A batch has no single result ID and cannot define a `ref`.
 
 `remove-many` uses the same selector/count, with `cascade: true` explicitly required for
 objects with descendants. Selecting both an ancestor and descendant is rejected. Any operation

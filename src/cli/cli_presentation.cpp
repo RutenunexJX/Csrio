@@ -99,6 +99,7 @@ QJsonValue presentResult(const QString& command, const QJsonValue& value, const 
                 ++changedCount; addId(item.value("id"));
                 for (const auto& target : item.value("targets").toArray()) addId(target.toObject().value("id"));
                 for (const auto& affected : item.value("affected_ids").toArray()) addId(affected);
+                for (const auto& offset : item.value("offset_changes").toArray()) addId(offset.toObject().value("id"));
             }
             compact.append(item);
         }

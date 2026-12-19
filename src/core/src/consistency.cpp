@@ -59,7 +59,7 @@ bool equalValue(std::string_view a, std::string_view b, std::string_view propert
         return left && right && left->negative == right->negative && left->magnitude == right->magnitude;
     }
     static const std::set<std::string_view> numeric{
-        "base","offset","size","width","address_width","msb","lsb","initial","reset","value","display_order"};
+        "base","offset","size","width","address_width","msb","lsb","initial","reset","value","order","display_order"};
     if (!numeric.contains(property)) return false;
     const auto left = UnsignedValue::parse(a);
     const auto right = UnsignedValue::parse(b);

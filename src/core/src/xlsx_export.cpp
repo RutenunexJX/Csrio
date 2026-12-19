@@ -1208,7 +1208,7 @@ void writePageMetadata(ExportWorkbook& document, int& row, const AddressSpace& s
          {text(space.description), descriptionFormat, 6}});
 }
 
-using FieldNameCounts = std::map<std::string, std::size_t, std::less<>>;
+using FieldPathCounts = std::map<QString, std::size_t>;
 
 // A literal dot in an object name is not a hierarchy separator.
 [[nodiscard]] QString enumPathPart(std::string_view name)
@@ -1221,11 +1221,15 @@ using FieldNameCounts = std::map<std::string, std::size_t, std::less<>>;
     return part;
 }
 
-void countFieldNames(const std::vector<Field>& fields, FieldNameCounts& counts)
+void countFieldPaths(const std::vector<Field>& fields, QStringList& path, FieldPathCounts& counts)
 {
     for (const auto& field : fields) {
-        ++counts[field.name];
-        countFieldNames(field.members, counts);
+        path.append(enumPathPart(field.name));
+        // A block.register path can also be the suffix of a register.group path.
+        for (qsizetype start = path.size() - 1; start >= 0; --start)
+            ++counts[path.mid(start).join(QLatin1Char('.'))];
+        countFieldPaths(field.members, path, counts);
+        path.removeLast();
     }
 }
 
@@ -1234,7 +1238,7 @@ void countFieldNames(const std::vector<Field>& fields, FieldNameCounts& counts)
                     const std::optional<UnsignedValue>& registerReset,
                     std::uint64_t registerWidth,
                     const WorkbookFormats& style, bool consecutiveEnums,
-                    const QString& parentPath, const FieldNameCounts& fieldNames)
+                    const QStringList& parentPath, qsizetype registerStart, const FieldPathCounts& fieldPaths)
 {
     std::vector<const Field*> orderedFields;
     for (const auto& field : fields) orderedFields.push_back(&field);
@@ -1250,8 +1254,15 @@ void countFieldNames(const std::vector<Field>& fields, FieldNameCounts& counts)
             const auto& [firstRow, firstField] = firstRows.at(reference->second);
             referenceRow = firstRow;
             QString name = enumPathPart(firstField->name);
-            if (fieldNames.at(firstField->name) > 1)
-                name = parentPath + QLatin1Char('.') + name;
+            if (fieldPaths.at(name) > 1) {
+                auto start = registerStart;
+                const auto path = parentPath + QStringList{name};
+                for (;;) {
+                    name = path.mid(start).join(QLatin1Char('.'));
+                    if (start == 0 || fieldPaths.at(name) == 1) break;
+                    --start;
+                }
+            }
             enumText = QStringLiteral("枚举定义同 %1").arg(name);
         }
         const std::uint64_t absoluteLsb = parentLsb + field.lsb;
@@ -1301,7 +1312,8 @@ void countFieldNames(const std::vector<Field>& fields, FieldNameCounts& counts)
                 absoluteLsb,
                 registerReset,
                 registerWidth,
-                style, consecutiveEnums, parentPath + QLatin1Char('.') + enumPathPart(field.name), fieldNames)) return false;
+                style, consecutiveEnums, parentPath + QStringList{enumPathPart(field.name)},
+                registerStart, fieldPaths)) return false;
     }
     return true;
 }
@@ -1329,14 +1341,16 @@ void countFieldNames(const std::vector<Field>& fields, FieldNameCounts& counts)
                   QStringLiteral("Tags"), QStringLiteral("Range"), QStringLiteral("Description")},
                  style);
     worksheet->freezePanes(row, 0);
-    FieldNameCounts fieldNames;
+    FieldPathCounts fieldPaths;
     std::map<std::string, std::size_t, std::less<>> registerNames;
     if (consecutiveEnums) {
         for (const auto& block : space.blocks)
             for (const auto& reg : block.registers) {
                 ++registerNames[reg.name];
-                if (!reg.reserved && reg.type == FieldType::structure)
-                    countFieldNames(reg.fields, fieldNames);
+                if (!reg.reserved && reg.type == FieldType::structure) {
+                    QStringList path{enumPathPart(space.name), enumPathPart(block.name), enumPathPart(reg.name)};
+                    countFieldPaths(reg.fields, path, fieldPaths);
+                }
             }
     }
     ++row;
@@ -1381,9 +1395,8 @@ void countFieldNames(const std::vector<Field>& fields, FieldNameCounts& counts)
             if (!document.addDiagram(row, diagram))
                 return false;
             ++row;
-            const auto registerPath = consecutiveEnums && registerNames.at(reg.name) > 1
-                ? enumPathPart(block.name) + QLatin1Char('.') + enumPathPart(reg.name)
-                : enumPathPart(reg.name);
+            const QStringList registerPath{enumPathPart(space.name), enumPathPart(block.name), enumPathPart(reg.name)};
+            const qsizetype registerStart = consecutiveEnums && registerNames.at(reg.name) > 1 ? 1 : 2;
             if (!writeFieldRows(
                     document,
                     row,
@@ -1391,7 +1404,7 @@ void countFieldNames(const std::vector<Field>& fields, FieldNameCounts& counts)
                     0,
                     reg.resetValue,
                     reg.width,
-                    style, consecutiveEnums, registerPath, fieldNames)) return false;
+                    style, consecutiveEnums, registerPath, registerStart, fieldPaths)) return false;
             document.groupRows(firstDetailRow, row - 1, true);
         }
     }

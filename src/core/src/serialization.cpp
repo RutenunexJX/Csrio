@@ -400,28 +400,6 @@ template <typename Enum, typename Parser>
     return result;
 }
 
-void normalizeFieldResets(std::vector<Field>& fields,
-                          const std::optional<UnsignedValue>& registerReset,
-                          std::uint64_t registerWidth, const SourceLocation& resetSource,
-                          std::uint64_t parentLsb = 0)
-{
-    for (auto& field : fields) {
-        const std::uint64_t width = field.width();
-        const std::uint64_t absoluteLsb = parentLsb + field.lsb;
-        const bool rangeValid = width > 0 && absoluteLsb >= parentLsb &&
-            absoluteLsb <= registerWidth && width <= registerWidth - absoluteLsb;
-        if (!registerReset.has_value() || !rangeValid) {
-            field.resetValue.reset();
-            field.propertySources.erase("reset");
-        } else {
-            field.resetValue = registerReset->slice(absoluteLsb, width);
-            field.propertySources["reset"] = resetSource;
-        }
-        normalizeFieldResets(field.members, registerReset, registerWidth, resetSource,
-                             absoluteLsb);
-    }
-}
-
 struct LegacyResetMigration {
     UnsignedValue value;
     std::vector<std::optional<bool>> assignedBits;
@@ -626,10 +604,7 @@ void reportOverriddenLegacyFieldResets(const std::vector<Field>& fields,
                     *migration.firstSource, result.id, DiagnosticSeverity::warning);
             }
         }
-        const auto resetSource = result.propertySources.find("reset");
-        normalizeFieldResets(result.fields, result.resetValue, result.width,
-                             resetSource == result.propertySources.end() ? result.source
-                                                                         : resetSource->second);
+        deriveFieldResets(result);
     }
     return result;
 }

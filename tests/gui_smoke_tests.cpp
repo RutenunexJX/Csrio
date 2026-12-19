@@ -149,6 +149,8 @@ private slots:
     void filtersDiagnosticsBySeverityAndSource();
     void parsesStartupProjectArguments();
     void startsWithCleanNoProjectState();
+    void checksRoomBeforeCreatingFirstRegister_data();
+    void checksRoomBeforeCreatingFirstRegister();
     void sessionInspectionTracksEditsAndProjectReplacement();
     void editsRegistersBeforeCreatingProject_data();
     void editsRegistersBeforeCreatingProject();
@@ -186,6 +188,8 @@ private slots:
     void activatesTrailingAddRowsFromKeyboard();
     void addsObjectsFromContextInsertShortcut();
     void fillsAvailableRegisterGapWhenAppending();
+    void allocatesRegisterWithinPage_data();
+    void allocatesRegisterWithinPage();
     void retargetsTableContextMenusAndProtectsAddRows();
     void retargetsEnumContextMenuAndProtectsAddRow();
     void preservesCellCommandContextAcrossNeutralFocus();
@@ -1589,6 +1593,75 @@ void GuiSmokeTests::startsWithCleanNoProjectState()
     QVERIFY(window.findChild<QAction*>("newProjectAction")->isEnabled());
     QVERIFY(window.findChild<QAction*>("openProjectAction")->isEnabled());
     QVERIFY(!controller->canUndo() && !controller->canRedo());
+}
+
+void GuiSmokeTests::checksRoomBeforeCreatingFirstRegister_data()
+{
+    QTest::addColumn<int>("width");
+    QTest::addColumn<QString>("base");
+    QTest::addColumn<int>("blockBytes");
+    QTest::newRow("whole") << 8 << QString("0x0") << 256;
+    QTest::newRow("fit8") << 8 << QString("0xF8") << 8;
+    QTest::newRow("fit4") << 8 << QString("0xFC") << 4;
+    QTest::newRow("remain3") << 8 << QString("0xFD") << 0;
+    QTest::newRow("remain2") << 8 << QString("0xFE") << 0;
+    QTest::newRow("remain1") << 8 << QString("0xFF") << 0;
+    QTest::newRow("one-bit") << 1 << QString("0x0") << 0;
+    QTest::newRow("two-bit") << 2 << QString("0x0") << 4;
+    QTest::newRow("wide4") << 64 << QString("0xFFFFFFFFFFFFFFFC") << 4;
+    QTest::newRow("wide3") << 64 << QString("0xFFFFFFFFFFFFFFFD") << 0;
+}
+
+void GuiSmokeTests::checksRoomBeforeCreatingFirstRegister()
+{
+    QFETCH(int, width);
+    QFETCH(QString, base);
+    QFETCH(int, blockBytes);
+    SettingsScope settings("FirstRegisterSpace");
+    QTemporaryDir directory;
+    const auto path = directory.filePath("empty.regmap.yaml");
+    const auto original = QStringLiteral(
+        "schema_version: 2\nworkspace:\n  id: workspace\n  name: Base\n  address_spaces:\n"
+        "    - id: page1\n      name: Main\n      base: %1\n      address_width: %2\n      blocks: []\n"
+        "generation:\n  output_directory: generated\n  targets:\n    - kind: xlsx\n      path: register-map.xlsx\n")
+        .arg(base, QString::number(width)).toUtf8();
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write(original), original.size());
+    file.close();
+    MainWindow window;
+    QVERIFY(window.openProjectPath(path));
+    window.show();
+    auto* controller = window.findChild<ProjectController*>();
+    auto* book = window.findChild<RegisterHandbook*>();
+    auto* create = window.findChild<QPushButton*>("handbookCreate");
+    QVERIFY(controller && book && create && create->isVisible() && create->isEnabled());
+    QVERIFY(!controller->hasProjectErrors() && !controller->isDirty() && !controller->canUndo());
+    const auto revision = controller->modelRevision();
+    QSignalSpy edits(controller, &ProjectController::projectChanged);
+    create->click();
+    if (blockBytes == 0) {
+        QCOMPARE(edits.count(), 0);
+        QCOMPARE(controller->modelRevision(), revision);
+        QVERIFY(!controller->canUndo() && !controller->canRedo() && !book->hasActiveEditor());
+        QVERIFY(window.statusBar()->currentMessage().contains("no free 4-byte range"));
+    } else {
+        QVERIFY(controller->isDirty() && controller->canUndo() && !controller->hasProjectErrors());
+        const auto& blocks = controller->workspace()->addressSpaces.front().blocks;
+        QCOMPARE(blocks.size(), std::size_t{1});
+        QCOMPARE(blocks.front().size.value_or(0), static_cast<std::uint64_t>(blockBytes));
+        QCOMPARE(blocks.front().registers.size(), std::size_t{1});
+        QCOMPARE(blocks.front().registers.front().width, 32u);
+        QTRY_VERIFY(book->hasActiveEditor());
+        auto* name = book->findChild<QLineEdit*>("handbookName");
+        QVERIFY(name);
+        QTest::keyClick(name, Qt::Key_Escape);
+        controller->undo();
+    }
+    QVERIFY(!controller->isDirty() && !controller->hasProjectErrors());
+    QVERIFY(controller->workspace()->addressSpaces.front().blocks.empty());
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QCOMPARE(file.readAll(), original);
 }
 
 void GuiSmokeTests::editsRegistersBeforeCreatingProject_data()
@@ -7068,6 +7141,84 @@ void GuiSmokeTests::addsObjectsFromContextInsertShortcut()
 
     makeGeneratedFilesWritable(
         directory.path());
+}
+
+void GuiSmokeTests::allocatesRegisterWithinPage_data()
+{
+    QTest::addColumn<QString>("scenario");
+    QTest::addColumn<bool>("duplicate");
+    for (const auto* scenario : {"sized", "register", "empty", "page-end", "page-base", "top", "below-top"}) {
+        for (bool duplicate : {false, true}) {
+            const auto label = QByteArray(scenario) + (duplicate ? "-duplicate" : "-add");
+            QTest::newRow(label.constData()) << QString(scenario) << duplicate;
+        }
+    }
+}
+
+void GuiSmokeTests::allocatesRegisterWithinPage()
+{
+    QFETCH(QString, scenario);
+    QFETCH(bool, duplicate);
+    QTemporaryDir directory;
+    const auto path = directory.filePath("slots.regmap.yaml");
+    createProject(path);
+    MainWindow window;
+    QVERIFY(window.openProjectPath(path));
+    auto* controller = window.findChild<ProjectController*>();
+    QVERIFY(controller);
+    const bool high = scenario == "top" || scenario == "below-top";
+    constexpr auto last = std::numeric_limits<std::uint64_t>::max() - 3;
+    const auto edge = scenario == "page-base" ? 12u : 252u;
+    QVERIFY(controller->editWorkspace("Slot fixture", [&](auto& workspace) {
+        auto& page = workspace.addressSpaces.front();
+        page.addressWidth = high ? 64 : 8;
+        if (scenario == "page-base") page.baseAddress = 240;
+        auto& block = page.blocks.front();
+        block.size.reset();
+        regmap::Register extra;
+        extra.name = "OTHER";
+        extra.id = "other";
+        if (high || scenario.startsWith("page-")) {
+            extra.offset = high ? (scenario == "top" ? last : last - 4) : edge;
+            block.registers.push_back(extra);
+        } else {
+            regmap::RegisterBlock sibling;
+            sibling.id = "neighbor";
+            sibling.name = "Neighbor";
+            sibling.baseAddress = 4;
+            if (scenario == "sized") sibling.size = 4;
+            if (scenario == "register") sibling.registers.push_back(extra);
+            page.blocks.push_back(sibling);
+        }
+    }));
+    QVERIFY(!controller->hasProjectErrors());
+    openRegisterRange(window);
+    window.resize(1100, 720);
+    window.show();
+    auto* table = window.findChild<QTableView*>("registerView");
+    QVERIFY(table);
+    const auto& original = controller->workspace()->addressSpaces.front().blocks.front().registers;
+    const auto count = original.size();
+    QTRY_COMPARE(table->model()->rowCount(), int(count + 1));
+    const auto depth = controller->undoDepth();
+    if (duplicate) {
+        QString failure;
+        QVERIFY2(invokeTableContextAction(window, table, int(count - 1), "duplicateRegisterAction", failure),
+                 qPrintable(failure));
+    } else {
+        table->setCurrentIndex(table->model()->index(int(count), 0));
+        table->setFocus();
+        QTest::keyClick(table, Qt::Key_Return);
+    }
+    const auto expected = scenario == "below-top" ? last :
+        (scenario == "sized" || scenario == "register" ? 8u : 4u);
+    QTRY_COMPARE_WITH_TIMEOUT(controller->undoDepth(), depth + 1, 2500);
+    const auto& result = controller->workspace()->addressSpaces.front().blocks.front().registers;
+    QCOMPARE(result.size(), count + 1);
+    QVERIFY(std::ranges::any_of(result, [&](const auto& reg) { return reg.offset == expected; }));
+    QVERIFY(!controller->hasProjectErrors());
+    controller->undo();
+    QCOMPARE(controller->workspace()->addressSpaces.front().blocks.front().registers.size(), count);
 }
 
 void GuiSmokeTests::fillsAvailableRegisterGapWhenAppending()

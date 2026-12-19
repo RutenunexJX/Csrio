@@ -112,6 +112,87 @@ private slots:
     void init() {
         QSettings{}.clear();
     }
+    void recoversInsertionsBetweenReorderedPages_data()
+    {
+        QTest::addColumn<QByteArray>("base");
+        QTest::addColumn<QByteArray>("draft");
+        QTest::addColumn<QByteArray>("disk");
+        QTest::addColumn<QByteArray>("expected");
+        QTest::addColumn<bool>("preferDisk");
+        const auto scenario = [](const char* label, QByteArray base, QByteArray draft,
+                                 QByteArray disk, QByteArray expected) {
+            for (const bool preferDisk : {false, true})
+                QTest::addRow("%s-%s", label, preferDisk ? "disk" : "draft")
+                    << base << draft << disk << expected << preferDisk;
+        };
+        scenario("single", "ABC", "CAB", "AXBC", "CAXB");
+        scenario("reversed", "ABC", "AXBC", "CAB", "CAXB");
+        scenario("run", "ABC", "CAB", "AXYBC", "CAXYB");
+        scenario("two-gaps", "ABCD", "CDAB", "AXBCYD", "CYDAXB");
+        scenario("later-gap", "ABCD", "CDAB", "ABCYD", "CYDAB");
+        scenario("no-reorder", "ABCD", "ABCD", "AXBCYD", "AXBCYD");
+    }
+
+    void recoversInsertionsBetweenReorderedPages()
+    {
+        QFETCH(QByteArray, base);
+        QFETCH(QByteArray, draft);
+        QFETCH(QByteArray, disk);
+        QFETCH(QByteArray, expected);
+        QFETCH(bool, preferDisk);
+        const auto setPages = [&](auto& workspace, const QByteArray& names) {
+            workspace.addressSpaces.clear();
+            for (const char name : names) {
+                regmap::AddressSpace page;
+                page.id = preferDisk && name == 'A' ? 'Z' : name;
+                page.name = name;
+                page.baseAddress = static_cast<std::uint64_t>(name - 'A') * 0x1000;
+                workspace.addressSpaces.push_back(page);
+            }
+        };
+        QTemporaryDir directory;
+        const auto path = directory.filePath("pages.regmap.yaml");
+        {
+            ProjectController author;
+            QVERIFY(author.createProject(path));
+            QVERIFY(author.editWorkspace("Base", [&](auto& ws) { setPages(ws, base); }));
+            author.save();
+            author.finishPendingWorkbookSave();
+            QVERIFY(!author.isDirty());
+            auto external = *author.workspace();
+            QVERIFY(author.editWorkspace("Draft", [&](auto& ws) {
+                setPages(ws, draft);
+                ws.addressSpaces.front().description = "From draft";
+            }));
+            QVERIFY(QMetaObject::invokeMethod(&author, "writeRecoveryDraft", Qt::DirectConnection));
+            setPages(external, disk);
+            QVERIFY(regmap::saveProjectFile(*author.manifest(), external).empty());
+        }
+        const auto original = bytes(path);
+        ProjectController reader;
+        QVERIFY(reader.openProject(path));
+        const auto names = [&] {
+            QByteArray result;
+            for (const auto& page : reader.workspace()->addressSpaces)
+                result += QByteArray::fromStdString(page.name);
+            return result;
+        };
+        const auto preview = reader.recoveryDraftInfo(true);
+        QVERIFY(preview && preview->mergeBaseAvailable && !preview->mergeBlocked);
+        QCOMPARE(preview->conflictCount, std::size_t{0});
+        const auto choice = preferDisk ? regmap::MergePreference::disk : regmap::MergePreference::workbench;
+        QVERIFY(reader.restoreRecoveryDraft(choice, preview->revision));
+        QCOMPARE(names(), expected);
+        const auto edited = expected.indexOf(draft.front());
+        QVERIFY(edited >= 0);
+        QCOMPARE(reader.workspace()->addressSpaces[static_cast<std::size_t>(edited)].description,
+                 std::string("From draft"));
+        QVERIFY(reader.isDirty() && reader.canUndo());
+        reader.undo();
+        QCOMPARE(names(), disk);
+        QCOMPARE(bytes(path), original);
+    }
+
     void verifiesWorkspaceChrome()
     {
         QTemporaryDir directory;
@@ -693,6 +774,49 @@ private slots:
         const auto info = reopened.recoveryDraftInfo(true);
         QVERIFY(info && info->mergeBaseAvailable);
         QCOMPARE(files(), original);
+    }
+
+    void warnsWhenRecoveryMovesIntoDeletedBlock()
+    {
+        for (bool draftMoved : {false, true}) {
+            QTemporaryDir directory;
+            const auto path = makeProject(directory.path());
+            const auto draft = directory.filePath(".regmap-workbench/project.regmap.yaml.autosave.yaml");
+            const auto change = [](auto& workspace, bool move) {
+                auto& blocks = workspace.addressSpaces[0].blocks;
+                if (!move) {
+                    blocks.erase(blocks.begin());
+                    return;
+                }
+                auto& source = blocks[1].registers;
+                auto reg = source.back();
+                source.pop_back();
+                reg.offset = 128;
+                blocks[0].registers.push_back(reg);
+            };
+            {
+                ProjectController author;
+                QVERIFY(author.openProject(path));
+                auto disk = *author.workspace();
+                QVERIFY(author.editWorkspace("Draft", [&](auto& ws) { change(ws, draftMoved); }));
+                QVERIFY(QMetaObject::invokeMethod(&author, "writeRecoveryDraft", Qt::DirectConnection));
+                change(disk, !draftMoved);
+                QVERIFY(regmap::saveProjectFile(*author.manifest(), disk).empty());
+            }
+            const auto original = bytes(path), backup = bytes(draft);
+            ProjectController editor;
+            QVERIFY(editor.openProject(path));
+            const auto preview = editor.recoveryDraftInfo(true);
+            QVERIFY(preview && preview->mergeBlocked);
+            QCOMPARE(preview->conflictCount, std::size_t{1});
+            QCOMPARE(preview->conflicts.front().objectId, std::string("reg-59"));
+            for (auto choice : {regmap::MergePreference::disk, regmap::MergePreference::workbench}) {
+                QVERIFY(!editor.restoreRecoveryDraft(choice, preview->revision));
+                QCOMPARE(bytes(path), original);
+                QCOMPARE(bytes(draft), backup);
+                QVERIFY(!editor.isDirty() && !editor.canUndo());
+            }
+        }
     }
 
     void protectsRecoverySubtreesAndStalePreviews()

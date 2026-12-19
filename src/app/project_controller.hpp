@@ -38,6 +38,7 @@ class ProjectLoadSnapshot;
 
 struct RecoveryDraftInfo {
     bool mergeBaseAvailable{false};
+    bool mergeBlocked{false};
     bool projectChangedSinceDraft{false};
     std::size_t conflictCount{0};
     std::vector<regmap::MergeConflict> conflicts;
@@ -111,7 +112,7 @@ public:
         regmap::MergePreference conflictPreference =
             regmap::MergePreference::workbench,
         const QByteArray& expectedRevision = {}, RecoveryMode mode = RecoveryMode::merge);
-    void discardRecoveryDraft();
+    bool discardRecoveryDraft();
     void discardCurrentEditBackup();
     void deferExternalProjectReload();
 

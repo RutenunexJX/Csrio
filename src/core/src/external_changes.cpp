@@ -524,6 +524,11 @@ WorkspaceChangePlan planWorkspaceChanges(
         }
     }
     if (!hasErrors(plan.diagnostics)) {
+        // The selected register and its retained local fields can come from different revisions.
+        for (auto& page : candidate.addressSpaces)
+            for (auto& block : page.blocks)
+                for (auto& reg : block.registers)
+                    if (!reg.fields.empty()) deriveFieldResets(reg);
         std::vector<Diagnostic> validation = validateWorkspace(candidate);
         plan.diagnostics.insert(
             plan.diagnostics.end(),

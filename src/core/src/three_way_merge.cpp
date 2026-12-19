@@ -307,13 +307,18 @@ void copySources(FlatObject& target, const T& model, SourceLocations locations)
     return parsed ? static_cast<std::size_t>(parsed->toUInt64().value_or(0)) : 0;
 }
 
+using Position = std::pair<std::size_t, std::size_t>;
+using InsertionAnchors = std::map<ObjectId, ObjectId>;
+
 template <typename Value>
-using Grouped = std::map<ObjectId, std::vector<std::pair<std::size_t, Value>>, std::less<>>;
+using Grouped = std::map<ObjectId, std::vector<std::pair<Position, Value>>, std::less<>>;
 
 // Compare sibling positions on a common scale. A deletion leaves its base slot
 // vacant, while a reorder changes which surviving object occupies each slot.
-void alignSiblingOrders(FlatWorkspace& base, FlatWorkspace& local, FlatWorkspace& disk)
+[[nodiscard]] InsertionAnchors alignSiblingOrders(FlatWorkspace& base, FlatWorkspace& local,
+                                                  FlatWorkspace& disk)
 {
+    InsertionAnchors anchors;
     using Siblings = std::array<std::vector<FlatObject*>, 3>;
     std::map<std::pair<ObjectId, ObjectKind>, Siblings> groups;
     const std::array versions{&base, &local, &disk};
@@ -340,7 +345,6 @@ void alignSiblingOrders(FlatWorkspace& base, FlatWorkspace& local, FlatWorkspace
 
         // New siblings retain their sequence in the gap after the preceding
         // survivor. Slot zero accommodates insertions before any survivor.
-        using Position = std::pair<std::size_t, std::size_t>;
         std::map<Position, std::vector<FlatObject*>> positions;
         for (const auto& version : siblings) {
             std::vector<std::size_t> occupied;
@@ -351,9 +355,17 @@ void alignSiblingOrders(FlatWorkspace& base, FlatWorkspace& local, FlatWorkspace
             std::ranges::sort(occupied);
             auto next = occupied.begin();
             Position position{};
+            const FlatObject* preceding = nullptr;
             for (auto* object : version) {
-                if (baseSlots.contains(object->id)) position = {*next++, 0};
-                else ++position.second;
+                if (baseSlots.contains(object->id)) {
+                    position = {*next++, 0};
+                    preceding = object;
+                } else {
+                    ++position.second;
+                    if (preceding && !base.contains(object->id) &&
+                        local.contains(object->id) != disk.contains(object->id))
+                        anchors.emplace(object->id, preceding->id);
+                }
                 positions[position].push_back(object);
             }
         }
@@ -363,6 +375,7 @@ void alignSiblingOrders(FlatWorkspace& base, FlatWorkspace& local, FlatWorkspace
             for (auto* object : objects) object->properties["order"] = value;
         }
     }
+    return anchors;
 }
 
 template <typename Value>
@@ -386,40 +399,29 @@ template <typename Value>
     return result;
 }
 
-void deriveFieldResets(std::vector<Field>& fields,
-                       const std::optional<UnsignedValue>& registerReset,
-                       std::uint64_t registerWidth,
-                       const SourceLocation& resetSource,
-                       std::uint64_t parentLsb = 0)
-{
-    for (auto& field : fields) {
-        const std::uint64_t width = field.width();
-        const bool offsetValid =
-            field.lsb <= std::numeric_limits<std::uint64_t>::max() - parentLsb;
-        const std::uint64_t absoluteLsb = offsetValid
-            ? parentLsb + field.lsb
-            : std::numeric_limits<std::uint64_t>::max();
-        const bool rangeValid = registerReset.has_value() && offsetValid && width > 0 &&
-            absoluteLsb <= registerWidth && width <= registerWidth - absoluteLsb;
-        if (rangeValid) {
-            field.resetValue = registerReset->slice(absoluteLsb, width);
-            field.propertySources["reset"] = resetSource;
-        } else {
-            field.resetValue.reset();
-            field.propertySources.erase("reset");
-        }
-        deriveFieldResets(field.members, registerReset, registerWidth, resetSource, absoluteLsb);
-    }
-}
-
 [[nodiscard]] std::optional<Workspace> rebuild(const FlatWorkspace& values,
-                                               const std::filesystem::path& manifestPath)
+                                               const std::filesystem::path& manifestPath,
+                                               const InsertionAnchors& anchors = {})
 {
     const auto workspaceIterator = std::ranges::find_if(
         values, [](const auto& entry) { return entry.second.kind == ObjectKind::workspace; });
     if (workspaceIterator == values.end()) {
         return std::nullopt;
     }
+
+    // A reorder on the other side can put a different sibling in the original
+    // gap. Keep a one-sided insertion run with its surviving predecessor.
+    const auto position = [&](const FlatObject& object) -> Position {
+        const auto index = order(object);
+        const auto anchor = anchors.find(object.id);
+        if (anchor != anchors.end()) {
+            const auto preceding = values.find(anchor->second);
+            if (preceding != values.end() && preceding->second.kind == object.kind &&
+                property(preceding->second, "parent") == property(object, "parent"))
+                return {order(preceding->second), index + 1};
+        }
+        return {index, 0};
+    };
 
     Grouped<EnumValue> enums;
     for (const auto& [id, object] : values) {
@@ -433,7 +435,7 @@ void deriveFieldResets(std::vector<Field>& fields,
         value.description = property(object, "description");
         value.source = object.source;
         value.propertySources = object.propertySources;
-        enums[property(object, "parent")].emplace_back(order(object), std::move(value));
+        enums[property(object, "parent")].emplace_back(position(object), std::move(value));
     }
 
     Grouped<Field> fields;
@@ -464,7 +466,7 @@ void deriveFieldResets(std::vector<Field>& fields,
         value.source = object.source;
         value.propertySources = object.propertySources;
         value.propertySources.erase("reset");
-        fields[property(object, "parent")].emplace_back(order(object), std::move(value));
+        fields[property(object, "parent")].emplace_back(position(object), std::move(value));
     }
 
     std::function<std::vector<Field>(const ObjectId&)> takeFields;
@@ -511,13 +513,8 @@ void deriveFieldResets(std::vector<Field>& fields,
         value.propertySources = object.propertySources;
         value.propertySources.erase("array_count");
         value.propertySources.erase("stride");
-        const auto resetSource = value.propertySources.find("reset");
-        deriveFieldResets(
-            value.fields,
-            value.resetValue,
-            value.width,
-            resetSource == value.propertySources.end() ? value.source : resetSource->second);
-        registers[property(object, "parent")].emplace_back(order(object), std::move(value));
+        deriveFieldResets(value);
+        registers[property(object, "parent")].emplace_back(position(object), std::move(value));
     }
 
     Grouped<RegisterBlock> blocks;
@@ -534,7 +531,7 @@ void deriveFieldResets(std::vector<Field>& fields,
         value.registers = takeGroup(registers, id);
         value.source = object.source;
         value.propertySources = object.propertySources;
-        blocks[property(object, "parent")].emplace_back(order(object), std::move(value));
+        blocks[property(object, "parent")].emplace_back(position(object), std::move(value));
     }
 
     Grouped<AddressSpace> spaces;
@@ -551,7 +548,7 @@ void deriveFieldResets(std::vector<Field>& fields,
         value.blocks = takeGroup(blocks, id);
         value.source = object.source;
         value.propertySources = object.propertySources;
-        spaces[property(object, "parent")].emplace_back(order(object), std::move(value));
+        spaces[property(object, "parent")].emplace_back(position(object), std::move(value));
     }
 
     Workspace workspace;
@@ -595,6 +592,43 @@ void appendConflict(std::vector<MergeConflict>& conflicts, const ObjectId& id, O
     conflicts.push_back(MergeConflict{id, kind, objectName(left, right), std::move(propertyName),
                                       std::move(baseValue), std::move(leftValue),
                                       std::move(rightValue)});
+}
+
+// An order conflict can leave two siblings in the same slot. Follow only the
+// displaced siblings back to their preferred slots, leaving unrelated moves intact.
+void resolveOrderCollisions(FlatWorkspace& merged, const FlatWorkspace& preferred,
+                            const std::vector<MergeConflict>& conflicts)
+{
+    using Slot = std::tuple<ObjectId, ObjectKind, std::size_t>;
+    const auto slot = [](const FlatObject& object) {
+        return Slot{property(object, "parent"), object.kind, order(object)};
+    };
+    std::vector<Slot> claimed;
+    for (const auto& conflict : conflicts) {
+        if (conflict.property == "order" && merged.contains(conflict.objectId))
+            claimed.push_back(slot(merged.at(conflict.objectId)));
+    }
+    if (claimed.empty()) return;
+
+    std::map<Slot, std::vector<FlatObject*>> displaced;
+    for (auto& [id, object] : merged) {
+        const auto found = preferred.find(id);
+        if (found == preferred.end()) continue;
+        const auto& choice = found->second;
+        if (object.kind == choice.kind && property(object, "parent") == property(choice, "parent") &&
+            order(object) != order(choice))
+            displaced[slot(object)].push_back(&object);
+    }
+    while (!claimed.empty()) {
+        auto entries = displaced.extract(claimed.back());
+        claimed.pop_back();
+        if (entries.empty()) continue;
+        for (auto* object : entries.mapped()) {
+            const auto& choice = preferred.at(object->id);
+            object->properties["order"] = property(choice, "order");
+            claimed.push_back(slot(choice));
+        }
+    }
 }
 
 [[nodiscard]] QJsonObject jsonObject(const FlatObject& object)
@@ -828,7 +862,7 @@ ThreeWayMergeResult mergeWorkspaces(const Workspace& base, const Workspace& work
     FlatWorkspace baseValues = flatten(base);
     FlatWorkspace leftValues = flatten(workbench);
     FlatWorkspace rightValues = flatten(disk);
-    alignSiblingOrders(baseValues, leftValues, rightValues);
+    const auto anchors = alignSiblingOrders(baseValues, leftValues, rightValues);
     FlatWorkspace mergedValues;
     ThreeWayMergeResult result;
 
@@ -966,7 +1000,9 @@ ThreeWayMergeResult mergeWorkspaces(const Workspace& base, const Workspace& work
         mergedValues.insert_or_assign(id, std::move(merged));
     }
 
-    result.merged = rebuild(mergedValues, workbench.manifestPath);
+    resolveOrderCollisions(mergedValues,
+        preference == MergePreference::workbench ? leftValues : rightValues, result.conflicts);
+    result.merged = rebuild(mergedValues, workbench.manifestPath, anchors);
     return result;
 }
 

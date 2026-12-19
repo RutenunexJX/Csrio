@@ -85,17 +85,22 @@ private slots:
     void projectsWithoutChangingQuerySemantics();
     void projectsPublicPropertiesThroughExecutable();
     void batchesSelectExactlyAndRollback();
+    void snapshotsCoupledBatchProperties();
     void summarizesSuccessAndFailureWithoutLosingReferences();
     void validatesScopedRulesAndExceptions();
+    void comparesObjectOrderNumerically();
     void defersAndSelectsOutputsWithRevisionGuards();
     void reordersDocumentsAndPreservesHistory();
     void referencesOnlyConsecutiveIdenticalEnums();
     void reportsStatsForSuccessFailureAndExecutable();
+    void exactFindPreservesSignificantWhitespace();
     void exposesCapabilitiesInSchemaAndHelp();
     void preflightsWithoutRejectingEarlierStateChanges();
     void preservesWorkbookOrderAndRejectsInvalidOutputOptions();
     void findsScopedReferencesAndKeepsTextAdvisory();
+    void resolvesQuotedEnumPaths();
     void resolvesQualifiedReferencesAfterSentences();
+    void resolvesAncestorThroughItsChildren();
     void distinguishesDuplicateKeysAndOverlappingRegisters();
     void refusesAmbiguousGenerationAndMultipleDocuments();
     void rejectsWhitespaceIdsBeforeWriting();
@@ -103,6 +108,7 @@ private slots:
     void checksPartiallyRenamedQualifiedPaths();
     void checksMovedAndRenamedReferences();
     void reordersFromWorkbookOrder();
+    void autoPlacementPreservesWorkbookTies();
     void movesOnlyAffectedPhysicalSlots();
     void autoPlacementKeepsDocumentOrder();
     void unchangedAutomaticBlockAndFieldKeepSiblingOrder();
@@ -111,12 +117,53 @@ private slots:
     void filtersTypeChangesByEitherKind();
     void preflightsStaticShapes();
     void evaluatesPublicFieldProperties();
+    void keepsFindQueryLiteralInDiagnostics();
     void allocatesAroundReservedAndFinalSlots();
     void emptyBlocksDoNotReserveAddresses();
     void reportsContentAndPermissionOperations();
     void previewsRenameAndReferenceFixTogether();
     void deletesWithExplicitReferenceFixWithoutMovingOtherObjects();
 };
+
+void CliEnhancementsTests::resolvesQuotedEnumPaths()
+{
+    Fixture f;
+    auto project = openProject(std::filesystem::path(f.path.toStdWString()));
+    QVERIFY(project.workspace && project.manifest);
+    auto& reg = project.workspace->addressSpaces[0].blocks[0].registers[0];
+    reg.name = "UART.CTRL";
+    auto nested = reg.fields[1];
+    nested.name = reg.fields[0].name = "CH1.\"ENABLE";
+    nested.lsb = 0;
+    nested.msb = 1;
+    Field group;
+    group.id = "group";
+    group.name = "SYS.GROUP";
+    group.type = FieldType::structure;
+    group.lsb = 2;
+    group.msb = 3;
+    group.members = {nested};
+    reg.fields = {reg.fields[0], group};
+    reg.description = R"(枚举定义同 "UART.CTRL"."SYS.GROUP"."CH1.""ENABLE")";
+    QVERIFY(saveProjectFile(*project.manifest, *project.workspace).empty());
+    for (const auto& target : {"field-a-0", "field-a-1", "group"}) {
+        const auto reply = call({"references", f.path, target});
+        QCOMPARE(reply.code, 0);
+        const auto refs = reply.result().value("references").toArray();
+        QCOMPARE(std::ranges::count_if(refs, [](const auto& v) {
+            const auto item = v.toObject();
+            return item.value("object_id") == "version-a" && !item.value("ambiguous").toBool();
+        }), QString(target) == "field-a-0" ? 0 : 1);
+    }
+    const auto rename = set("field-a-1", "name", "UPDATED");
+    const auto stale = f.apply({rename}, {"--dry-run", "--defer-generation"});
+    QCOMPARE(stale.code, 0);
+    QCOMPARE(stale.result().value("remaining_reference_count").toInt(), 1);
+    const auto fixed = f.apply({rename, set("version-a", "description", R"("UART.CTRL"."SYS.GROUP".UPDATED)")},
+                               {"--defer-generation"});
+    QCOMPARE(fixed.code, 0);
+    QCOMPARE(fixed.result().value("remaining_reference_count").toInt(-1), 0);
+}
 
 void CliEnhancementsTests::findsScopedReferencesAndKeepsTextAdvisory()
 {
@@ -138,11 +185,26 @@ void CliEnhancementsTests::findsScopedReferencesAndKeepsTextAdvisory()
         QVERIFY(item.value("object_id") != "status-b");
     }
     QCOMPARE(statusMatches,1); QCOMPARE(structured,6);
+    const auto text = [&](QStringList args) {
+        QProcess process;
+        process.start(QString::fromUtf8(REGMAP_CLI_EXECUTABLE), args);
+        if (!process.waitForFinished(30000) || process.exitCode() != 0 || !process.readAllStandardError().isEmpty())
+            return QByteArray{};
+        return process.readAllStandardOutput().replace("\r\n", "\n");
+    };
+    const auto rendered = text({"references", f.path, "version-a", "--expect", revision(f.path)});
+    QVERIFY(rendered.startsWith("References: " + QByteArray::number(findings.size()) + "\n"));
+    QVERIFY(rendered.contains("version-a\ttext\tstatus-a\t"));
+    QVERIFY(rendered.contains("\tdescription\t"));
+    QVERIFY(rendered.contains("version-a\tstructured\tfield-a-0\t"));
+    QCOMPARE(rendered.count('\n'), findings.size() + 1);
+    QCOMPARE(text({"references", f.path, "status-a"}), QByteArray("References: 0\n"));
     QCOMPARE(read(f.path),original);
     QCOMPARE(call({"references",f.path,"version-a","--expect","sha256:" + QString(64,'0')}).code,3);
     QCOMPARE(f.apply({QJsonObject{{"op","add"},{"kind","page"},{"id","page-c"},{"parent_id","workspace"},
         {"value",QJsonObject{{"name","Other"},{"description","VERSION"}}}}},{"--defer-generation"}).code,0);
     const auto ambiguous = call({"references",f.path,"version-a"}).result().value("references").toArray();
+    QVERIFY(text({"references",f.path,"version-a"}).contains("\tambiguous ["));
     QVERIFY(std::ranges::any_of(ambiguous,[](const QJsonValue& value) {
         const auto item = value.toObject();
         return item.value("object_id") == "page-c" && item.value("ambiguous").toBool() && item.value("candidate_ids").toArray().size() == 2;
@@ -428,6 +490,31 @@ void CliEnhancementsTests::reportsContentAndPermissionOperations()
         QCOMPARE(QFileInfo(f.xlsx).lastModified(), modified);
         QCOMPARE(read(f.xlsx), original);
     }
+    for (bool repair : {false,true}) {
+        if (repair) QVERIFY(QFile::setPermissions(f.xlsx, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+        const auto edit = set("status-a","fixed",repair);
+        const auto dry = f.apply({edit},{"--dry-run"});
+        QCOMPARE(dry.code,0);
+        QCOMPARE(dry.result()["outputs_written"],QJsonValue(false));
+        const auto applied = f.apply({edit});
+        QVERIFY2(applied.code == 0,applied.bytes.constData());
+        const auto result = applied.result();
+        QVERIFY(result["saved"].toBool());
+        QVERIFY(result["generated"].toBool());
+        QVERIFY(result["outputs_current"].toBool());
+        QCOMPARE(result["outputs_written"],QJsonValue(false));
+        const auto artifact = result["artifacts"].toArray().at(0).toObject();
+        QCOMPARE(artifact["written"],QJsonValue(false));
+        QCOMPARE(artifact["permissions_changed"],QJsonValue(repair));
+        QCOMPARE(artifact["skipped"],QJsonValue(!repair));
+        QCOMPARE(QFileInfo(f.xlsx).lastModified(),modified);
+        QCOMPARE(read(f.xlsx),original);
+    }
+    const auto visible = f.apply({set("status-a","description","New status")});
+    QVERIFY2(visible.code == 0,visible.bytes.constData());
+    QCOMPARE(visible.result()["outputs_written"],QJsonValue(true));
+    QVERIFY(visible.result()["artifacts"].toArray().at(0).toObject()["written"].toBool());
+    QVERIFY(read(f.xlsx) != original);
     // Move the newly committed file between the real write and chmod operations.
     const auto path = f.directory.filePath("replacement.xlsx");
     const auto captured = f.directory.filePath("committed.xlsx");
@@ -462,6 +549,36 @@ void CliEnhancementsTests::reportsContentAndPermissionOperations()
     QCOMPARE(blocked.writtenCount, 0);
     QCOMPARE(blocked.failedCount, 1);
     QCOMPARE(blocked.artifacts.first().toObject().value("permissions_changed"), QJsonValue(false));
+}
+
+void CliEnhancementsTests::resolvesAncestorThroughItsChildren()
+{
+    for (const auto& separator : {QString("."), QString("/"), QString(" / ")}) {
+        Fixture f;
+        const auto path = "Control" + separator + "ENABLE";
+        const auto setup = f.apply({set("block-a","name","Control"), set("version-a","name","ENABLE"),
+            set("version-b","name","Control"),set("status-b","description","Read " + path)}, {"--defer-generation"});
+        QCOMPARE(setup.code, 0);
+        const auto response = call({"references",f.path,"block-a","version-a","version-b"});
+        QCOMPARE(response.code, 0);
+        QStringList hits;
+        for (const auto& r : response.result()["references"].toArray()) {
+            const auto finding = r.toObject();
+            if (finding["object_id"] == "status-b" && finding["kind"] == "text") {
+                QVERIFY(!finding["ambiguous"].toBool());
+                hits << finding["target_id"].toString();
+            }
+        }
+        hits.sort();
+        QCOMPARE(hits, QStringList({"block-a","version-a"}));
+        const auto shadow = f.apply({set("version-b","name","OTHER")}, {"--dry-run","--defer-generation"});
+        QCOMPARE(shadow.result()["remaining_reference_count"].toInt(-1), 0);
+        for (const auto& args : {QStringList{"--dry-run","--defer-generation"},QStringList{"--defer-generation"}}) {
+            const auto renamed = f.apply({set("block-a","name","BankControl")}, args);
+            QCOMPARE(renamed.code, 0);
+            QCOMPARE(renamed.result()["remaining_reference_count"].toInt(-1), 1);
+        }
+    }
 }
 
 void CliEnhancementsTests::resolvesQualifiedReferencesAfterSentences()
@@ -541,6 +658,23 @@ void CliEnhancementsTests::deletesWithExplicitReferenceFixWithoutMovingOtherObje
 void CliEnhancementsTests::projectsWithoutChangingQuerySemantics()
 {
     Fixture f;
+    const auto text = [](const QStringList& args) {
+        QString input, out, err;
+        QTextStream in(&input,QIODevice::ReadOnly), output(&out), error(&err);
+        const auto code = regmap::cli::run(args,in,output,error);
+        return code == 0 ? out : err;
+    };
+    QCOMPARE(f.apply({set("version-a","name","ENABLE"),set("status-a","description","Uses ENABLE")},
+                     {"--defer-generation"}).code,0);
+    const QStringList find{"find",f.path,"ENA","--kind","register","--parent","block-a"};
+    const auto expected = QStringLiteral("version-a\tENABLE\t0x0\tname\t2\nstatus-a\tSTATUS\t0x4\tdescription\t3\n");
+    QCOMPARE(text(find + QStringList{"--properties","name,address"}), expected);
+    QCOMPARE(text(find + QStringList{"--properties","id,match_rank,name,address,match_field"}), expected);
+    QCOMPARE(text({"list",f.path,"--kind","register","--parent","block-a","--properties","address,name,lsb"}),
+             QStringLiteral("version-a\t0x0\tENABLE\tnull\nstatus-a\t0x4\tSTATUS\tnull\n"));
+    QVERIFY(text(find).startsWith("register\tversion-a\t"));
+    const auto json = call(find + QStringList{"--properties","name,address"});
+    QCOMPARE(json.root["result"].toArray().first().toObject().size(), 3);
     const auto full=call({"list",f.path,"--kind","register","--limit","1"});
     const auto small=call({"list",f.path,"--kind","register","--limit","1","--properties","name,address"});
     QCOMPARE(small.code,0); QCOMPARE(full.root.value("result_metadata"),small.root.value("result_metadata"));
@@ -713,6 +847,59 @@ void CliEnhancementsTests::batchesSelectExactlyAndRollback()
     auto cascade=remove;cascade.insert("cascade",true);QCOMPARE(f.apply({cascade},{"--defer-generation"}).code,0);
     QCOMPARE(call({"get",f.path,"version-b"}).code,1);
 }
+void CliEnhancementsTests::snapshotsCoupledBatchProperties()
+{
+    Fixture f;
+    const auto path = std::filesystem::path(f.path.toStdWString());
+    auto project = openProject(path);
+    QVERIFY(project.workspace && project.manifest);
+    for (auto& page : project.workspace->addressSpaces) {
+        auto& fields = page.blocks[0].registers[0].fields;
+        fields.resize(1);
+        fields[0].lsb = page.id == "page-a" ? 28 : 0;
+        fields[0].msb = fields[0].lsb + 3;
+    }
+    QVERIFY(saveProjectFile(*project.manifest, *project.workspace).empty());
+    const QJsonObject selector{{"kind","field"},{"ids",QJsonArray{"field-b-0","field-a-0"}}};
+    const auto batch = [&](QJsonObject values) {
+        return QJsonObject{{"op","set-many"},{"select",selector},{"expect_count",2},{"values",values}};
+    };
+    const QJsonObject high{{"lsb",28},{"msb",31}}, low{{"lsb",0},{"msb",3}};
+    const QJsonObject narrow{{"msb",3},{"width",4}}, wide{{"msb",7},{"width",8}};
+    const auto detail = [](QString id, QJsonObject before, QJsonObject after) {
+        return QJsonObject{{"id",id},{"before",before},{"after",after}};
+    };
+    const auto original = read(f.path);
+    for (const auto& args : {QStringList{"--dry-run"}, QStringList{}}) {
+        const auto result = f.apply({batch(low),batch(wide)}, args + QStringList{"--defer-generation"});
+        QVERIFY2(result.code == 0, result.bytes.constData());
+        const auto changes = result.result()["changes"].toArray();
+        QCOMPARE(changes.size(), 2);
+        QVERIFY(changes.at(0).toObject()["changed"].toBool());
+        QCOMPARE(changes.at(0).toObject()["details"].toArray(),
+                 QJsonArray({detail("field-a-0",high,low), detail("field-b-0",low,low)}));
+        QCOMPARE(changes.at(1).toObject()["details"].toArray(),
+                 QJsonArray({detail("field-a-0",narrow,wide), detail("field-b-0",narrow,wide)}));
+        if (!args.isEmpty()) QCOMPARE(read(f.path), original);
+    }
+    for (const auto& id : {"field-a-0","field-b-0"}) {
+        const auto object = f.get(id);
+        QCOMPARE(object["lsb"].toInt(-1), 0);
+        QCOMPARE(object["msb"].toInt(-1), 7);
+        QCOMPARE(object["width"].toInt(-1), 8);
+    }
+    // Width restores the original MSB after an intermediate write.
+    const auto saved = read(f.path);
+    const auto same = f.apply({batch({{"msb",6},{"width",8}})}, {"--defer-generation"});
+    QVERIFY2(same.code == 0, same.bytes.constData());
+    const auto change = same.result()["changes"].toArray().at(0).toObject();
+    QCOMPARE(change["details"].toArray(),
+             QJsonArray({detail("field-a-0",wide,wide), detail("field-b-0",wide,wide)}));
+    QVERIFY(!change["changed"].toBool(true));
+    QVERIFY(!same.result()["saved"].toBool(true));
+    QCOMPARE(read(f.path), saved);
+}
+
 void CliEnhancementsTests::summarizesSuccessAndFailureWithoutLosingReferences()
 {
     Fixture f;
@@ -771,6 +958,44 @@ void CliEnhancementsTests::defersAndSelectsOutputsWithRevisionGuards()
     QCOMPARE(call({"status",f.path,"--require-current"}).code,0);
     QCOMPARE(f.apply({}, {"--defer-generation","--target","xlsx"}).code,2);
 }
+void CliEnhancementsTests::exactFindPreservesSignificantWhitespace()
+{
+    Fixture f;
+    for (const auto& name : {QStringLiteral(" POWER"), QStringLiteral("POWER "),
+                             QStringLiteral("POWER\u00a0"), QStringLiteral("POWER\u3000")}) {
+        const auto setup = f.apply({set("version-a","name",name), set("version-b","name",name),
+                                    set("status-a","name","POWER"), set("version-a","description","Read enable\n"),
+                                    set("status-a","description","Read enable")}, {"--defer-generation"});
+        QVERIFY2(setup.code == 0, setup.bytes.constData());
+        const auto listed = call({"list",f.path,"--parent","block-a","--kind","register"});
+        const auto row = listed.root["result"].toArray().first().toObject();
+        QCOMPARE(row["name"].toString(), name);
+        const auto find = [&](const QString& term, const QStringList& scope) {
+            return call(QStringList{"find",f.path,term,"--kind","register","--exact","--require-one",
+                                    "--expect",listed.root["revision"].toString()} + scope);
+        };
+        const QStringList direct{"--parent","block-a"};
+        const auto firstId = [](const Reply& reply) {
+            return reply.root["result"].toArray().first().toObject()["id"].toString();
+        };
+        for (const auto& property : {"name","path","description","id"}) {
+            const auto resolved = find(row[property].toString(), direct);
+            QVERIFY2(resolved.code == 0, resolved.bytes.constData());
+            QCOMPARE(firstId(resolved), QString("version-a"));
+        }
+        QCOMPARE(firstId(find("POWER", direct)), QString("status-a"));
+        QCOMPARE(firstId(find(name.toLower(), {"--parent","page-b","--recursive"})), QString("version-b"));
+        QCOMPARE(find(name, {}).root["error_code"].toString(), QString("RMC2002"));
+        QCOMPARE(find(" version-a ", direct).root["error_code"].toString(), QString("RMC2001"));
+        const auto ranked = call({"find",f.path,name,"--parent","block-a","--kind","register"});
+        QCOMPARE(firstId(ranked), QString("status-a"));
+    }
+    for (const auto& blank : {QString{},QStringLiteral(" \t\n"),QStringLiteral("\u00a0\u3000")}) {
+        QCOMPARE(call({"find",f.path,blank,"--exact"}).code, 2);
+        QCOMPARE(call({"find",f.path,blank}).code, 2);
+    }
+}
+
 void CliEnhancementsTests::diffsDerivedFieldResets()
 {
     Fixture f;
@@ -1021,6 +1246,45 @@ void CliEnhancementsTests::movesOnlyAffectedPhysicalSlots()
     QCOMPARE(f.get("E")["offset"].toString(), "0x10");
     QCOMPARE(f.get("D")["offset"].toString(), "0x4");
     QCOMPARE(f.get("B")["offset"].toString(), "0xC");
+
+    // Move E across two movable slots and one fixed slot. Count the operation once.
+    for (const auto& args : {QStringList{"--dry-run"}, QStringList{}}) {
+        const auto summary = f.apply({move("E","D")}, args + QStringList{"--changes","summary"});
+        QVERIFY2(summary.code == 0, summary.bytes.constData());
+        QCOMPARE(summary.result()["reported_change_count"].toInt(-1), 1);
+        QCOMPARE(summary.result()["reported_object_ids"].toArray(), QJsonArray({"E","D","B"}));
+    }
+    const auto same = f.apply({move("E","D")}, {"--changes","summary"});
+    QCOMPARE(same.code,0);
+    QCOMPARE(same.result()["reported_change_count"].toInt(-1),0);
+    QVERIFY(same.result()["reported_object_ids"].toArray().isEmpty());
+    QVERIFY(!same.result()["saved"].toBool(true));
+}
+
+void CliEnhancementsTests::keepsFindQueryLiteralInDiagnostics()
+{
+    Fixture f;
+    for (const auto& term : {QStringLiteral("PWM %1"), QStringLiteral("PWM %2"),
+                             QStringLiteral("脉冲 50%1 %2"), QStringLiteral("PWM 50%")}) {
+        QCOMPARE(f.apply({set("version-a", "name", term), set("status-a", "description", term)},
+                         {"--defer-generation"}).code, 0);
+        const QStringList args{"find", f.path, term, "--exact", "--require-one", "--kind", "register"};
+        const auto expected = "find --require-one expected exactly one match for query '" +
+                              term + "', but found 2.";
+        const auto reply = call(args);
+        QCOMPARE(reply.code, 1);
+        QCOMPARE(reply.root["error_code"].toString(), QString("RMC2002"));
+        QCOMPARE(reply.root["diagnostics"].toArray().first().toObject()["message"].toString(), expected);
+        QCOMPARE(reply.root["result_metadata"].toObject()["total_count"].toInt(), 2);
+        const auto rows = reply.root["result"].toArray();
+        QCOMPARE(rows.size(), 2);
+        QCOMPARE(rows[0].toObject()["id"].toString(), QString("version-a"));
+        QCOMPARE(rows[1].toObject()["id"].toString(), QString("status-a"));
+        QString input, out, err;
+        QTextStream in(&input, QIODevice::ReadOnly), output(&out), error(&err);
+        QCOMPARE(regmap::cli::run(args, in, output, error), 1);
+        QCOMPARE(err.trimmed(), "ERROR RMC2002: " + expected);
+    }
 }
 
 void CliEnhancementsTests::comparesSignedLimitsNumerically()
@@ -1057,6 +1321,70 @@ void CliEnhancementsTests::comparesSignedLimitsNumerically()
                             QJsonObject{{"description","-8"}}}) {
         const auto mismatch = check(bad);
         QVERIFY2(mismatch.code != 0 && mismatch.bytes.contains("RMC2100"), mismatch.bytes.constData());
+    }
+}
+
+void CliEnhancementsTests::autoPlacementPreservesWorkbookTies()
+{
+    for (const auto& mode : {QString("mixed"), QString("tied"), QString("unique"), QString("none")}) {
+        Fixture f;
+        const auto path = std::filesystem::path(f.path.toStdWString());
+        auto project = openProject(path);
+        QVERIFY(project.workspace && project.manifest);
+        auto& regs = project.workspace->addressSpaces[0].blocks[0].registers;
+        if (mode != "none") {
+            regs[0].displayOrder = 1;
+            regs[1].displayOrder = 0;
+        }
+        for (const auto& name : {std::string("A"),std::string("B")}) {
+            Register reg;
+            reg.id = reg.name = name;
+            reg.offset = name == "A" ? 8 : 12;
+            reg.addressFixed = name == "B";
+            if (mode == "tied") reg.displayOrder = std::numeric_limits<std::uint64_t>::max();
+            if (mode == "unique") reg.displayOrder = name == "A" ? 25 : 42;
+            regs.push_back(reg);
+        }
+        QVERIFY(saveProjectFile(*project.manifest,*project.workspace).empty());
+        const auto names = [&] {
+            QXlsx::Document book(f.xlsx);
+            QStringList result;
+            if (book.selectSheet("Page_a")) {
+                for (int row=1; row<=book.dimension().lastRow(); ++row) {
+                    const auto name = book.read(row,3).toString();
+                    if (name == "A" || name == "B" || name == "STATUS" || name == "VERSION") result << name;
+                }
+            }
+            return result;
+        };
+        QCOMPARE(call({"generate",f.path}).code,0);
+        const auto original = names();
+        QCOMPARE(original.size(),4);
+        QCOMPARE(original.mid(2),QStringList({"A","B"}));
+        const QJsonObject move{{"op","move"},{"id","A"},{"parent_id","block-a"},{"placement","auto"}};
+        const bool persist = mode == "mixed" || mode == "tied";
+        for (const auto& args : {QStringList{"--dry-run"}, QStringList{}}) {
+            const auto reply = f.apply({move}, args);
+            QVERIFY2(reply.code == 0,reply.bytes.constData());
+            const auto change = reply.result()["changes"].toArray().at(0).toObject();
+            QCOMPARE(change["affected_ids"].toArray(),persist ? QJsonArray({"A","B"}) : QJsonArray{});
+            QCOMPARE(names(),original);
+        }
+        const auto saved = openProject(path);
+        QVERIFY(saved.workspace);
+        const auto& rows = saved.workspace->addressSpaces[0].blocks[0].registers;
+        QCOMPARE(rows.size(),regs.size());
+        for (std::size_t i=0; i<rows.size(); ++i) {
+            QCOMPARE(rows[i].id,regs[i].id);
+            QCOMPARE(rows[i].offset,i == 2 ? 16u : regs[i].offset);
+            QCOMPARE(rows[i].addressFixed,regs[i].addressFixed);
+            if (!persist || i<2) QCOMPARE(rows[i].displayOrder,regs[i].displayOrder);
+            else QCOMPARE(rows[i].displayOrder,std::optional<std::uint64_t>(i));
+        }
+        const auto again = f.apply({move});
+        QCOMPARE(again.code,0);
+        QVERIFY(!again.result()["changed"].toBool(true));
+        QVERIFY(!again.result()["saved"].toBool(true));
     }
 }
 
@@ -1162,6 +1490,22 @@ void CliEnhancementsTests::reportsStatsForSuccessFailureAndExecutable()
     QVERIFY(measured.root.value("stats").toObject().value("generated_bytes").toInteger()>0);
     const auto failed=f.apply({set("missing","name","bad")},{"--stats","--dry-run"});QCOMPARE(failed.code,2);
     QCOMPARE(failed.root.value("stats").toObject().value("operation_count").toInt(),1);
+    const QJsonObject request{{"api_version",1},{"operations",QJsonArray{
+        set("status-a","description","Alpha"), set("status-b","description","Beta"),
+        set("version-b","description","Gamma")}}};
+    const auto before = read(f.path);
+    const auto stale = QStringLiteral("sha256:") + QString(64, '0');
+    for (const auto& options : {QStringList{}, QStringList{"--dry-run"}}) {
+        const auto rejected = call(QStringList{"apply",f.path,"-","--stats","--expect",stale} + options, request);
+        QCOMPARE(rejected.code, 3);
+        QCOMPARE(rejected.root["stats"].toObject()["operation_count"].toInt(-1), 3);
+        QVERIFY(!rejected.result()["saved"].toBool(true));
+        QCOMPARE(read(f.path), before);
+    }
+    const auto current = call({"apply",f.path,"-","--stats","--expect",revision(f.path),"--dry-run"},request);
+    QCOMPARE(current.code, 0);
+    QCOMPARE(current.root["stats"].toObject()["operation_count"].toInt(-1), 3);
+    QCOMPARE(read(f.path), before);
     const auto badRules=call({"validate",f.path,"--rules",f.directory.filePath("missing.json"),"--stats"});
     QCOMPARE(badRules.code,2);QVERIFY(badRules.root.contains("stats"));
     bool patch=false;for(const auto& stage:failed.root.value("stats").toObject().value("stages").toArray()) if(stage.toObject().value("name")=="patch") patch=true;QVERIFY(patch);
@@ -1259,10 +1603,73 @@ void CliEnhancementsTests::evaluatesPublicFieldProperties()
     }
 }
 
+void CliEnhancementsTests::comparesObjectOrderNumerically()
+{
+    Fixture f;
+    const auto file = f.directory.filePath("order.json");
+    const auto writeRules = [&](QJsonValue first, QJsonValue second) {
+        const auto rule = [](const char* id, QJsonArray ids, QJsonValue order) {
+            const QJsonObject assertion{{"properties", QJsonObject{{"order", order}}}};
+            return QJsonObject{{"id", id}, {"select", QJsonObject{{"ids", ids}}}, {"assert", assertion}};
+        };
+        const QJsonArray rules{
+            rule("first", {"page-a", "block-a", "version-a", "field-a-0", "field-a-0-e0"}, first),
+            rule("second", {"page-b", "status-a", "field-a-1", "field-a-0-e1"}, second)};
+        return write(file, QJsonDocument(QJsonObject{{"version", 1}, {"rules", rules}}).toJson());
+    };
+    const QStringList args{"--rules", file, "--defer-generation"};
+    const auto edit = QJsonArray{set("version-a", "description", "Updated")};
+    const auto original = read(f.path);
+    for (const auto& first : QJsonArray{0, "0", "0x0", "0x0000"}) {
+        QVERIFY(writeRules(first, "0x0001"));
+        const auto validated = call({"validate", f.path, "--rules", file});
+        QVERIFY2(validated.code == 0, validated.bytes.constData());
+        QCOMPARE(f.apply(edit, args + QStringList{"--dry-run"}).code, 0);
+        QCOMPARE(read(f.path), original);
+    }
+    QVERIFY(f.apply(edit, args).result()["saved"].toBool());
+    const auto saved = read(f.path);
+    for (const auto& second : QJsonArray{"0x2", "-1", "invalid"}) {
+        QVERIFY(writeRules("0x0", second));
+        const auto rejected = f.apply({set("version-a", "description", "Blocked")}, args);
+        QCOMPARE(rejected.code, 1);
+        QVERIFY(rejected.bytes.contains("RMC2100") && !rejected.result()["saved"].toBool());
+        QCOMPARE(read(f.path), saved);
+    }
+}
+
 void CliEnhancementsTests::preflightsWithoutRejectingEarlierStateChanges()
 {
     Fixture f;const auto original=read(f.path);
     const QJsonObject move{{"op","move"},{"id","status-a"},{"parent_id","block-a"},{"before_id","version-a"}};
+    const QJsonObject moveLast{{"op","move"},{"id","version-a"},{"parent_id","block-a"},{"before_id",QJsonValue::Null}};
+    const QJsonObject reorder{{"op","reorder"},{"id","version-a"},{"before_id",QJsonValue::Null}};
+    const auto batch = [](const char* id, const QJsonObject& values) {
+        return QJsonObject{{"op","set-many"},{"select",QJsonObject{{"ids",QJsonArray{id}}}},
+                           {"expect_count",1},{"values",values}};
+    };
+    auto named = set("version-a","description","Updated");
+    named.insert("ref","edited");
+    auto byName = moveLast, byIndex = moveLast;
+    byName.insert("id",QJsonObject{{"ref","edited"}});
+    byIndex.insert("id",QJsonObject{{"operation",0}});
+    for (const auto& operations : {
+             QJsonArray{batch("version-a",{{"description","Updated"}}),moveLast},
+             QJsonArray{reorder,moveLast},
+             QJsonArray{named,byName},
+             QJsonArray{named,byIndex},
+             QJsonArray{set("status-a","fixed",false),moveLast},
+             QJsonArray{batch("status-a",{{"fixed",false}}),moveLast}}) {
+        const auto failure = f.apply(operations,{"--preflight"}).result()["failure"].toObject();
+        QCOMPARE(failure["stage"].toString(),QString("preflight"));
+        QCOMPARE(failure["completed_operation_count"].toInt(-1),0);
+        QCOMPARE(failure["operation_index"].toInt(-1),1);
+        QCOMPARE(read(f.path),original);
+    }
+    const auto unlocked = f.apply({batch("version-a",{{"fixed",false}}),moveLast},
+                                   {"--preflight","--dry-run","--defer-generation"});
+    QVERIFY2(unlocked.code == 0,unlocked.bytes.constData());
+    QCOMPARE(read(f.path),original);
     const auto failed=f.apply({set("version-a","description","not executed"),move},{"--preflight","--defer-generation"});
     QCOMPARE(failed.code,2);QCOMPARE(read(f.path),original);const auto failure=failed.result().value("failure").toObject();
     QCOMPARE(failure.value("stage").toString(),"preflight");QCOMPARE(failure.value("completed_operation_count").toInt(),0);

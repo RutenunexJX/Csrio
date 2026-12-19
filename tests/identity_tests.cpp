@@ -15,6 +15,8 @@
 #include <QTemporaryDir>
 #include <QTest>
 
+#include <algorithm>
+
 class IdentityTests final : public QObject {
     Q_OBJECT
     QTemporaryDir profile_;
@@ -101,6 +103,60 @@ private slots:
         QVERIFY(!usage.contains("Register Map Workbench"));
     }
 
+    void resumesBackupsAfterDeferredDraft_data()
+    {
+        QTest::addColumn<bool>("keepCurrent");
+        QTest::addColumn<int>("delay");
+        QTest::newRow("early-discard") << false << 0;
+        QTest::newRow("late-discard") << false << 1650;
+        QTest::newRow("resolve-to-current") << true << 1650;
+    }
+
+    void resumesBackupsAfterDeferredDraft()
+    {
+        QFETCH(bool, keepCurrent);
+        QFETCH(int, delay);
+        QTemporaryDir project;
+        QVERIFY(project.isValid());
+        const auto manifest = project.filePath("resume.regmap.yaml");
+        {
+            ProjectController writer;
+            QVERIFY(writer.createProject(manifest));
+            QVERIFY(backUp(writer, "EarlierName"));
+        }
+        const auto earlier = recoveryContents(project);
+        QCOMPARE(earlier.size(), 3);
+        {
+            ProjectController editor;
+            QVERIFY(editor.openProject(manifest));
+            editor.deferRecoveryDraft();
+            QVERIFY(editor.editWorkspace("New name", [](auto& ws) { ws.name = "CurrentEdit"; }));
+            QTest::qWait(delay);
+            QCOMPARE(recoveryContents(project), earlier);
+            const auto depth = editor.undoDepth();
+            if (keepCurrent) {
+                const auto info = editor.recoveryDraftInfo(true);
+                QVERIFY(info && info->mergeBaseAvailable && info->conflictCount == 1);
+                QVERIFY(editor.restoreRecoveryDraft(regmap::MergePreference::disk, info->revision));
+            } else {
+                QVERIFY(editor.discardRecoveryDraft());
+            }
+            QVERIFY(!editor.recoveryDraftDeferred());
+            QTRY_VERIFY_WITH_TIMEOUT(recoveryContents(project).value("resume.regmap.yaml.autosave.yaml")
+                .contains("CurrentEdit"), 4500);
+            QCOMPARE(recoveryContents(project).size(), 3);
+            QVERIFY(editor.isDirty());
+            QCOMPARE(editor.undoDepth(), depth);
+        }
+        ProjectController reopened;
+        QVERIFY(reopened.openProject(manifest));
+        QVERIFY(reopened.workspace()->name != "CurrentEdit");
+        const auto info = reopened.recoveryDraftInfo(true);
+        QVERIFY(info && info->mergeBaseAvailable);
+        QVERIFY(reopened.restoreRecoveryDraft());
+        QCOMPARE(reopened.workspace()->name, std::string("CurrentEdit"));
+    }
+
     void restoresExistingProjectLocalRecoveryDraft()
     {
         QTemporaryDir project;
@@ -183,6 +239,60 @@ private slots:
         QVERIFY(recoveryContents(project).isEmpty());
     }
 
+    void protectsReplacedWorkbookUntilRetry_data()
+    {
+        QTest::addColumn<bool>("readOnly");
+        QTest::newRow("read-only") << true;
+        QTest::newRow("writable") << false;
+    }
+
+    void protectsReplacedWorkbookUntilRetry()
+    {
+        QFETCH(bool, readOnly);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        ProjectController editor;
+        const auto manifest = dir.filePath("replace.regmap.yaml");
+        QVERIFY(editor.createProject(manifest));
+        QTRY_VERIFY_WITH_TIMEOUT(!editor.generationPending(), 15000);
+        QVERIFY(editor.generatedArtifactIsCurrent(0));
+        QFile workbook(dir.filePath("generated/register-map.xlsx"));
+        QVERIFY(workbook.open(QIODevice::ReadOnly));
+        const auto previous = workbook.readAll();
+        workbook.close();
+        QVERIFY(editor.editWorkspace("First edit", [](auto& ws) { ws.name = "FirstEdit"; }));
+        editor.save();
+        QTRY_VERIFY_WITH_TIMEOUT(!editor.generationPending(), 15000);
+        QVERIFY(editor.generatedArtifactIsCurrent(0));
+        QVERIFY(editor.editWorkspace("Second edit", [](auto& ws) { ws.name = "SecondEdit"; }));
+        const auto permissions = workbook.permissions();
+        QVERIFY(workbook.setPermissions(permissions | QFileDevice::WriteOwner));
+        QVERIFY(workbook.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        QCOMPARE(workbook.write(previous), previous.size());
+        workbook.close();
+        if (readOnly) QVERIFY(workbook.setPermissions(permissions));
+
+        QSignalSpy status(&editor, &ProjectController::syncStatusChanged);
+        QVERIFY(QMetaObject::invokeMethod(&editor, "refreshGeneratedFileState", Qt::DirectConnection));
+        QVERIFY(!status.isEmpty());
+        const auto notice = status.last().first().toString();
+        QVERIFY(notice.contains("Save the project first"));
+        QVERIFY(notice.contains("Retry outputs"));
+        editor.save();
+        QTRY_VERIFY_WITH_TIMEOUT(!editor.generationPending(), 15000);
+        QVERIFY(!editor.isDirty());
+        QVERIFY(!editor.generatedArtifactIsCurrent(0));
+        QVERIFY(std::ranges::any_of(editor.diagnostics(), [](const auto& d) { return d.code == "RM4000"; }));
+        QVERIFY(workbook.open(QIODevice::ReadOnly));
+        QCOMPARE(workbook.readAll(), previous);
+        workbook.close();
+        const auto saved = regmap::openProject(manifest.toStdWString());
+        QVERIFY(saved.workspace && saved.workspace->name == "SecondEdit");
+        editor.generateNow();
+        QTRY_VERIFY_WITH_TIMEOUT(!editor.generationPending(), 15000);
+        QVERIFY(editor.generatedArtifactIsCurrent(0));
+    }
+
     void distinguishesRecoveryFilesByProject_data()
     {
         QTest::addColumn<QString>("first");
@@ -261,6 +371,49 @@ private slots:
         QCOMPARE(reader.workspace()->name, std::string("Same file"));
     }
 #endif
+
+    void opensDistinctProjectPaths_data()
+    {
+        QTest::addColumn<QString>("first");
+        QTest::addColumn<QString>("second");
+        QTest::newRow("micro-mu") << QString("µs") << QString("μs");
+        QTest::newRow("kelvin") << QString("K") << QString("K");
+        QTest::newRow("sigma") << QString("σ") << QString("ς");
+        QTest::newRow("distinct") << QString("A") << QString("B");
+    }
+
+    void opensDistinctProjectPaths()
+    {
+        QFETCH(QString, first);
+        QFETCH(QString, second);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto a = dir.filePath(first + ".regmap.yaml");
+        const auto b = dir.filePath(second + ".regmap.yaml");
+        {
+            ProjectController writer;
+            QVERIFY(writer.createProject(a));
+            QFile source(a);
+            QVERIFY(source.open(QIODevice::ReadOnly));
+            auto bytes = source.readAll();
+            bytes.replace(QByteArray::fromStdString(writer.workspace()->id), "other-workspace");
+            QFile copy(b);
+            QVERIFY(copy.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+            QCOMPARE(copy.write(bytes), bytes.size());
+        }
+        MainWindow window;
+        QVERIFY(window.openProjectPath(a, false));
+        QVERIFY(window.currentWorkspaceForSuite(a));
+#ifdef Q_OS_WIN
+        const auto alias = dir.filePath(first + ".REGMAP.YAML");
+        if (QFile::exists(alias)) QVERIFY(window.currentWorkspaceForSuite(alias));
+#endif
+        QVERIFY(!window.currentWorkspaceForSuite(b));
+        QVERIFY(window.openProjectForSuite(b, {}));
+        QVERIFY(!window.currentWorkspaceForSuite(a));
+        QVERIFY(window.currentWorkspaceForSuite(b));
+        QCOMPARE(window.currentWorkspaceForSuite(b)->id, std::string("other-workspace"));
+    }
 
     void recoversUnclaimedConcurrentDraftAfterPrimaryIsDiscarded_data()
     {
